@@ -280,7 +280,7 @@
   ~DyNEB.set_positions~ reads the band force once, then moves every image that is still free.
   A non-finite ~fmax~ or ~scale_fmax~ on ~rgsaddle_band_set_dynamic~ and ~rgsaddle_dyneb_mask~ returns ~RGSADDLE_NON_FINITE~.
   The simplified string method and free-end adaptive NEB stay on the refused list of ~rgsaddle_band_set_dynamic~.
-- Corrected the DyNEB paper DOI to =10.1021/acs.jctc.9b00633= and aligned the Dynamic NEB reference text across Rust and documentation sources.
+- Corrected the DyNEB paper DOI of Lindgren, Kastlunger, and Peterson to =10.1021/acs.jctc.9b00633= and aligned the Dynamic NEB reference text across Rust and documentation sources.
 - Corrected the bibliography records for the Nichols walking papers, the benchmark paper, the DyNEB paper, and the preconditioning paper so each key, author list, and DOI agrees with the registry, and cited the EON software paper from the AutoNEB guide.
 - Exhausted ART curvature recovery now returns =SaddleError::ArtIndexOneLost= when the rejected curvature is not finite, including positive infinity and NaN, and still finishes as =ArtStatus::LostCurvature= when that curvature is finite and non-negative.
 - For C min-mode configs built at ABI minor 63, passing
