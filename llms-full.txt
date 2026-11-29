@@ -3844,7 +3844,7 @@ CMAKE_POLICY_VERSION_MINIMUM=3.5 cargo build --locked --features chemfiles
 
 > Stepping bands, minimum-mode sessions, Sella, IRC, and strings from C and C++
 
-`include/rgsaddle.h` declares the C application binary interface (ABI), major 1, minor 72. It preserves the main band, minimum-mode and index-1 layouts and adds intrinsic reaction coordinate (IRC), Sella, constraint and geometry controls. Include this header rather than duplicating its structures. Check `rgsaddle_abi_stamp` before constructing a session. A meson project takes the headers from the top-level `meson.build`; see [the meson how-to](meson.html).
+`include/rgsaddle.h` declares the C application binary interface (ABI), major 1, minor 73. It preserves the main band, minimum-mode and index-1 layouts and adds intrinsic reaction coordinate (IRC), Sella, constraint and geometry controls. Include this header rather than duplicating its structures. Check `rgsaddle_abi_stamp` before constructing a session. A meson project takes the headers from the top-level `meson.build`; see [the meson how-to](meson.html).
 
 A surface callback returns `rgsaddle_status_t` and receives one `rgsaddle_surface_request_t`. Positions and gradients are image-major Cartesian triples. The host supplies the energy and gradient arrays for every requested image; the library performs no Message Passing Interface (MPI) communication.
 From ABI minor 42, `RGSADDLE_NOT_EQUILIBRATED` and `RGSADDLE_INSUFFICIENT_EFFECTIVE_SAMPLES` report constrained-ensemble tails that fail the drift or effective-sample guards.
@@ -4019,6 +4019,8 @@ From minor 70, `RGSADDLE_TANGENT_SPLINE` selects the cubic-spline tangent on `rg
 ABI minor 71 adds three initial paths. `rgsaddle_idpp_fixed_path` is `rgsaddle_idpp_path` with a frozen atom mask: NULL moves every atom, 1 keeps that atom at the reactant coordinates, and 0 lets it move. `rgsaddle_sidpp_alternating_path` inserts images from both ends at `alpha` (inside (0, 1), default 0.33), runs a short collective quick-min, places the band at equal minimum-image arc length, and runs a final collective quick-min. A count of 0 skips that stage. `rgsaddle_sidpp_alternating_inverse_distance_path` is the same loop with inverse distance targets and a last per-image pull onto the finished target. Its `final_iterations` is at least 1 and its `force_tol` is positive. This entry is not `rgsaddle_geodesic_path`. A host that loads the library at run time checks `rgsaddle_abi_version()` for at least minor 71 before resolving these symbols. That host check is minor 71. The PAFI and OH-TST layout names in the C contract use minor 72.
 
 ABI minor 72 adds PAFI and OH-TST sessions. `rgsaddle_pafi_run` and `rgsaddle_ohtst_run` call `rgsaddle_point_surface_fn` from worker threads. That callback must be thread safe, because one run may enter it from more than one thread at once.
+
+ABI minor 73 adds `rgsaddle_energy_weighted_spring_ks`, the energy-weighted spring constants of Ásgeirsson et al. for a band's energies, ready for `rgsaddle_band_config_t.spring_ks`. Its `reference` argument picks the endpoint energy the rule measures from: `RGSADDLE_ENERGY_REFERENCE_HIGHER_ENDPOINT` leaves every segment at or below both endpoints soft, and `RGSADDLE_ENERGY_REFERENCE_LOWER_ENDPOINT` already stiffens a segment that lies between the two endpoint energies. The Rust function is `energy_weighted_constants_from`, and `EnergyReference` names that endpoint. A host that loads the library at run time checks `rgsaddle_abi_version()` for at least minor 73 before resolving it.
 
 # Use the Fortran bindings (`docs/orgmode/howto/fortran.org`)
 
@@ -5853,6 +5855,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - `rgsaddle_index1_reset`. Purpose: Drop the Hessian and the gradient cache at a surface boundary. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_index1_free`. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_force_gate_name`. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
+- `rgsaddle_energy_weighted_spring_ks`. Purpose: Energy-weighted spring constants (Asgeirsson et al. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_band_set_force_gate`. Purpose: Defaults remain LINF. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_minmode_set_force_gate`. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_kappa_config_default`. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
@@ -6067,6 +6070,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - `rgsaddle_prfo_t`. Purpose: C enum typedef in include/rgsaddle.h.
 - `rgsaddle_index1_config_t`. Purpose: Index-1 Newton configuration.
 - `rgsaddle_force_gate_t`. Purpose: Convergence norm for sessions with a selectable force criterion.
+- `rgsaddle_energy_reference_t`. Purpose: Endpoint energy the energy-weighted spring rule measures from (minor 73).
 - `rgsaddle_kappa_config_t`. Purpose: Basin constrained dimer.
 - `rgsaddle_kappa_report_t`. Purpose: C struct typedef in include/rgsaddle.h.
 - `rgsaddle_irc_kind_t`. Purpose: RGSADDLE_IRC_GS2 is the Gonzalez and Schlegel step: the energy minimum on the mass-weighted sphere of radius dx/2 about a pivot dx/2 down the gradient.
@@ -6223,6 +6227,8 @@ The narrative for a session is the C and C++ how-to, not this list.
 - `RGSADDLE_FORCE_L2`. Purpose: Enumerator of `rgsaddle_force_gate_t`.
 - `RGSADDLE_FORCE_LINF`. Purpose: Enumerator of `rgsaddle_force_gate_t`.
 - `RGSADDLE_FORCE_MAX_ATOM`. Purpose: Enumerator of `rgsaddle_force_gate_t`.
+- `RGSADDLE_ENERGY_REFERENCE_HIGHER_ENDPOINT`. Purpose: Enumerator of `rgsaddle_energy_reference_t`.
+- `RGSADDLE_ENERGY_REFERENCE_LOWER_ENDPOINT`. Purpose: Enumerator of `rgsaddle_energy_reference_t`.
 - `RGSADDLE_IRC_GS2`. Purpose: Enumerator of `rgsaddle_irc_kind_t`.
 - `RGSADDLE_IRC_MOROKUMA`. Purpose: Enumerator of `rgsaddle_irc_kind_t`.
 - `RGSADDLE_IRC_SELLA_SPHERE`. Purpose: Enumerator of `rgsaddle_irc_kind_t`.
