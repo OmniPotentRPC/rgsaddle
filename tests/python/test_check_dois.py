@@ -59,6 +59,35 @@ def test_slash_between_other_letters_is_not_folded(
     assert _authors(monkeypatch, "b/c", "Ann") == [["b", "c", "ann"]]
 
 
+def test_autolink_angle_bracket_is_not_part_of_the_doi(tmp_path: Path) -> None:
+    doi = _sample_doi()
+    sici = _joined(
+        "10.1002/(SICI)1096-987X(199605)17:7",
+        "<888::AID-JCC12>",
+        "3.0.CO;2-7",
+    )
+    paren = _joined("10.1016/", "0021-9991(83)90014-1")
+    path = tmp_path / "note.md"
+    path.write_text(
+        "<doi:"
+        + doi
+        + ">.\n"
+        + "<https://doi.org/"
+        + doi
+        + ">\n"
+        + "doi:"
+        + sici
+        + "\n"
+        + "doi:"
+        + paren
+        + ").\n",
+        encoding="utf-8",
+    )
+    found = set(check_dois.cited_dois([path]))
+    assert found == {doi, sici.lower(), paren.lower()}
+    assert all(not item.endswith(">") for item in found)
+
+
 def test_plain_valid_doi_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     doi = _joined("10.", "1000/", "182")
     assert check_dois.canonicalize_doi(doi) == doi

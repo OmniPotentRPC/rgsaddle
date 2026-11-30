@@ -31,12 +31,16 @@ RATE_LIMIT_BASE_S = 0.25
 DOI_LOOKUP_GAP_S = 0.2
 FETCH_ATTEMPTS = 5
 WARNING_PREFIX = "warning: "
+# A closing angle bracket or parenthesis ends the citation. Those marks
+# stay in the handle only when a letter or digit continues the suffix,
+# which is how a SICI identifier is written.
+_DOI_MARK = r"[<>()](?=[A-Z0-9])"
 DOI_URL = re.compile(
-    r"https://doi\.org/(10\.\d{4,9}/[-._;()/:A-Z0-9%]+)",
+    rf"https://doi\.org/(10\.\d{{4,9}}/(?:[-._;/:A-Z0-9%]|{_DOI_MARK})+)",
     re.IGNORECASE,
 )
 DOI_TEXT = re.compile(
-    r"\bdoi:(10\.[-._;()/:<>A-Z0-9]+)",
+    rf"\bdoi:(10\.(?:[-._;/:A-Z0-9]|{_DOI_MARK})+)",
     re.IGNORECASE,
 )
 DOI_FIELD = re.compile(r"^\s*doi\s*=\s*[{\"']([^}\"']+)", re.IGNORECASE | re.MULTILINE)

@@ -71,6 +71,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_index1_reset=. Purpose: Drop the Hessian and the gradient cache at a surface boundary. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_index1_free=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_force_gate_name=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_energy_weighted_spring_ks=. Purpose: Energy-weighted spring constants (Asgeirsson et al. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_band_set_force_gate=. Purpose: Defaults remain LINF. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_minmode_set_force_gate=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_kappa_config_default=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
@@ -285,6 +286,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_prfo_t=. Purpose: C enum typedef in include/rgsaddle.h.
 - =rgsaddle_index1_config_t=. Purpose: Index-1 Newton configuration.
 - =rgsaddle_force_gate_t=. Purpose: Convergence norm for sessions with a selectable force criterion.
+- =rgsaddle_energy_reference_t=. Purpose: Endpoint energy the energy-weighted spring rule measures from (minor 73).
 - =rgsaddle_kappa_config_t=. Purpose: Basin constrained dimer.
 - =rgsaddle_kappa_report_t=. Purpose: C struct typedef in include/rgsaddle.h.
 - =rgsaddle_irc_kind_t=. Purpose: RGSADDLE_IRC_GS2 is the Gonzalez and Schlegel step: the energy minimum on the mass-weighted sphere of radius dx/2 about a pivot dx/2 down the gradient.
@@ -441,6 +443,8 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =RGSADDLE_FORCE_L2=. Purpose: Enumerator of =rgsaddle_force_gate_t=.
 - =RGSADDLE_FORCE_LINF=. Purpose: Enumerator of =rgsaddle_force_gate_t=.
 - =RGSADDLE_FORCE_MAX_ATOM=. Purpose: Enumerator of =rgsaddle_force_gate_t=.
+- =RGSADDLE_ENERGY_REFERENCE_HIGHER_ENDPOINT=. Purpose: Enumerator of =rgsaddle_energy_reference_t=.
+- =RGSADDLE_ENERGY_REFERENCE_LOWER_ENDPOINT=. Purpose: Enumerator of =rgsaddle_energy_reference_t=.
 - =RGSADDLE_IRC_GS2=. Purpose: Enumerator of =rgsaddle_irc_kind_t=.
 - =RGSADDLE_IRC_MOROKUMA=. Purpose: Enumerator of =rgsaddle_irc_kind_t=.
 - =RGSADDLE_IRC_SELLA_SPHERE=. Purpose: Enumerator of =rgsaddle_irc_kind_t=.
