@@ -5,8 +5,10 @@ from __future__ import annotations
 project = "rgsaddle"
 copyright = "2026, Rohit Goswami"
 author = "Rohit Goswami"
+# [[[cog import rgsaddle_version as v; cog.outl(f'release = "{v.VERSION}"'); cog.outl(f'version = "{v.VERSION}"')]]]
 release = "0.8.0"
 version = "0.8.0"
+# [[[end]]]
 
 extensions = [
     "sphinx.ext.mathjax",

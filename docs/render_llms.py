@@ -171,6 +171,9 @@ def org_to_markdown(org_text: str, org_path: Path) -> str:
         if in_src:
             out.append(line)
             continue
+        # An Org comment line, such as a cogapp marker, is not exported.
+        if line == "#" or line.startswith("# "):
+            continue
 
         heading = re.match(r"^(\*+)\s+(.+)$", line)
         if heading:

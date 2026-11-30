@@ -1,0 +1,40 @@
+# Copyright (c) rgsaddle developers
+# Release bumps: `cog bump --auto` (or `--version X.Y.Z`) on main. These
+# hooks write every copy of the version, the changelogs and the language
+# model index, the post hooks check them, and cocogitto then commits and
+# tags v{{version}}. Nothing here is edited by hand.
+from_latest_tag = true
+ignore_merge_commits = true
+disable_changelog = true
+disable_bump_commit = false
+tag_prefix = "v"
+branch_whitelist = ["main"]
+
+pre_bump_hooks = [
+  "python3 ci/version/set_cargo_version.py {{version}}",
+  "python3 ci/version/sync_versions.py",
+  "uvx --from cogapp==3.6.0 cog -I ci/version -r @ci/version/files.txt",
+  "uvx --from towncrier==24.8.0 towncrier build --version {{version}} --date $(date +%F) --yes",
+  "python3 scripts/render_changelog_md.py",
+  "python3 docs/render_llms.py",
+]
+post_bump_hooks = [
+  "uvx --from cogapp==3.6.0 cog -I ci/version --check @ci/version/files.txt",
+  "python3 ci/version/sync_versions.py --check",
+  "python3 scripts/render_changelog_md.py --check",
+  "python3 docs/render_llms.py --check",
+]
+
+[commit_types]
+feat = { changelog_title = "Added" }
+fix = { changelog_title = "Fixed" }
+perf = { changelog_title = "Changed" }
+refactor = { changelog_title = "Changed" }
+docs = { changelog_title = "Changed" }
+test = { changelog_title = "Changed" }
+build = { changelog_title = "Changed" }
+ci = { changelog_title = "Changed" }
+chore = { changelog_title = "Changed" }
+style = { changelog_title = "Changed" }
+revert = { changelog_title = "Changed" }
+release = { changelog_title = "Changed" }

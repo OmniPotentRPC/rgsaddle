@@ -4,11 +4,13 @@
 A host builds a band, steps until the projected force is under =force_tol=, and never lets this crate own the loop.
 
 * 1. Depend on the published crate
+# [[[cog import rgsaddle_version as v; cog.outl('#+begin_src toml'); cog.outl('[dependencies]'); cog.outl(f'rgsaddle = "{v.VERSION}"'); cog.outl('ndarray = "0.17"'); cog.outl('#+end_src')]]]
 #+begin_src toml
 [dependencies]
-rgsaddle = "0.7.0"
+rgsaddle = "0.8.0"
 ndarray = "0.17"
 #+end_src
+# [[[end]]]
 
 A host that also names rgmin types, such as =QuickMinOptions=, asks for the rgmin release and source in rgsaddle's =Cargo.toml=.
 Cargo builds any other release or source as a second crate, and its types do not match the ones rgsaddle takes.

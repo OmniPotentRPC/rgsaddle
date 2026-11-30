@@ -1,0 +1,1 @@
+~cog bump~ on ~main~ writes every copy of the release version from ~Cargo.toml~, collects the fragments, renders ~CHANGELOG.md~ from ~docs/orgmode/changelog.org~ and rebuilds the language model index; the docs workflow fails when a copy or ~CHANGELOG.md~ drifts.

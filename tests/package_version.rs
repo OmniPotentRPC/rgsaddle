@@ -26,7 +26,14 @@ fn section_version(text: &str, header: &str) -> String {
     panic!("no version under {header}");
 }
 
+/// Comment lines are dropped first: the cogapp marker inside `project()`
+/// holds parentheses of its own.
 fn meson_project_version(text: &str) -> String {
+    let text: String = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .map(|line| format!("{line}\n"))
+        .collect();
     let start = text.find("project(").expect("meson.build calls project()");
     let call = &text[start..];
     let call = &call[..call.find(')').expect("project() closes")];

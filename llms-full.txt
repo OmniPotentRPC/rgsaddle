@@ -36,7 +36,7 @@ A host builds a band, steps until the projected force is under `force_tol`, and 
 ## 1. Depend on the published crate
 ```toml
 [dependencies]
-rgsaddle = "0.7.0"
+rgsaddle = "0.8.0"
 ndarray = "0.17"
 ```
 

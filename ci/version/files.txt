@@ -1,0 +1,11 @@
+# Copies of the release version (codemeta.json, .zenodo.json and the
+# rgsaddle entry of Cargo.lock are written by ci/version/sync_versions.py).
+# ci/version/set_cargo_version.py sets Cargo.toml; cogapp writes these from
+# it (ci/version/rgsaddle_version.py).
+# Regenerate: uvx --from cogapp==3.6.0 cog -I ci/version -r @ci/version/files.txt
+# Check:      uvx --from cogapp==3.6.0 cog -I ci/version --check @ci/version/files.txt
+CITATION.cff
+meson.build
+pyproject.toml
+docs/source/conf.py
+docs/orgmode/getting-started.org
