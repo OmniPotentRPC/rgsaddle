@@ -127,10 +127,9 @@ Write Org markup with one sentence per line.
 A release collects the fragments under a new heading, and ~--draft~
 prints that heading without writing it:
 #+begin_src sh
-python -m pip install towncrier
-towncrier build --draft --version <version>
-towncrier build --version <version>
+uvx --from towncrier==24.8.0 towncrier build --draft --version <version>
 #+end_src
+~CHANGELOG.md~ is rendered from ~docs/orgmode/changelog.org~ by ~scripts/render_changelog_md.py~, and ~--check~ fails when the two differ.
 
 * Release to crates.io
 A pushed ~v*~ tag starts ~publish.yml~ on the tagged commit.
@@ -156,9 +155,12 @@ Only the ~publish~ job runs in the ~pypi~ environment and holds ~id-token: write
 
 To release a version:
 
-1. Set it in ~Cargo.toml~, ~pyproject.toml~, ~meson.build~, ~CITATION.cff~, ~codemeta.json~, ~.zenodo.json~, ~docs/source/conf.py~, and the install example in ~docs/orgmode/getting-started.org~; ~tests/package_version.rs~ holds the first six equal. Rebuild ~llms.txt~ and ~llms-full.txt~ with ~python docs/render_llms.py~ when narrative pages moved.
-2. Collect the fragments with ~towncrier build --version <version>~ and commit the updated ~docs/orgmode/changelog.org~.
-3. Push the release commit to ~main~, then push the tag ~v<version>~ on that commit. The tag runs ~publish.yml~ and ~pypi.yml~ on GitHub-hosted runners; neither workflow needs a local publish.
+1. Merge ~develop~ into ~main~ and, on ~main~, run ~cog bump --auto~, or ~cog bump --version <version>~ to name the version.
+   The pre-bump hooks of ~cog.toml~ set ~Cargo.toml~ (~ci/version/set_cargo_version.py~), write ~codemeta.json~, ~.zenodo.json~ and the ~rgsaddle~ entry of ~Cargo.lock~ (~ci/version/sync_versions.py~), and run cogapp over the files in ~ci/version/files.txt~: ~CITATION.cff~, ~meson.build~, ~pyproject.toml~, ~docs/source/conf.py~ and the install example in ~docs/orgmode/getting-started.org~.
+   They then collect the fragments into ~docs/orgmode/changelog.org~ with towncrier, render ~CHANGELOG.md~, and rebuild ~llms.txt~ and ~llms-full.txt~.
+   cocogitto commits the result as ~chore(version): <version>~ and tags it ~v<version>~, and the post-bump hooks run every ~--check~.
+   ~tests/package_version.rs~ and the docs workflow run the same checks, so a copy edited by hand fails CI.
+2. Push ~main~ and the tag. The tag runs ~publish.yml~ and ~pypi.yml~ on GitHub-hosted runners; neither workflow needs a local publish.
 
 The ~versions~ job stops the run unless the tag is ~v~ followed by the version in both ~Cargo.toml~ and ~pyproject.toml~.
 The ~wheels~ job runs cibuildwheel with the ~[tool.cibuildwheel]~ table of ~pyproject.toml~ on Linux ~x86_64~ and ~aarch64~, macOS ~arm64~ and ~x86_64~, and Windows ~x86_64~, and tests every wheel.
