@@ -1,0 +1,1 @@
+~qn::update_h~ compiles against ~rgmin~ 0.9.1, whose ~bfgs_hessian_update~ returns whether the update applied, and against ~rgmin~ 1.0, whose ~bfgs_hessian_update~ returns nothing; the BFGS arm discards the result.
