@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 _Static_assert(RGSADDLE_ABI_MAJOR == 1u, "main ABI major");
-#define RGSADDLE_EXPECTED_ABI_MINOR 74u
+#define RGSADDLE_EXPECTED_ABI_MINOR 75u
 _Static_assert(RGSADDLE_ABI_MINOR == RGSADDLE_EXPECTED_ABI_MINOR, "ABI minor");
 _Static_assert(RGSADDLE_LINEB_LINEAR_SEED == (1u << 0), "lineb flag bit 0");
 _Static_assert(RGSADDLE_LINEB_ENDPOINT_CONVERGENCE == (1u << 1), "lineb flag bit 1");
@@ -989,14 +989,30 @@ typedef rgsaddle_status_t (*abi71_signature_rgsaddle_sidpp_alternating_inverse_d
     int64_t final_iterations, double force_tol, double max_move, double spring, double *out);
 _Static_assert(_Generic(&rgsaddle_sidpp_alternating_inverse_distance_path, abi71_signature_rgsaddle_sidpp_alternating_inverse_distance_path: 1, default: 0), "rgsaddle_sidpp_alternating_inverse_distance_path signature");
 
-typedef rgsaddle_status_t (*abi73_signature_rgsaddle_dimer_rotational_force)(
+typedef rgsaddle_status_t (*abi75_signature_rgsaddle_dimer_rotational_force)(
     int64_t n, const double *gradient_mid, const double *gradient_image,
     const double *orient, double separation, const double *variance,
     const double *basis, int64_t basis_cols, double *force_out);
-_Static_assert(_Generic(&rgsaddle_dimer_rotational_force, abi73_signature_rgsaddle_dimer_rotational_force: 1, default: 0), "rgsaddle_dimer_rotational_force signature");
+_Static_assert(_Generic(&rgsaddle_dimer_rotational_force, abi75_signature_rgsaddle_dimer_rotational_force: 1, default: 0), "rgsaddle_dimer_rotational_force signature");
 
-typedef rgsaddle_status_t (*abi73_signature_rgsaddle_dimer_trial_angle)(
+typedef rgsaddle_status_t (*abi75_signature_rgsaddle_dimer_trial_angle)(
     double rotational_force_norm, double curvature, double *angle_out);
-_Static_assert(_Generic(&rgsaddle_dimer_trial_angle, abi73_signature_rgsaddle_dimer_trial_angle: 1, default: 0), "rgsaddle_dimer_trial_angle signature");
+_Static_assert(_Generic(&rgsaddle_dimer_trial_angle, abi75_signature_rgsaddle_dimer_trial_angle: 1, default: 0), "rgsaddle_dimer_trial_angle signature");
+
+_Static_assert(sizeof(rgsaddle_dimer_lbfgs_pair_t) == 2 * sizeof(const double *), "dimer pair size");
+_Static_assert(offsetof(rgsaddle_dimer_lbfgs_pair_t, s) == 0, "dimer pair s");
+_Static_assert(offsetof(rgsaddle_dimer_lbfgs_pair_t, y) == sizeof(const double *), "dimer pair y");
+
+typedef rgsaddle_status_t (*abi75_signature_rgsaddle_dimer_modified_newton_step)(
+    int64_t n, const double *midpoint, const double *orient,
+    const double *gradient_mid, const double *gradient_image,
+    double separation, double angle_tol, int32_t estimate_curvature,
+    const double *variance, const double *basis, int64_t basis_cols,
+    const rgsaddle_dimer_lbfgs_pair_t *pairs, size_t pair_count,
+    rgsaddle_dimer_image_fn image, void *image_user, double *orient_out,
+    double *curvature_out, double *image_position_out,
+    double *image_energy_out, double *image_gradient_out,
+    int32_t *converged, int32_t *evaluated);
+_Static_assert(_Generic(&rgsaddle_dimer_modified_newton_step, abi75_signature_rgsaddle_dimer_modified_newton_step: 1, default: 0), "rgsaddle_dimer_modified_newton_step signature");
 
 #endif

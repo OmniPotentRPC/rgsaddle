@@ -485,10 +485,12 @@ For =results/torque_window=, ~proxy.py~ wrote =summary.csv= at 300 and
 runs found, and ~same_saddle.py~ numbered the saddles of the four
 ~modes.py~ replays (=same_saddle.csv=).
 
-* Rotational force of one dimer
+* One force-Fourier dimer step
 
-=dimer_rotational_force= is one step. The session dimer does not call it.
+=dimer_rotational_force=, =dimer_trial_angle=, and =dimer_modified_newton_step= are single steps. =DimerLbfgsPair= is one caller-owned L-BFGS pair and =DimerNewtonStep= is the axis, curvature, and image those steps return. The session dimer does not call them.
 
 =dimer_rotational_force= builds =F1 = -G1= and =F2 = -2 G0 + G1= (Henkelman and Jónsson, J. Chem. Phys. 111, 7010 (1999), doi:10.1063/1.480097; Heyden, Bell, and Keil, J. Chem. Phys. 123, 224101 (2005), doi:10.1063/1.2104507). A missing variance removes the raw dot with the axis and does not divide by the square of the axis. A diagonal variance fills non-positive entries with the mean of the positive ones. No positive entry, a denominator that is not finite and positive, or a non-finite weighted vector uses the isotropic projection. An optional basis then replaces the force by =Q Q^T= times it, one column at a time, without assuming the columns are orthonormal.
 
 =dimer_trial_angle= is =0.5*atan2(0.5*norm, abs(C))=. A zero norm returns zero for every finite curvature, including a zero curvature. A negative norm returns a negative angle. =rotation_force_error= uses =atan2(|F|, |C|)/2= and is a different angle (Kästner and Sherwood, J. Chem. Phys. 128, 014106 (2008), doi:10.1063/1.2815812).
+
+=dimer_modified_newton_step= takes one force-Fourier angle in that L-BFGS plane (Heyden, Bell, and Keil (2005), doi:10.1063/1.2104507; Kästner and Sherwood (2008), doi:10.1063/1.2815812). Pairs are oldest first. A pair is kept when =s·y= is finite and positive. =H0= starts at 0.01 and each kept pair replaces it. The angle follows the unit oriented force, so a plane vector that points against the force still rotates with the force. A trial angle strictly below the tolerance writes the unit axis and does not evaluate the image. A zero in-plane force has trial angle zero for every finite curvature, so a tolerance above zero does the same. A tolerance of zero or a finite negative tolerance is non-finite and writes nothing, because a zero angle is not strictly below that tolerance. NaN and negative infinity are invalid. The in-plane length is the ordinary Euclidean norm when the sum of squares is finite, and is scaled by its largest absolute component when those squares overflow, so a finite force still rotates when the length fits. Only an exactly zero in-plane force takes that zero-angle path. Midpoint gradient (8e307, 0.25), image gradient (0, 0), unit axis (1, 0), and separation 0.2 have a finite force and a non-finite curvature, which writes nothing. The caller keeps the pair history.

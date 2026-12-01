@@ -1,22 +1,68 @@
-//! Rotational force and trial angle of one dimer.
+//! Single-step dimer primitives.
 //!
 //! Henkelman and Jónsson, J. Chem. Phys. 111, 7010 (1999),
 //! doi:10.1063/1.480097, define the dimer. Heyden, Bell, and Keil,
 //! J. Chem. Phys. 123, 224101 (2005), doi:10.1063/1.2104507, extrapolate
-//! the far image from one gradient and pair the rotational force with
-//! a trial angle. [`dimer_rotational_force`] is that force.
+//! the far image from one gradient and expand the rotational force as a
+//! Fourier series in the rotation angle. Kästner and Sherwood, J. Chem.
+//! Phys. 128, 014106 (2008), doi:10.1063/1.2815812, keep that rotation
+//! in an L-BFGS plane.
+//!
 //! [`dimer_trial_angle`] is `0.5 * atan2(0.5 * ||F||, |C|)`. A zero
-//! norm returns zero for every finite curvature.
+//! norm returns zero for every finite curvature. An exactly zero part
+//! of the rotational force in that plane has trial angle zero for every
+//! finite curvature and is stationary when the angle tolerance is above
+//! zero.
 //!
 //! [`crate::minmode::MinModeSession`] is a different loop. Its trial
-//! angle is `0.5 * (|b1| / (|C| + 1e-300)).atan()`.
-//! [`crate::rotation_force_error`] is `atan2(|F|, |C|) / 2`.
-//! It does not call these functions.
+//! angle is `0.5 * (|b1| / (|C| + 1e-300)).atan()`, and its Fourier
+//! series is in the curvature. [`crate::rotation_force_error`] is
+//! `atan2(|F|, |C|) / 2`. The session does not call these functions.
 
 use ndarray::{Array1, ArrayView1, ArrayView2};
 
 use crate::error::SaddleError;
-use crate::vec3::dot_slice;
+use crate::vec3::{dot_slice, norm_slice};
+
+/// Initial inverse-Hessian scale of an empty dimer rotation memory.
+const DIMER_LBFGS_SCALE: f64 = 0.01;
+
+/// One caller-owned L-BFGS pair, oldest first when several are passed.
+///
+/// `s` is `orient_new - orient` from an earlier rotation. `y` is
+/// `-(F_new - F_old)` for the rotational force of that step. This crate
+/// does not negate `y` again and does not store the pair.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DimerLbfgsPair<'a> {
+    /// Displacement of the axis, `orient_new - orient`.
+    pub s: ArrayView1<'a, f64>,
+    /// Rotational-force change, already signed as `-(F_new - F_old)`.
+    pub y: ArrayView1<'a, f64>,
+}
+
+/// Axis, curvature, and image left by one modified Newton rotation.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct DimerNewtonStep {
+    /// Rotated axis. A converged step writes the unit axis.
+    pub orient: Array1<f64>,
+    /// Fourier curvature when requested, otherwise zero. A converged
+    /// step, including a zero in-plane force under a positive
+    /// tolerance, writes 0 and does not evaluate the image.
+    pub curvature: f64,
+    /// True when the trial angle was strictly below the tolerance.
+    /// An exactly zero in-plane force has trial angle zero for every
+    /// finite curvature, so any tolerance above zero sets this flag.
+    pub converged: bool,
+    /// True when the image callback ran and returned a finite gradient.
+    pub evaluated: bool,
+    /// Point passed to the image callback.
+    pub image_position: Option<Array1<f64>>,
+    /// Energy the callback returned.
+    pub image_energy: Option<f64>,
+    /// Gradient the callback returned.
+    pub image_gradient: Option<Array1<f64>>,
+}
 
 /// Rotational force from the midpoint gradient `G0` and the image gradient `G1`.
 ///
@@ -160,6 +206,223 @@ pub fn dimer_trial_angle(rotational_force_norm: f64, curvature: f64) -> Result<f
     Ok(0.5 * (0.5 * rotational_force_norm).atan2(curvature.abs()))
 }
 
+/// One force-Fourier rotation in the caller's L-BFGS plane.
+///
+/// Heyden, Bell, and Keil, J. Chem. Phys. 123, 224101 (2005),
+/// doi:10.1063/1.2104507. The plane is the L-BFGS direction of Kästner
+/// and Sherwood, J. Chem. Phys. 128, 014106 (2008),
+/// doi:10.1063/1.2815812, applied to the rotational force.
+///
+/// Pairs are oldest first. A pair is kept when `s · y` is finite and
+/// positive. `H0` starts at 0.01. Each kept pair replaces it with
+/// `(s · y) / (y · y)` when that quotient is finite and positive, and
+/// with 0.01 otherwise. The replacement does not keep the previous
+/// scale. `rho` is `1 / (s · y)`. The plane vector is `-H F`, with `F`
+/// the rotational force. There is no memory cap. A pair that would fail
+/// a stricter curvature gate is still kept when `s · y` is positive.
+///
+/// The oriented force is the part of `F` along the unit perpendicular
+/// of that plane vector. The angle is applied along the unit oriented
+/// force, `F_oriented / ||F_oriented||`. A plane vector that points
+/// against the force therefore still rotates with the force.
+///
+/// `orient` is normalized once at entry, so any nonzero finite axis is
+/// accepted and every later use, including the returned axis, is that
+/// unit vector. A zero axis, or an axis whose length is not finite, is
+/// [`SaddleError::Invalid`].
+///
+/// `angle_tol` must be finite, or `+∞`. NaN and `-∞` are
+/// [`SaddleError::Invalid`]. A finite negative tolerance is compared as
+/// a finite number, the same as zero. `+∞` accepts every finite trial
+/// angle. The comparison is strict: an angle equal to the tolerance is
+/// not converged. A zero rotational force is a stationary orientation
+/// (Henkelman and Jónsson, J. Chem. Phys. 111, 7010 (1999), eq. 13,
+/// doi:10.1063/1.480097). An angle tolerance above zero, including
+/// `+∞`, converges: the step writes the unit axis, writes curvature
+/// zero, and does not call `image`. An angle tolerance at or below zero
+/// is [`SaddleError::NonFinite`] and returns no step. A nonzero force
+/// whose part in the L-BFGS plane is exactly zero has trial angle zero
+/// for every finite curvature. A tolerance above zero, including `+∞`,
+/// then converges the same way: the unit axis, curvature zero, and no
+/// image call. A tolerance of zero or a finite negative tolerance does
+/// not. The comparison is strict, so a zero angle is not below that
+/// tolerance, and the missing plane cannot host a rotation. The refusal
+/// matches a zero full rotational force at tolerance zero, which also
+/// returns no step.
+///
+/// The in-plane length is the ordinary Euclidean norm when that sum of
+/// squares is finite. When the squares overflow, the length is scaled
+/// by the largest absolute component, the same rearrangement as
+/// `hypot`, so a finite force still rotates when the length fits in
+/// `f64`. Only an exactly zero in-plane force takes the zero-angle
+/// path. A length that is still not finite is
+/// [`SaddleError::NonFinite`] and returns no step.
+///
+/// A finite gradient pair can still overflow the curvature. Midpoint
+/// gradient `(8e307, 0.25)`, image gradient `(0, 0)`, unit axis
+/// `(1, 0)`, and separation `0.2` return [`SaddleError::NonFinite`]
+/// for the curvature and do not call `image`.
+///
+/// Any other converged step also writes the unit axis, writes curvature
+/// zero, and does not call `image`. Otherwise the image is evaluated at
+/// `midpoint + orient_est * separation`. An error
+/// returned by `image` is propagated unchanged and the image is not
+/// returned. A callback that returns a non-finite energy or gradient,
+/// or a gradient of the wrong length, is [`SaddleError::Surface`].
+///
+/// `estimate_curvature` selects the Fourier curvature. The history of
+/// pairs stays with the caller. [`crate::minmode::MinModeSession`] does
+/// not call this function.
+#[allow(clippy::too_many_arguments)]
+pub fn dimer_modified_newton_step<F>(
+    midpoint: ArrayView1<f64>,
+    orient: ArrayView1<f64>,
+    gradient_mid: ArrayView1<f64>,
+    gradient_image: ArrayView1<f64>,
+    separation: f64,
+    angle_tol: f64,
+    estimate_curvature: bool,
+    variance: Option<ArrayView1<f64>>,
+    basis: Option<ArrayView2<f64>>,
+    pairs: &[DimerLbfgsPair<'_>],
+    mut image: F,
+) -> Result<DimerNewtonStep, SaddleError>
+where
+    F: FnMut(ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError>,
+{
+    if angle_tol.is_nan() || angle_tol == f64::NEG_INFINITY {
+        return Err(SaddleError::Invalid("dimer angle tolerance".into()));
+    }
+    let mid = owned(midpoint);
+    let axis = owned(orient);
+    let g0 = owned(gradient_mid);
+    let g1 = owned(gradient_image);
+    let n = axis.len();
+    if n == 0 || mid.is_empty() {
+        return Err(SaddleError::Invalid("dimer dimension".into()));
+    }
+    if mid.len() != n || g0.len() != n || g1.len() != n {
+        return Err(SaddleError::Shape("dimer gradients".into()));
+    }
+    let axis = unit_axis(&axis)?;
+    let f_rot = dimer_rotational_force(
+        ArrayView1::from(g0.as_slice()),
+        ArrayView1::from(g1.as_slice()),
+        ArrayView1::from(axis.as_slice()),
+        separation,
+        variance,
+        basis,
+    )?;
+    if norm_slice(f_rot.as_slice().expect("owned force")) == 0.0 {
+        if angle_tol > 0.0 {
+            return Ok(DimerNewtonStep {
+                orient: Array1::from_vec(axis),
+                curvature: 0.0,
+                converged: true,
+                evaluated: false,
+                image_position: None,
+                image_energy: None,
+                image_gradient: None,
+            });
+        }
+        return Err(SaddleError::NonFinite("dimer rotation plane"));
+    }
+    let direction = plane_direction(f_rot.as_slice().expect("owned force"), pairs)?;
+    let (oriented, plane) =
+        oriented_force(f_rot.as_slice().expect("owned force"), &direction, &axis)?;
+    // `oriented_force` substitutes a zero only for an exactly zero
+    // projection. A scaled length that is still not finite is rejected
+    // here, before a trial angle of zero could be reported.
+    let f0 = euclidean_norm(&oriented);
+    if !f0.is_finite() {
+        return Err(SaddleError::NonFinite("dimer rotational force"));
+    }
+    let c0 = axis_curvature(&g0, &g1, &axis, separation);
+    if !c0.is_finite() {
+        return Err(SaddleError::NonFinite("dimer curvature"));
+    }
+    let omega_est =
+        dimer_trial_angle(f0, c0).map_err(|_| SaddleError::NonFinite("dimer trial angle"))?;
+    if omega_est < angle_tol {
+        return Ok(DimerNewtonStep {
+            orient: Array1::from_vec(axis),
+            curvature: 0.0,
+            converged: true,
+            evaluated: false,
+            image_position: None,
+            image_energy: None,
+            image_gradient: None,
+        });
+    }
+    // An exactly zero in-plane force has trial angle 0. A tolerance
+    // above zero already returned. Reaching here means that angle is
+    // not strictly below the tolerance, so the missing plane is refused
+    // and no step is written. A non-finite length already returned.
+    let Some(plane) = plane else {
+        return Err(SaddleError::NonFinite("dimer rotation plane"));
+    };
+    let orient_est = combine_axis(&axis, &plane, omega_est, true)?;
+    let theta_est = combine_axis(&axis, &plane, omega_est, false)?;
+    let mut position = Vec::with_capacity(n);
+    for (origin, axis) in mid.iter().zip(&orient_est) {
+        let value = origin + axis * separation;
+        if !value.is_finite() {
+            return Err(SaddleError::NonFinite("dimer image position"));
+        }
+        position.push(value);
+    }
+    let (energy, gradient) = image(ArrayView1::from(position.as_slice()))?;
+    if !energy.is_finite() || gradient.len() != n || !gradient.iter().all(|value| value.is_finite())
+    {
+        return Err(SaddleError::Surface("dimer image evaluation failed".into()));
+    }
+    let f_est = dimer_rotational_force(
+        ArrayView1::from(g0.as_slice()),
+        gradient.view(),
+        ArrayView1::from(orient_est.as_slice()),
+        separation,
+        variance,
+        basis,
+    )?;
+    let f_omega = dot_slice(f_est.as_slice().expect("owned force"), &theta_est);
+    let two_est = 2.0 * omega_est;
+    let a1 = (f_omega - f0 * two_est.cos()) / (2.0 * two_est.sin());
+    let b1 = -0.5 * f0;
+    if !a1.is_finite() || !b1.is_finite() || !f_omega.is_finite() {
+        return Err(SaddleError::NonFinite("dimer Fourier coefficient"));
+    }
+    let mut omega = 0.5 * (b1 / a1).atan();
+    if !omega.is_finite() {
+        return Err(SaddleError::NonFinite("dimer rotation angle"));
+    }
+    if omega < 0.0 {
+        omega += std::f64::consts::FRAC_PI_2;
+    }
+    if !omega.is_finite() {
+        return Err(SaddleError::NonFinite("dimer rotation angle"));
+    }
+    let orient_out = combine_axis(&axis, &plane, omega, true)?;
+    let curvature = if estimate_curvature {
+        let two = 2.0 * omega;
+        let value = c0 + a1 * (two.cos() - 1.0) + b1 * two.sin();
+        if !value.is_finite() {
+            return Err(SaddleError::NonFinite("dimer curvature"));
+        }
+        value
+    } else {
+        0.0
+    };
+    Ok(DimerNewtonStep {
+        orient: Array1::from_vec(orient_out),
+        curvature,
+        converged: false,
+        evaluated: true,
+        image_position: Some(Array1::from_vec(position)),
+        image_energy: Some(energy),
+        image_gradient: Some(gradient),
+    })
+}
+
 fn owned(values: ArrayView1<f64>) -> Vec<f64> {
     values.iter().copied().collect()
 }
@@ -290,6 +553,208 @@ fn apply_basis(force: &[f64], basis: ArrayView2<f64>) -> Result<Vec<f64>, Saddle
     }
     if !all_finite(&out) {
         return Err(SaddleError::NonFinite("dimer rotational force"));
+    }
+    Ok(out)
+}
+
+fn plane_direction(force: &[f64], pairs: &[DimerLbfgsPair<'_>]) -> Result<Vec<f64>, SaddleError> {
+    let n = force.len();
+    let mut scale = DIMER_LBFGS_SCALE;
+    let mut kept_s = Vec::new();
+    let mut kept_y = Vec::new();
+    let mut rho = Vec::new();
+    for pair in pairs {
+        if pair.s.len() != n || pair.y.len() != n {
+            return Err(SaddleError::Shape("dimer L-BFGS pair".into()));
+        }
+        let s_vals: Vec<f64> = pair.s.iter().copied().collect();
+        let y_vals: Vec<f64> = pair.y.iter().copied().collect();
+        let sy = dot_slice(&s_vals, &y_vals);
+        if !sy.is_finite() || sy <= 0.0 {
+            continue;
+        }
+        let yy = dot_slice(&y_vals, &y_vals);
+        let quotient = if yy.is_finite() && yy > 0.0 {
+            sy / yy
+        } else {
+            f64::NAN
+        };
+        scale = if quotient.is_finite() && quotient > 0.0 {
+            quotient
+        } else {
+            DIMER_LBFGS_SCALE
+        };
+        kept_s.push(pair.s.to_owned());
+        kept_y.push(pair.y.to_owned());
+        rho.push(1.0 / sy);
+    }
+    let mut q = Array1::from_vec(force.to_vec());
+    let m = kept_s.len();
+    let mut alpha = vec![0.0; m];
+    for k in (0..m).rev() {
+        let a = rho[k] * rgmin::vecops::dot(kept_s[k].view(), q.view());
+        alpha[k] = a;
+        rgmin::vecops::axpy(-a, kept_y[k].view(), &mut q);
+    }
+    q *= scale;
+    for k in 0..m {
+        let b = rho[k] * rgmin::vecops::dot(kept_y[k].view(), q.view());
+        rgmin::vecops::axpy(alpha[k] - b, kept_s[k].view(), &mut q);
+    }
+    q.mapv_inplace(|value| -value);
+    if q.iter().any(|value| !value.is_finite()) {
+        return Err(SaddleError::NonFinite("dimer L-BFGS direction"));
+    }
+    Ok(q.to_vec())
+}
+
+fn unit_axis(orient: &[f64]) -> Result<Vec<f64>, SaddleError> {
+    let norm = norm_slice(orient);
+    if !norm.is_finite() {
+        return Err(SaddleError::Invalid("non-finite dimer axis".into()));
+    }
+    if norm == 0.0 {
+        return Err(SaddleError::Invalid("dimer axis".into()));
+    }
+    let mut out = Vec::with_capacity(orient.len());
+    for &value in orient {
+        let component = value / norm;
+        if !component.is_finite() {
+            return Err(SaddleError::Invalid("non-finite dimer axis".into()));
+        }
+        out.push(component);
+    }
+    Ok(out)
+}
+
+/// Euclidean length with the overflow range of `hypot`.
+///
+/// A finite [`norm_slice`] is returned unchanged, so ordinary vectors
+/// keep those bits. When that sum of squares overflows, components are
+/// divided by the largest absolute entry and the scale is restored. A
+/// finite vector then still has a finite length when the length fits in
+/// `f64`. An all-zero vector returns 0. A non-finite component, or a
+/// length that still does not fit, is non-finite.
+fn euclidean_norm(values: &[f64]) -> f64 {
+    let naive = norm_slice(values);
+    if naive.is_finite() {
+        return naive;
+    }
+    let mut scale = 0.0;
+    for &value in values {
+        if !value.is_finite() {
+            return value.abs();
+        }
+        let abs = value.abs();
+        if abs > scale {
+            scale = abs;
+        }
+    }
+    if scale == 0.0 {
+        return naive;
+    }
+    let mut sum = 0.0;
+    for &value in values {
+        let reduced = value / scale;
+        sum += reduced * reduced;
+    }
+    scale * sum.sqrt()
+}
+
+fn oriented_force(
+    force: &[f64],
+    direction: &[f64],
+    orient: &[f64],
+) -> Result<(Vec<f64>, Option<Vec<f64>>), SaddleError> {
+    let along = dot_slice(orient, direction);
+    let theta_raw: Vec<f64> = direction
+        .iter()
+        .zip(orient)
+        .map(|(component, axis)| component - along * axis)
+        .collect();
+    let theta_norm = euclidean_norm(&theta_raw);
+    if !theta_norm.is_finite() {
+        return Err(SaddleError::NonFinite("dimer rotation plane"));
+    }
+    if theta_norm == 0.0 {
+        return Ok((vec![0.0; force.len()], None));
+    }
+    let mut theta = Vec::with_capacity(force.len());
+    for value in &theta_raw {
+        let component = value / theta_norm;
+        if !component.is_finite() {
+            return Err(SaddleError::NonFinite("dimer rotation plane"));
+        }
+        theta.push(component);
+    }
+    let component = dot_slice(force, &theta);
+    if !component.is_finite() {
+        return Err(SaddleError::NonFinite("dimer rotational force"));
+    }
+    let oriented: Vec<f64> = theta.iter().map(|axis| axis * component).collect();
+    if !all_finite(&oriented) {
+        return Err(SaddleError::NonFinite("dimer rotational force"));
+    }
+    let norm = euclidean_norm(&oriented);
+    if norm == 0.0 {
+        return Ok((vec![0.0; force.len()], None));
+    }
+    // A length that does not fit is not a zero projection. Leave the
+    // vector in place so the caller rejects it instead of reporting a
+    // stationary angle.
+    if !norm.is_finite() {
+        return Ok((oriented, None));
+    }
+    let mut plane = Vec::with_capacity(oriented.len());
+    for value in &oriented {
+        let component = value / norm;
+        if !component.is_finite() {
+            return Err(SaddleError::NonFinite("dimer rotation plane"));
+        }
+        plane.push(component);
+    }
+    Ok((oriented, Some(plane)))
+}
+
+fn axis_curvature(g0: &[f64], g1: &[f64], orient: &[f64], separation: f64) -> f64 {
+    g1.iter()
+        .zip(g0)
+        .zip(orient)
+        .map(|((image, mid), axis)| (image - mid) * axis)
+        .sum::<f64>()
+        / separation
+}
+
+fn combine_axis(
+    orient: &[f64],
+    plane: &[f64],
+    omega: f64,
+    axis_not_plane: bool,
+) -> Result<Vec<f64>, SaddleError> {
+    let cosine = omega.cos();
+    let sine = omega.sin();
+    let raw: Vec<f64> = orient
+        .iter()
+        .zip(plane)
+        .map(|(axis, turn)| {
+            if axis_not_plane {
+                cosine * axis + sine * turn
+            } else {
+                cosine * turn - sine * axis
+            }
+        })
+        .collect();
+    let norm = norm_slice(&raw);
+    if !(norm.is_finite() && norm > 0.0) {
+        return Err(SaddleError::NonFinite("dimer orientation"));
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for value in raw {
+        let component = value / norm;
+        if !component.is_finite() {
+            return Err(SaddleError::NonFinite("dimer orientation"));
+        }
+        out.push(component);
     }
     Ok(out)
 }
@@ -619,5 +1084,723 @@ mod tests {
         let here = dimer_trial_angle(force, curvature).unwrap();
         let session = 0.5 * force.abs().atan2(curvature.abs());
         assert_ne!(here.to_bits(), session.to_bits());
+    }
+
+    fn hand_step(angle_tol: f64, estimate: bool) -> Result<DimerNewtonStep, SaddleError> {
+        dimer_modified_newton_step(
+            array![0.0, 0.0].view(),
+            array![1.0, 0.0].view(),
+            array![0.0, 0.0].view(),
+            array![0.0, 2.0].view(),
+            1.0,
+            angle_tol,
+            estimate,
+            None,
+            None,
+            &[],
+            |_| Ok((0.0, array![0.0, 0.0])),
+        )
+    }
+
+    #[test]
+    fn hand_fourier_rotates_along_the_oriented_force() {
+        let step = hand_step(0.0, true).unwrap();
+        assert!(!step.converged);
+        assert!(step.evaluated);
+        assert!(step.orient[0] > 0.0);
+        assert!(step.orient[1] < 0.0, "orient {:?}", step.orient);
+        let root = std::f64::consts::FRAC_1_SQRT_2;
+        assert!((step.orient[0] - root).abs() < 1e-12);
+        assert!((step.orient[1] + root).abs() < 1e-12);
+        assert!((step.curvature + 2.0).abs() < 1e-12, "{}", step.curvature);
+        let position = step.image_position.unwrap();
+        assert!((position[0] - step.orient[0]).abs() < 1e-12);
+        assert!((position[1] - step.orient[1]).abs() < 1e-12);
+        let without = hand_step(0.0, false).unwrap();
+        assert_eq!(without.curvature.to_bits(), 0.0_f64.to_bits());
+        assert!((without.orient[1] + root).abs() < 1e-12);
+    }
+
+    #[test]
+    fn quadratic_lowest_mode_is_one_modified_newton_step() {
+        let lam0 = -2.0;
+        let lam1 = 4.0;
+        let sep = 0.1;
+        let angle = 30.0_f64.to_radians();
+        let orient = array![angle.cos(), angle.sin()];
+        let mid = array![0.0, 0.0];
+        let g0 = array![0.0, 0.0];
+        let image0 = array![orient[0] * sep, orient[1] * sep];
+        let g1 = array![lam0 * image0[0], lam1 * image0[1]];
+        let mut calls = 0;
+        let step = dimer_modified_newton_step(
+            mid.view(),
+            orient.view(),
+            g0.view(),
+            g1.view(),
+            sep,
+            1e-8,
+            true,
+            None,
+            None,
+            &[],
+            |pos| {
+                calls += 1;
+                let energy = 0.5 * (lam0 * pos[0] * pos[0] + lam1 * pos[1] * pos[1]);
+                Ok((energy, array![lam0 * pos[0], lam1 * pos[1]]))
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert!(!step.converged);
+        assert!(
+            step.orient[0] > 0.999 && step.orient[1].abs() < 1e-8,
+            "orient {:?} curvature {}",
+            step.orient,
+            step.curvature
+        );
+        assert!(
+            (step.curvature + 2.0).abs() < 1e-8,
+            "curvature {}",
+            step.curvature
+        );
+    }
+
+    #[test]
+    fn a_scaled_axis_matches_the_unit_axis() {
+        let lam0 = -2.0;
+        let lam1 = 4.0;
+        let sep = 0.1;
+        let angle = 30.0_f64.to_radians();
+        let orient = array![angle.cos(), angle.sin()];
+        let scaled = &orient * 2.0;
+        let mid = array![0.0, 0.0];
+        let g0 = array![0.0, 0.0];
+        let image0 = &orient * sep;
+        let g1 = array![lam0 * image0[0], lam1 * image0[1]];
+        let run = |axis: &Array1<f64>| {
+            dimer_modified_newton_step(
+                mid.view(),
+                axis.view(),
+                g0.view(),
+                g1.view(),
+                sep,
+                1e-8,
+                true,
+                None,
+                None,
+                &[],
+                |pos| {
+                    let energy = 0.5 * (lam0 * pos[0] * pos[0] + lam1 * pos[1] * pos[1]);
+                    Ok((energy, array![lam0 * pos[0], lam1 * pos[1]]))
+                },
+            )
+            .unwrap()
+        };
+        let unit = run(&orient);
+        let long = run(&scaled);
+        assert_eq!(unit.converged, long.converged);
+        assert!(!unit.converged);
+        assert!((unit.curvature - long.curvature).abs() < 1e-12);
+        assert!((unit.curvature + 2.0).abs() < 1e-8);
+        for (left, right) in unit.orient.iter().zip(long.orient.iter()) {
+            assert!((left - right).abs() < 1e-12);
+        }
+
+        let along = array![1.0, 0.0];
+        let along_long = array![2.0, 0.0];
+        let g_along = array![lam0 * sep, 0.0];
+        let run_along = |axis: &Array1<f64>| {
+            dimer_modified_newton_step(
+                mid.view(),
+                axis.view(),
+                g0.view(),
+                g_along.view(),
+                sep,
+                1e-8,
+                true,
+                None,
+                None,
+                &[],
+                |pos| {
+                    let energy = 0.5 * (lam0 * pos[0] * pos[0] + lam1 * pos[1] * pos[1]);
+                    Ok((energy, array![lam0 * pos[0], lam1 * pos[1]]))
+                },
+            )
+            .unwrap()
+        };
+        let aligned = run_along(&along);
+        let aligned_long = run_along(&along_long);
+        assert_eq!(aligned.converged, aligned_long.converged);
+        assert!(aligned.converged);
+        assert_eq!(aligned.orient, aligned_long.orient);
+        assert_eq!(aligned.orient, array![1.0, 0.0]);
+        assert_eq!(
+            aligned.curvature.to_bits(),
+            aligned_long.curvature.to_bits()
+        );
+
+        let stayed = |axis: &Array1<f64>| {
+            dimer_modified_newton_step(
+                mid.view(),
+                axis.view(),
+                g0.view(),
+                array![0.0, 2.0].view(),
+                1.0,
+                1.0,
+                true,
+                None,
+                None,
+                &[],
+                |_| Ok((0.0, array![0.0, 0.0])),
+            )
+            .unwrap()
+        };
+        let stayed_unit = stayed(&along);
+        let stayed_long = stayed(&along_long);
+        assert!(stayed_unit.converged && stayed_long.converged);
+        assert_eq!(stayed_unit.orient, stayed_long.orient);
+        assert_eq!(stayed_unit.orient, array![1.0, 0.0]);
+        assert_eq!(
+            stayed_unit.curvature.to_bits(),
+            stayed_long.curvature.to_bits()
+        );
+
+        let reject = |axis: Array1<f64>| {
+            dimer_modified_newton_step(
+                mid.view(),
+                axis.view(),
+                g0.view(),
+                g_along.view(),
+                sep,
+                1e-8,
+                true,
+                None,
+                None,
+                &[],
+                |_| Ok((0.0, array![0.0, 0.0])),
+            )
+        };
+        assert!(matches!(
+            reject(array![0.0, 0.0]),
+            Err(SaddleError::Invalid(_))
+        ));
+        assert!(matches!(
+            reject(array![f64::NAN, 0.0]),
+            Err(SaddleError::Invalid(_))
+        ));
+        assert!(matches!(
+            reject(array![f64::INFINITY, 0.0]),
+            Err(SaddleError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn tolerance_boundaries_decide_whether_the_image_is_called() {
+        let mut calls = 0;
+        let converged = dimer_modified_newton_step(
+            array![0.0, 0.0].view(),
+            array![1.0, 0.0].view(),
+            array![0.0, 0.0].view(),
+            array![0.0, 2.0].view(),
+            1.0,
+            1.0,
+            true,
+            None,
+            None,
+            &[],
+            |_| {
+                calls += 1;
+                Ok((0.0, array![0.0, 0.0]))
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, 0);
+        assert!(converged.converged);
+        assert!(!converged.evaluated);
+        assert_eq!(converged.orient, array![1.0, 0.0]);
+        assert_eq!(converged.curvature.to_bits(), 0.0_f64.to_bits());
+        assert!(converged.image_position.is_none());
+        let omega = dimer_trial_angle(4.0, 0.0).unwrap();
+        let equal = hand_step(omega, true).unwrap();
+        assert!(!equal.converged);
+        assert!(equal.evaluated);
+        let above = hand_step(f64::INFINITY, true).unwrap();
+        assert!(above.converged);
+        assert!(!above.evaluated);
+        assert!(matches!(
+            hand_step(f64::NAN, true),
+            Err(SaddleError::Invalid(_))
+        ));
+        assert!(matches!(
+            hand_step(f64::NEG_INFINITY, true),
+            Err(SaddleError::Invalid(_))
+        ));
+        let negative = hand_step(-1.0, true).unwrap();
+        assert!(!negative.converged);
+        assert!(negative.evaluated);
+    }
+
+    #[test]
+    fn a_zero_angle_converges_only_above_zero() {
+        let mut calls = 0;
+        let step = |tol: f64, calls: &mut usize| {
+            dimer_modified_newton_step(
+                array![0.0, 0.0].view(),
+                array![1.0, 0.0].view(),
+                array![0.0, 0.0].view(),
+                array![1.0, 0.0].view(),
+                1.0,
+                tol,
+                true,
+                None,
+                None,
+                &[],
+                |_| {
+                    *calls += 1;
+                    Ok((0.0, array![0.0, 0.0]))
+                },
+            )
+        };
+        let stayed = step(1e-15, &mut calls).unwrap();
+        assert!(stayed.converged);
+        assert_eq!(calls, 0);
+        assert!(matches!(
+            step(0.0, &mut calls),
+            Err(SaddleError::NonFinite(_))
+        ));
+        assert_eq!(calls, 0);
+        assert!(matches!(
+            step(-1.0, &mut calls),
+            Err(SaddleError::NonFinite(_))
+        ));
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn a_zero_rotational_force_is_stationary_for_a_positive_tolerance() {
+        let gradients = [
+            (array![0.0, 0.0], array![0.0, 0.0]),
+            (array![0.3, -1.7], array![0.3, -1.7]),
+        ];
+        for (g0, g1) in gradients {
+            for tol in [1e-8, f64::INFINITY] {
+                let mut calls = 0;
+                let step = dimer_modified_newton_step(
+                    array![0.0, 0.0].view(),
+                    array![2.0, 0.0].view(),
+                    g0.view(),
+                    g1.view(),
+                    0.1,
+                    tol,
+                    true,
+                    None,
+                    None,
+                    &[],
+                    |_| {
+                        calls += 1;
+                        Ok((0.0, array![0.0, 0.0]))
+                    },
+                )
+                .unwrap();
+                assert_eq!(calls, 0);
+                assert!(step.converged);
+                assert!(!step.evaluated);
+                assert_eq!(step.orient, array![1.0, 0.0]);
+                assert_eq!(step.curvature.to_bits(), 0.0_f64.to_bits());
+                assert!(step.image_position.is_none());
+            }
+            for tol in [0.0, -1.0] {
+                let mut calls = 0;
+                let err = dimer_modified_newton_step(
+                    array![0.0, 0.0].view(),
+                    array![1.0, 0.0].view(),
+                    g0.view(),
+                    g1.view(),
+                    0.1,
+                    tol,
+                    true,
+                    None,
+                    None,
+                    &[],
+                    |_| {
+                        calls += 1;
+                        Ok((0.0, array![0.0, 0.0]))
+                    },
+                );
+                assert!(matches!(err, Err(SaddleError::NonFinite(_))));
+                assert_eq!(calls, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_collapsed_lbfgs_plane_is_stationary_above_zero_tolerance() {
+        let basis = array![[1.0], [1.0]];
+        let s = array![1.0, 0.0];
+        let y = array![1.0, 1.0];
+        let pair = DimerLbfgsPair {
+            s: s.view(),
+            y: y.view(),
+        };
+        let force = dimer_rotational_force(
+            array![0.0, 0.25].view(),
+            array![0.0, 0.0].view(),
+            array![1.0, 0.0].view(),
+            1.0,
+            None,
+            Some(basis.view()),
+        )
+        .unwrap();
+        assert_eq!(force, array![0.5, 0.5]);
+        let images = [array![0.0, 0.0], array![1.0, 0.0]];
+        for g1 in &images {
+            for tol in [1e-8, f64::INFINITY] {
+                let mut calls = 0;
+                let step = dimer_modified_newton_step(
+                    array![0.0, 0.0].view(),
+                    array![1.0, 0.0].view(),
+                    array![0.0, 0.25].view(),
+                    g1.view(),
+                    1.0,
+                    tol,
+                    true,
+                    None,
+                    Some(basis.view()),
+                    &[pair],
+                    |_| {
+                        calls += 1;
+                        Ok((0.0, array![0.0, 0.0]))
+                    },
+                )
+                .unwrap();
+                assert_eq!(calls, 0);
+                assert!(step.converged);
+                assert!(!step.evaluated);
+                assert_eq!(step.orient, array![1.0, 0.0]);
+                assert_eq!(step.curvature.to_bits(), 0.0_f64.to_bits());
+                assert!(step.image_position.is_none());
+                assert!(step.image_energy.is_none());
+                assert!(step.image_gradient.is_none());
+            }
+            let mut calls = 0;
+            let err = dimer_modified_newton_step(
+                array![0.0, 0.0].view(),
+                array![1.0, 0.0].view(),
+                array![0.0, 0.25].view(),
+                g1.view(),
+                1.0,
+                0.0,
+                true,
+                None,
+                Some(basis.view()),
+                &[pair],
+                |_| {
+                    calls += 1;
+                    Ok((0.0, array![0.0, 0.0]))
+                },
+            );
+            assert!(matches!(
+                err,
+                Err(SaddleError::NonFinite("dimer rotation plane"))
+            ));
+            assert_eq!(calls, 0);
+        }
+    }
+
+    #[test]
+    fn scaled_length_keeps_a_finite_vector_whose_squares_overflow() {
+        assert_eq!(euclidean_norm(&[0.0, 0.0]), 0.0);
+        assert_eq!(euclidean_norm(&[0.0, -0.0]), 0.0);
+        assert_eq!(euclidean_norm(&[0.0, 1e200]), 1e200);
+        assert!(!norm_slice(&[0.0, 1e200]).is_finite());
+        assert!(!euclidean_norm(&[f64::MAX, f64::MAX]).is_finite());
+        assert!(euclidean_norm(&[f64::NAN, 1.0]).is_nan());
+        let overflow = oriented_force(
+            &[1.0, 0.0],
+            &[f64::MAX, f64::MAX],
+            &[
+                std::f64::consts::FRAC_1_SQRT_2,
+                std::f64::consts::FRAC_1_SQRT_2,
+            ],
+        );
+        assert!(matches!(
+            overflow,
+            Err(SaddleError::NonFinite("dimer rotation plane"))
+        ));
+    }
+
+    fn overflow_rotation(
+        g1y_or_full: [f64; 2],
+        tol: f64,
+    ) -> (usize, Result<DimerNewtonStep, SaddleError>) {
+        let mut calls = 0;
+        let g1 = array![g1y_or_full[0], g1y_or_full[1]];
+        let step = dimer_modified_newton_step(
+            array![0.0, 0.0].view(),
+            array![1.0, 0.0].view(),
+            array![0.0, 0.0].view(),
+            g1.view(),
+            0.1,
+            tol,
+            true,
+            None,
+            None,
+            &[],
+            |_| {
+                calls += 1;
+                Ok((0.0, array![0.0, 0.0]))
+            },
+        );
+        (calls, step)
+    }
+
+    #[test]
+    fn an_overflowing_in_plane_norm_rotates_instead_of_reporting_zero() {
+        // Direction length overflows a raw sum of squares at 5e156.
+        // Oriented length overflows at 5e154. Both forces are finite.
+        // G1.x = 1e10 has finite-difference curvature 1e11 and must not
+        // be reported as a converged curvature of 0.
+        let images = [[0.0, -5e156], [0.0, -5e154], [1e10, -5e154]];
+        let root = std::f64::consts::FRAC_1_SQRT_2;
+        for image in images {
+            for tol in [1e-8, 0.0] {
+                let (calls, step) = overflow_rotation(image, tol);
+                let step = step.unwrap();
+                assert_eq!(calls, 1, "image {:?} tol {tol}", image);
+                assert!(!step.converged);
+                assert!(step.evaluated);
+                assert!((step.orient[0] - root).abs() < 1e-6, "{:?}", step.orient);
+                assert!((step.orient[1] - root).abs() < 1e-6, "{:?}", step.orient);
+                assert!(
+                    step.curvature.is_finite() && step.curvature < -1e150,
+                    "curvature {}",
+                    step.curvature
+                );
+            }
+            let (calls, step) = overflow_rotation(image, f64::INFINITY);
+            let step = step.unwrap();
+            assert_eq!(calls, 0);
+            assert!(step.converged);
+            assert!(!step.evaluated);
+            assert_eq!(step.curvature.to_bits(), 0.0_f64.to_bits());
+            assert_eq!(step.orient, array![1.0, 0.0]);
+        }
+    }
+
+    #[test]
+    fn a_finite_force_with_overflowing_curvature_is_non_finite() {
+        let mut calls = 0;
+        let err = dimer_modified_newton_step(
+            array![0.0, 0.0].view(),
+            array![1.0, 0.0].view(),
+            array![8e307, 0.25].view(),
+            array![0.0, 0.0].view(),
+            0.2,
+            1e-8,
+            true,
+            None,
+            None,
+            &[],
+            |_| {
+                calls += 1;
+                Ok((0.0, array![0.0, 0.0]))
+            },
+        );
+        assert!(matches!(
+            err,
+            Err(SaddleError::NonFinite("dimer curvature"))
+        ));
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn a_failed_or_non_finite_image_is_a_surface_error() {
+        let err = hand_replace(|_| Err(SaddleError::Surface("stopped".into())));
+        assert!(matches!(err, Err(SaddleError::Surface(_))));
+        let err = hand_replace(|_| Ok((f64::NAN, array![0.0, 0.0])));
+        assert!(matches!(err, Err(SaddleError::Surface(_))));
+        let err = hand_replace(|_| Ok((0.0, array![f64::INFINITY, 0.0])));
+        assert!(matches!(err, Err(SaddleError::Surface(_))));
+        let err = hand_replace(|_| Ok((0.0, array![0.0])));
+        assert!(matches!(err, Err(SaddleError::Surface(_))));
+        let mut calls = 0;
+        let err = dimer_modified_newton_step(
+            array![0.0, 0.0].view(),
+            array![1.0, 0.0].view(),
+            array![0.0, 0.0].view(),
+            array![0.0, 2.0].view(),
+            1.0,
+            0.0,
+            true,
+            None,
+            None,
+            &[DimerLbfgsPair {
+                s: array![1.0].view(),
+                y: array![1.0, 0.0].view(),
+            }],
+            |_| {
+                calls += 1;
+                Ok((0.0, array![0.0, 0.0]))
+            },
+        );
+        assert!(matches!(err, Err(SaddleError::Shape(_))));
+        assert_eq!(calls, 0);
+    }
+
+    fn hand_replace<F>(image: F) -> Result<DimerNewtonStep, SaddleError>
+    where
+        F: FnMut(ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError>,
+    {
+        dimer_modified_newton_step(
+            array![0.0, 0.0].view(),
+            array![1.0, 0.0].view(),
+            array![0.0, 0.0].view(),
+            array![0.0, 2.0].view(),
+            1.0,
+            0.0,
+            true,
+            None,
+            None,
+            &[],
+            image,
+        )
+    }
+
+    #[test]
+    fn kept_pairs_match_rgmin_and_a_tiny_positive_product_is_kept() {
+        let g = array![1.0, -2.0, 0.5];
+        let empty = plane_direction(g.as_slice().unwrap(), &[]).unwrap();
+        let rg =
+            rgmin::lbfgs_direction(g.view(), &[], &[], rgmin::LbfgsH0::Scale(DIMER_LBFGS_SCALE))
+                .unwrap();
+        assert_eq!(empty, rg.as_slice().unwrap());
+
+        let s = array![0.2, -0.1, 0.05];
+        let y = array![0.4, 0.3, 0.2];
+        let sy = s.iter().zip(y.iter()).map(|(a, b)| a * b).sum::<f64>();
+        let yy = y.iter().map(|v| v * v).sum::<f64>();
+        assert_eq!(sy, s.dot(&y));
+        let h0 = sy / yy;
+        let pair = DimerLbfgsPair {
+            s: s.view(),
+            y: y.view(),
+        };
+        let ours = plane_direction(g.as_slice().unwrap(), &[pair]).unwrap();
+        let rg = rgmin::lbfgs_direction(
+            g.view(),
+            &[s.view()],
+            &[y.view()],
+            rgmin::LbfgsH0::Scale(h0),
+        )
+        .unwrap();
+        assert_eq!(ours, rg.as_slice().unwrap());
+
+        let tiny_s = array![1.0, 0.0];
+        let tiny_y = array![1e-10, 1.0];
+        assert!(
+            rgmin::lbfgs_direction(
+                array![1.0, -2.0].view(),
+                &[tiny_s.view()],
+                &[tiny_y.view()],
+                rgmin::LbfgsH0::Scale(DIMER_LBFGS_SCALE)
+            )
+            .is_err()
+        );
+        let kept = plane_direction(
+            array![1.0, -2.0].as_slice().unwrap(),
+            &[DimerLbfgsPair {
+                s: tiny_s.view(),
+                y: tiny_y.view(),
+            }],
+        )
+        .unwrap();
+        let steep = plane_direction(array![1.0, -2.0].as_slice().unwrap(), &[]).unwrap();
+        assert_ne!(kept, steep);
+        assert!(kept.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn non_positive_pairs_are_skipped_and_the_last_kept_pair_sets_the_scale() {
+        let g = array![1.0, 1.0, 1.0];
+        let s_first = array![1.0, 0.0, 0.0];
+        let y_first = array![1.0, 0.0, 0.0];
+        let s_skip = array![1.0, 0.0, 0.0];
+        let y_skip = array![-1.0, 0.0, 0.0];
+        let s_last = array![0.0, 1.0, 0.0];
+        let y_last = array![0.0, 2.0, 0.0];
+        let first = DimerLbfgsPair {
+            s: s_first.view(),
+            y: y_first.view(),
+        };
+        let skipped = DimerLbfgsPair {
+            s: s_skip.view(),
+            y: y_skip.view(),
+        };
+        let last = DimerLbfgsPair {
+            s: s_last.view(),
+            y: y_last.view(),
+        };
+        let with_skip = plane_direction(g.as_slice().unwrap(), &[first, skipped, last]).unwrap();
+        let s1 = array![1.0, 0.0, 0.0];
+        let y1 = array![1.0, 0.0, 0.0];
+        let s2 = array![0.0, 1.0, 0.0];
+        let y2 = array![0.0, 2.0, 0.0];
+        let rg = rgmin::lbfgs_direction(
+            g.view(),
+            &[s1.view(), s2.view()],
+            &[y1.view(), y2.view()],
+            rgmin::LbfgsH0::Scale(0.5),
+        )
+        .unwrap();
+        assert_eq!(with_skip, rg.as_slice().unwrap());
+        let other = rgmin::lbfgs_direction(
+            g.view(),
+            &[s1.view(), s2.view()],
+            &[y1.view(), y2.view()],
+            rgmin::LbfgsH0::Scale(1.0),
+        )
+        .unwrap();
+        assert_ne!(with_skip, other.as_slice().unwrap());
+        let only_negative = plane_direction(g.as_slice().unwrap(), &[skipped]).unwrap();
+        let empty = plane_direction(g.as_slice().unwrap(), &[]).unwrap();
+        assert_eq!(only_negative, empty);
+        let nan_y = array![f64::NAN, 1.0, 0.0];
+        let nan_s = array![1.0, 0.0, 0.0];
+        let skipped_nan = plane_direction(
+            g.as_slice().unwrap(),
+            &[DimerLbfgsPair {
+                s: nan_s.view(),
+                y: nan_y.view(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(skipped_nan, empty);
+    }
+
+    #[test]
+    fn an_overflowing_bb2_scale_falls_back_to_the_constant() {
+        let g = array![1e-10, 0.0];
+        let s = array![1e150, 0.0];
+        let y = array![1e-159, 0.0];
+        let sy: f64 = s[0] * y[0];
+        assert!(sy.is_finite() && sy > 0.0);
+        assert!(!(sy / (y[0] * y[0])).is_finite());
+        let ours = plane_direction(
+            g.as_slice().unwrap(),
+            &[DimerLbfgsPair {
+                s: s.view(),
+                y: y.view(),
+            }],
+        )
+        .unwrap();
+        let rg = rgmin::lbfgs_direction(
+            g.view(),
+            &[s.view()],
+            &[y.view()],
+            rgmin::LbfgsH0::Scale(DIMER_LBFGS_SCALE),
+        )
+        .unwrap();
+        assert_eq!(ours, rg.as_slice().unwrap());
     }
 }

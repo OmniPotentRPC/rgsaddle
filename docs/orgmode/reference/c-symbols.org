@@ -235,6 +235,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_geodesic_morse=. Purpose: Morse pair geodesic between two geometries. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_dimer_rotational_force=. Purpose: Rotational force from the midpoint and image gradients, ABI minor 75. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_dimer_trial_angle=. Purpose: Trial rotation angle 0.5*atan2(0.5*norm, abs(C)), ABI minor 75. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_dimer_modified_newton_step=. Purpose: One force-Fourier dimer angle in the caller L-BFGS plane, ABI minor 75. Parameters: the declaration. Units: the caller's.
 
 * Types and callbacks
 
@@ -323,6 +324,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_landscape_report_t=. Purpose: C struct typedef in include/rgsaddle.h.
 - =rgsaddle_refine_method_t=. Purpose: Refine stepper of rgsaddle_band_set_refine, ABI minor 60.
 - =rgsaddle_geodesic_config_t=. Purpose: Geodesic interpolation controls.
+- =rgsaddle_dimer_lbfgs_pair_t=. Purpose: One L-BFGS pair for rgsaddle_dimer_modified_newton_step.
 - =rgsaddle_hyperplane_emit_fn=. Purpose: Callback typedef in include/rgsaddle.h.
 - =rgsaddle_sample_hyperplane_fn=. Purpose: Callback typedef in include/rgsaddle.h.
 - =rgsaddle_surface_fn=. Purpose: Callback typedef in include/rgsaddle.h.
@@ -332,6 +334,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_hessian_at_fn=. Purpose: Geometry-aware Hessian action, ABI minor 69.
 - =rgsaddle_stencil_eval_fn=. Purpose: Callback typedef in include/rgsaddle.h.
 - =rgsaddle_geodesic_chart_fn=. Purpose: Redundant coordinate chart for geodesic interpolation.
+- =rgsaddle_dimer_image_fn=. Purpose: Energy and gradient at one dimer image.
 
 * Macros and enum constants
 

@@ -1,0 +1,9 @@
+=dimer_rotational_force=, =dimer_trial_angle=, and =dimer_modified_newton_step= are the single-step dimer primitives.
+The rotational force is the two-gradient difference, with an optional diagonal variance and an optional basis.
+The trial angle is =0.5*atan2(0.5*norm, abs(C))=.
+A zero norm returns zero for every finite curvature.
+The modified Newton step takes one force-Fourier angle in the caller's L-BFGS plane.
+A zero in-plane force has trial angle zero for every finite curvature, so it is stationary when the angle tolerance is above zero.
+A tolerance of zero or a finite negative tolerance leaves that result non-finite.
+NaN and negative infinity are invalid.
+The C ABI, minor 75, exports =rgsaddle_dimer_rotational_force=, =rgsaddle_dimer_trial_angle=, and =rgsaddle_dimer_modified_newton_step=.

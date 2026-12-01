@@ -526,7 +526,7 @@ From minor 63, 0 keeps the Rust default unless flag bit 0, `RGSADDLE_MINMODE_EXP
 The Rust default is five degrees. With an explicit 0 (legacy minors, or minor 63 with the explicit flag) the stop is off.
 Both fields are read only from a config whose version minor is 5 or newer.
 `RGSADDLE_ABI_MINOR` is 75.
-From minor 75, `dimer_rotational_force` is the two-gradient rotational force and `dimer_trial_angle` is `0.5*atan2(0.5*norm, abs(C))`. A zero norm returns zero, including a zero curvature. The C entries are `rgsaddle_dimer_rotational_force` and `rgsaddle_dimer_trial_angle`. `rgsaddle_minmode_estimate` stays the looped curvature-Fourier dimer.
+From minor 75, `dimer_rotational_force` is the two-gradient rotational force, `dimer_trial_angle` is `0.5*atan2(0.5*norm, abs(C))`, and `dimer_modified_newton_step` is one force-Fourier angle in the caller's L-BFGS plane. A zero norm returns zero for every finite curvature, including a zero curvature. A zero in-plane force has trial angle zero for every finite curvature and is stationary when the angle tolerance is above zero. A tolerance of zero or a finite negative tolerance leaves that step non-finite. NaN and negative infinity are invalid. `DimerLbfgsPair` holds one pair and `DimerNewtonStep` holds the axis, the curvature, and the image the step evaluated. On a converged step the curvature is 0 and no image is evaluated. The C entries are `rgsaddle_dimer_rotational_force`, `rgsaddle_dimer_trial_angle`, `rgsaddle_dimer_modified_newton_step`, `rgsaddle_dimer_lbfgs_pair_t`, and `rgsaddle_dimer_image_fn`. `rgsaddle_minmode_estimate` stays the looped curvature-Fourier dimer.
 `rgsaddle_band_set_dynamic` (minor 65) sets or clears `DynamicNeb` on a band.
 `rgsaddle_dyneb_mask` (minor 65) applies that mask to a projected band.
 From minor 24, `rgsaddle_sella_saddle_set_symmetrized_ritz` sets `SellaSaddleConfig::symmetrized_ritz` from 0 or 1.
@@ -2071,13 +2071,15 @@ For `results/torque_window`, `proxy.py` wrote `summary.csv` at 300 and
 runs found, and `same_saddle.py` numbered the saddles of the four
 `modes.py` replays (`same_saddle.csv`).
 
-## Rotational force of one dimer
+## One force-Fourier dimer step
 
-`dimer_rotational_force` is one step. The session dimer does not call it.
+`dimer_rotational_force`, `dimer_trial_angle`, and `dimer_modified_newton_step` are single steps. `DimerLbfgsPair` is one caller-owned L-BFGS pair and `DimerNewtonStep` is the axis, curvature, and image those steps return. The session dimer does not call them.
 
 `dimer_rotational_force` builds `F1 = -G1` and `F2 = -2 G0 + G1` (Henkelman and Jónsson, J. Chem. Phys. 111, 7010 (1999), doi:10.1063/1.480097; Heyden, Bell, and Keil, J. Chem. Phys. 123, 224101 (2005), doi:10.1063/1.2104507). A missing variance removes the raw dot with the axis and does not divide by the square of the axis. A diagonal variance fills non-positive entries with the mean of the positive ones. No positive entry, a denominator that is not finite and positive, or a non-finite weighted vector uses the isotropic projection. An optional basis then replaces the force by `Q Q^T` times it, one column at a time, without assuming the columns are orthonormal.
 
 `dimer_trial_angle` is `0.5*atan2(0.5*norm, abs(C))`. A zero norm returns zero for every finite curvature, including a zero curvature. A negative norm returns a negative angle. `rotation_force_error` uses `atan2(|F|, |C|)/2` and is a different angle (Kästner and Sherwood, J. Chem. Phys. 128, 014106 (2008), doi:10.1063/1.2815812).
+
+`dimer_modified_newton_step` takes one force-Fourier angle in that L-BFGS plane (Heyden, Bell, and Keil (2005), doi:10.1063/1.2104507; Kästner and Sherwood (2008), doi:10.1063/1.2815812). Pairs are oldest first. A pair is kept when `s·y` is finite and positive. `H0` starts at 0.01 and each kept pair replaces it. The angle follows the unit oriented force, so a plane vector that points against the force still rotates with the force. A trial angle strictly below the tolerance writes the unit axis and does not evaluate the image. A zero in-plane force has trial angle zero for every finite curvature, so a tolerance above zero does the same. A tolerance of zero or a finite negative tolerance is non-finite and writes nothing, because a zero angle is not strictly below that tolerance. NaN and negative infinity are invalid. The in-plane length is the ordinary Euclidean norm when the sum of squares is finite, and is scaled by its largest absolute component when those squares overflow, so a finite force still rotates when the length fits. Only an exactly zero in-plane force takes that zero-angle path. Midpoint gradient (8e307, 0.25), image gradient (0, 0), unit axis (1, 0), and separation 0.2 have a finite force and a non-finite curvature, which writes nothing. The caller keeps the pair history.
 
 # Leave a minimum with ART nouveau (`docs/orgmode/howto/art.org`)
 
@@ -4033,9 +4035,7 @@ ABI minor 72 adds PAFI and OH-TST sessions. `rgsaddle_pafi_run` and `rgsaddle_oh
 
 ABI minor 73 adds `rgsaddle_energy_weighted_spring_ks`, the energy-weighted spring constants of Ásgeirsson et al. for a band's energies, ready for `rgsaddle_band_config_t.spring_ks`. Its `reference` argument picks the endpoint energy the rule measures from: `RGSADDLE_ENERGY_REFERENCE_HIGHER_ENDPOINT` leaves every segment at or below both endpoints soft, and `RGSADDLE_ENERGY_REFERENCE_LOWER_ENDPOINT` already stiffens a segment that lies between the two endpoint energies. The Rust function is `energy_weighted_constants_from`, and `EnergyReference` names that endpoint. A host that loads the library at run time checks `rgsaddle_abi_version()` for at least minor 73 before resolving it.
 
-ABI minor 75 adds the dimer rotational force. `rgsaddle_dimer_rotational_force` is the two-gradient rotational force of Henkelman and Jónsson, J. Chem. Phys. 111, 7010 (1999), doi:10.1063/1.480097, with the one-image extrapolation of Heyden, Bell, and Keil, J. Chem. Phys. 123, 224101 (2005), doi:10.1063/1.2104507. A null variance removes the raw dot with the axis. A diagonal variance fills non-positive entries from the positive mean and falls back to the isotropic projection when that weight is not usable. An optional column-major basis then applies `Q Q^T` without assuming orthonormal columns. A host checks `rgsaddle_abi_version()` for minor 75 before resolving this symbol.
-
-ABI minor 75 also adds the dimer trial angle. `rgsaddle_dimer_trial_angle` writes `0.5*atan2(0.5*norm, abs(C))`. A zero norm writes zero for every finite curvature, including a zero curvature. A negative norm writes a negative angle. Kästner and Sherwood, J. Chem. Phys. 128, 014106 (2008), doi:10.1063/1.2815812.
+ABI minor 75 adds three dimer primitives. `rgsaddle_dimer_rotational_force` is the two-gradient rotational force of Henkelman and Jónsson, J. Chem. Phys. 111, 7010 (1999), doi:10.1063/1.480097, with the one-image extrapolation of Heyden, Bell, and Keil, J. Chem. Phys. 123, 224101 (2005), doi:10.1063/1.2104507. A null variance removes the raw dot with the axis. A diagonal variance fills non-positive entries from the positive mean and falls back to the isotropic projection when that weight is not usable. An optional column-major basis then applies `Q Q^T` without assuming orthonormal columns. `rgsaddle_dimer_trial_angle` writes `0.5*atan2(0.5*norm, abs(C))`. A zero norm writes zero for every finite curvature, including a zero curvature. A negative norm writes a negative angle. `rgsaddle_dimer_modified_newton_step` takes one force-Fourier angle in the caller's L-BFGS plane (Kästner and Sherwood, J. Chem. Phys. 128, 014106 (2008), doi:10.1063/1.2815812). The angle follows the unit oriented force, so a plane vector that points against the force still rotates with the force. A trial angle strictly below the tolerance writes the unit axis and does not call the image. A zero in-plane force has trial angle zero for every finite curvature, so a tolerance above zero does the same and calls no image. A tolerance of zero or a finite negative tolerance returns non-finite and leaves the outputs untouched, because a zero angle is not strictly below that tolerance. NaN and negative infinity are invalid. The in-plane length is the ordinary Euclidean norm when the sum of squares is finite, and is scaled by its largest absolute component when those squares overflow, so a finite force still rotates when the length fits. Only an exactly zero in-plane force takes that zero-angle path. Midpoint gradient (8e307, 0.25), image gradient (0, 0), unit axis (1, 0), and separation 0.2 have a finite force and a non-finite curvature, which leaves the outputs untouched. `rgsaddle_dimer_lbfgs_pair_t` is one caller-owned pair and `rgsaddle_dimer_image_fn` is the image callback. `rgsaddle_minmode_estimate` remains the looped curvature-Fourier dimer. A host checks `rgsaddle_abi_version()` for minor 75 before resolving these symbols.
 
 # Use the Fortran bindings (`docs/orgmode/howto/fortran.org`)
 
@@ -4078,7 +4078,7 @@ target_link_libraries(app PRIVATE rgsaddle::fortran)
 - *Meson*: resolve `dependency('rgsaddle-fortran')` from `PKG_CONFIG_PATH` (or from a subproject configured with `-Dfortran=enabled`) and pass the link directory for `librgsaddle`.
 
 ## Bound subset and status handling
-`rgsaddle` binds four session families from the C ABI at minor 72:
+`rgsaddle` binds four session families from the C ABI at minor 75:
 
 - `band_handle`: `create`, `step`, `step_c`, `positions`, `move_from`, `release`
 - `minmode_handle`: `create`, `step`, `step_c`, `position`, `mode`, `move_from`, `release`
@@ -4690,7 +4690,7 @@ ART pushes along the seed until the curvature falls under `art_threshold` (defau
 
 `Stencil::band` checks the array and returns `BAND_PRESET_SEAM` (`band presets stay on feat/band-methods-zoom`, kept for compatibility) because band presets are not implemented in the stencil builder. Use `BandSession`, `AutoNeb`, or `OcinebSession` directly for a band search, and `BandConfig::zoom` or `SpringKind::EnergyWeighted` for zoom-NEB and energy-weighted springs. The chain, the mesh (remesh, insert, window), and the point controller are implemented.
 
-From C, `rgsaddle_stencil_config_new` takes the preset discriminant. Unknown keys return `RGSADDLE_INVALID_PARAMETER`. `rgsaddle_last_error` is thread-local. `rgsaddle_stencil_run` loops over `rgsaddle_stencil_step`. The report opens with `struct_size`. The older band and min-mode entries stay step-only; the stencil symbols were added at ABI minor 16 and remain additive under the current ABI minor 74.
+From C, `rgsaddle_stencil_config_new` takes the preset discriminant. Unknown keys return `RGSADDLE_INVALID_PARAMETER`. `rgsaddle_last_error` is thread-local. `rgsaddle_stencil_run` loops over `rgsaddle_stencil_step`. The report opens with `struct_size`. The older band and min-mode entries stay step-only; the stencil symbols were added at ABI minor 16 and remain additive under the current ABI minor 75.
 
 From Python, `rgsaddle.Stencil.point(x, preset="dimer")` takes a C-contiguous float64 vector. `step(surface)` releases the thread, and the surface callback re-attaches. `rgsaddle.ase.Point(atoms, preset="dimer").run(fmax, steps)` is an ASE `Optimizer` whose `step` is one stencil step. A second thread that enters the same handle raises `RuntimeError`.
 
@@ -6034,6 +6034,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - `rgsaddle_geodesic_morse`. Purpose: Morse pair geodesic between two geometries. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_dimer_rotational_force`. Purpose: Rotational force from the midpoint and image gradients, ABI minor 75. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_dimer_trial_angle`. Purpose: Trial rotation angle 0.5*atan2(0.5*norm, abs(C)), ABI minor 75. Parameters: the declaration. Units: the caller's.
+- `rgsaddle_dimer_modified_newton_step`. Purpose: One force-Fourier dimer angle in the caller L-BFGS plane, ABI minor 75. Parameters: the declaration. Units: the caller's.
 
 ## Types and callbacks
 
@@ -6122,6 +6123,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - `rgsaddle_landscape_report_t`. Purpose: C struct typedef in include/rgsaddle.h.
 - `rgsaddle_refine_method_t`. Purpose: Refine stepper of rgsaddle_band_set_refine, ABI minor 60.
 - `rgsaddle_geodesic_config_t`. Purpose: Geodesic interpolation controls.
+- `rgsaddle_dimer_lbfgs_pair_t`. Purpose: One L-BFGS pair for rgsaddle_dimer_modified_newton_step.
 - `rgsaddle_hyperplane_emit_fn`. Purpose: Callback typedef in include/rgsaddle.h.
 - `rgsaddle_sample_hyperplane_fn`. Purpose: Callback typedef in include/rgsaddle.h.
 - `rgsaddle_surface_fn`. Purpose: Callback typedef in include/rgsaddle.h.
@@ -6131,6 +6133,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - `rgsaddle_hessian_at_fn`. Purpose: Geometry-aware Hessian action, ABI minor 69.
 - `rgsaddle_stencil_eval_fn`. Purpose: Callback typedef in include/rgsaddle.h.
 - `rgsaddle_geodesic_chart_fn`. Purpose: Redundant coordinate chart for geodesic interpolation.
+- `rgsaddle_dimer_image_fn`. Purpose: Energy and gradient at one dimer image.
 
 ## Macros and enum constants
 

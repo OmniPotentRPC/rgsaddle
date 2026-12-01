@@ -38,7 +38,7 @@ target_link_libraries(app PRIVATE rgsaddle::fortran)
 - *Meson*: resolve =dependency('rgsaddle-fortran')= from =PKG_CONFIG_PATH= (or from a subproject configured with =-Dfortran=enabled=) and pass the link directory for =librgsaddle=.
 
 * Bound subset and status handling
-=rgsaddle= binds four session families from the C ABI at minor 72:
+=rgsaddle= binds four session families from the C ABI at minor 75:
 
 - =band_handle=: =create=, =step=, =step_c=, =positions=, =move_from=, =release=
 - =minmode_handle=: =create=, =step=, =step_c=, =position=, =mode=, =move_from=, =release=

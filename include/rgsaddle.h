@@ -28,7 +28,7 @@ extern "C" {
 #endif
 
 #define RGSADDLE_ABI_MAJOR 1u
-#define RGSADDLE_ABI_MINOR 74u
+#define RGSADDLE_ABI_MINOR 75u
 
 /**
  * Band config flags bit 0. When set, each evaluation calls the surface
@@ -2974,6 +2974,101 @@ rgsaddle_status_t rgsaddle_dimer_rotational_force(
  */
 rgsaddle_status_t rgsaddle_dimer_trial_angle(
     double rotational_force_norm, double curvature, double *angle_out);
+
+/**
+ * One L-BFGS pair for rgsaddle_dimer_modified_newton_step.
+ *
+ * s is orient_new - orient from an earlier step. y is
+ * -(F_new - F_old). Both have length n. The caller keeps the history.
+ */
+typedef struct {
+  const double *s;
+  const double *y;
+} rgsaddle_dimer_lbfgs_pair_t;
+
+/**
+ * Energy and gradient at one dimer image.
+ *
+ * Return 0 on success. A nonzero return is an evaluation failure.
+ * position, energy, and gradient are non-null when this callback is
+ * entered. gradient has length n.
+ */
+typedef int32_t (*rgsaddle_dimer_image_fn)(
+    void *user, const double *position, double *energy, double *gradient);
+
+/**
+ * One force-Fourier dimer angle in the caller L-BFGS plane, ABI minor 75.
+ *
+ * Heyden, Bell, and Keil, J. Chem. Phys. 123, 224101 (2005),
+ * doi:10.1063/1.2104507, expand the rotational force in the angle.
+ * Kastner and Sherwood, J. Chem. Phys. 128, 014106 (2008),
+ * doi:10.1063/1.2815812, keep the rotation in an L-BFGS plane. Pairs
+ * are oldest first. A pair is kept when s dot y is finite and positive.
+ * H0 starts at 0.01 and each kept pair replaces it with
+ * (s dot y) / (y dot y) when that quotient is finite and positive,
+ * otherwise with 0.01. rho is 1 / (s dot y). The plane vector r is
+ * -H F_rot. The oriented force is the part of F_rot along the unit
+ * perpendicular of r. The angle is taken along that oriented force, so
+ * a plane vector that opposes the force still rotates with the force.
+ * angle_tol must be finite, or positive infinity. NaN and negative
+ * infinity return RGSADDLE_INVALID_PARAMETER and leave the outputs
+ * untouched. A finite negative tolerance is compared as a finite
+ * number, the same as zero. Positive infinity accepts every finite
+ * trial angle. The comparison is strict. A zero rotational force is a
+ * stationary orientation. With an angle tolerance above zero, including
+ * positive infinity, the call converges: it writes the unit axis,
+ * writes curvature 0, sets converged to 1 and evaluated to 0, and does
+ * not call image. With an angle tolerance at or below zero it returns
+ * RGSADDLE_NON_FINITE and leaves the outputs untouched. A nonzero
+ * force whose part in the L-BFGS plane is exactly zero has trial angle
+ * zero for every finite curvature. A tolerance above zero, including
+ * positive infinity, then converges the same way and does not call
+ * image. A tolerance of zero or a finite negative tolerance returns
+ * RGSADDLE_NON_FINITE and leaves the outputs untouched. The comparison
+ * is strict, so a zero angle is not below that tolerance, and the
+ * missing plane cannot host a rotation. That refusal matches a zero
+ * full rotational force at tolerance zero. The in-plane length is the
+ * ordinary Euclidean norm when the sum of squares is finite, and is
+ * scaled by its largest absolute component when those squares
+ * overflow, so a finite force still rotates when the length fits.
+ * Only that exact zero takes the zero-angle path. A length that is
+ * still not finite returns RGSADDLE_NON_FINITE and leaves the outputs
+ * untouched. A finite gradient pair can still overflow the curvature:
+ * midpoint gradient (8e307, 0.25), image gradient (0, 0), unit axis
+ * (1, 0), and separation 0.2 return RGSADDLE_NON_FINITE and do not
+ * call image. orient is normalized
+ * at entry, so any nonzero finite axis is accepted and the written
+ * axis is that unit vector. A zero axis, or an axis whose length is
+ * not finite, returns
+ * RGSADDLE_INVALID_PARAMETER and leaves every output untouched. A
+ * converged call writes that unit axis, writes curvature 0, sets
+ * converged to 1 and evaluated to 0, and does not call image. Image
+ * outputs may be null in that case. Otherwise image is called at
+ * midpoint + orient_est * separation. A null image
+ * or a null image output, when a call is required, returns
+ * RGSADDLE_INVALID_PARAMETER, does not call image, and leaves every
+ * output untouched. A pair_count whose byte length does not fit a
+ * slice returns RGSADDLE_INVALID_PARAMETER and leaves the outputs
+ * untouched. A nonzero callback, or a finite-status callback
+ * that writes a non-finite value or a gradient of the wrong length,
+ * returns RGSADDLE_SURFACE_FAILED, copies orient, writes curvature 0,
+ * sets converged and evaluated to 0, and leaves the image buffers
+ * untouched. estimate_curvature nonzero writes the Fourier curvature
+ * and zero writes 0. A computed non-finite result returns
+ * RGSADDLE_NON_FINITE and leaves the outputs untouched. The caller
+ * keeps the pair history. rgsaddle_minmode_estimate remains the looped
+ * curvature-Fourier dimer.
+ */
+rgsaddle_status_t rgsaddle_dimer_modified_newton_step(
+    int64_t n, const double *midpoint, const double *orient,
+    const double *gradient_mid, const double *gradient_image,
+    double separation, double angle_tol, int32_t estimate_curvature,
+    const double *variance, const double *basis, int64_t basis_cols,
+    const rgsaddle_dimer_lbfgs_pair_t *pairs, size_t pair_count,
+    rgsaddle_dimer_image_fn image, void *image_user, double *orient_out,
+    double *curvature_out, double *image_position_out,
+    double *image_energy_out, double *image_gradient_out,
+    int32_t *converged, int32_t *evaluated);
 
 #ifdef __cplusplus
 }
