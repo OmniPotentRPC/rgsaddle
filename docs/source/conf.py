@@ -58,3 +58,7 @@ bibtex_bibfiles = ["references.bib"]
 # DOI publishers commonly reject automated requests after doi.org resolves
 # them. check_dois.py verifies those handles directly against the DOI registry.
 linkcheck_ignore = [r"https://doi\.org/.*"]
+
+html_extra_path = ["robots.txt", "../../llms.txt", "../../llms-full.txt"]
+html_baseurl = "https://rgsaddle.rgoswami.me/"
+sitemap_url_scheme = "{link}"
