@@ -3,7 +3,7 @@ message: "If you use rgsaddle, please cite it as below."
 type: software
 title: rgsaddle
 # [[[cog import rgsaddle_version as v; cog.outl(f'version: "{v.VERSION}"')]]]
-version: "1.0.0"
+version: "1.0.1"
 # [[[end]]]
 authors:
   - family-names: Goswami

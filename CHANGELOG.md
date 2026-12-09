@@ -5,6 +5,12 @@ All notable changes to rgsaddle since 0.3.2 are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-08
+
+### Changed
+
+- Migrated Sphinx documentation to Org-mode only and updated GitHub Actions artifact pins.
+
 ## [1.0.0] - 2026-12-04
 
 ### Added
