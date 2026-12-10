@@ -123,7 +123,6 @@ impl ImageInterpolation for LinearInterpolation {
 
 /// Linear midpoint relaxed on the IDPP objective of its segment.
 struct IdppInterpolation {
-    linear: LinearInterpolation,
     cell: Option<crate::mic::ImageCell>,
     config: IdppConfig,
 }
@@ -142,7 +141,6 @@ impl IdppInterpolation {
             None => None,
         };
         Ok(Self {
-            linear: LinearInterpolation::new(cell),
             cell: pair_cell,
             config,
         })
@@ -156,14 +154,25 @@ impl ImageInterpolation for IdppInterpolation {
         energies: &[Option<f64>],
         after: usize,
     ) -> Result<Array1<f64>, SaddleError> {
-        let start = self.linear.insert(chain, energies, after)?;
-        crate::idpp::idpp_midpoint(
-            chain.row(after),
-            chain.row(after + 1),
-            start,
-            self.cell.as_ref(),
-            &self.config,
-        )
+        let _ = energies;
+        let n = chain.nrows();
+        let dof = chain.ncols();
+        if n < 2 || after + 1 >= n || dof == 0 || !dof.is_multiple_of(3) {
+            return Err(SaddleError::Shape(format!(
+                "interpolation needs a segment inside a 3N chain; got {n} x {dof}, after {after}"
+            )));
+        }
+        let left = chain.row(after);
+        let right = chain.row(after + 1);
+        if !left.iter().chain(right.iter()).all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("interpolation"));
+        }
+        let mut step = &right - &left;
+        if let Some(cell) = &self.cell {
+            crate::mic::wrap_difference(cell, &mut step);
+        }
+        let start = &left + &step * 0.5;
+        crate::idpp::idpp_midpoint(left, right, start, self.cell.as_ref(), &self.config)
     }
 }
 

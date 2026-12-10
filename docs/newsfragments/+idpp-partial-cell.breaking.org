@@ -1,0 +1,2 @@
+~mic::wrap_difference~, ~linear_path~, ~idpp_path_fixed~, ~sidpp_alternating_path~, and ~sidpp_alternating_inverse_distance_path~ now take an ~ImageCell~ instead of a ~Cell~.
+Callers with a fully periodic ~Cell~ pass ~ImageCell::Full(cell)~, and callers with raw lattice rows pass ~ImageCell::from_rows(rows)~.

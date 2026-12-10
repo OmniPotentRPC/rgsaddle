@@ -351,7 +351,9 @@ impl Default for SidppConfig {
     }
 }
 
-/// Sequential IDPP path (S-IDPP). Same arguments as [`linear_path`].
+/// Sequential IDPP path (S-IDPP) on a fully periodic [`Cell`].
+///
+/// A slab or a wire uses [`sidpp_alternating_path`] with an [`ImageCell`].
 ///
 /// Image `l` keeps the target of Eq. 1 for its final slot. The first
 /// stage places images 1 and `n_images - 2` on the straight line, a
@@ -369,7 +371,8 @@ impl Default for SidppConfig {
 /// projection (quick-min). A stage that hits the iteration cap is
 /// kept, and the side whose frontier force is smaller grows.
 ///
-/// Arguments and result as [`linear_path`]; `config` sets the springs and stops.
+/// `cell` is `None` in free space. `config` sets the springs and stops.
+/// The result has the shape described for [`linear_path`].
 ///
 /// # Errors
 ///
@@ -873,8 +876,10 @@ impl Default for SidppAlternatingConfig {
 /// `fixed` is empty when every atom moves. `true` keeps that atom at
 /// its reactant coordinates on every interior image. A fixed atom whose
 /// minimum-image displacement between the endpoints exceeds 1e-10 in
-/// any component is rejected. The endpoints are copied through. An
-/// empty mask is the same minimization as [`idpp_path`].
+/// any component is rejected. `cell` is `None` in free space, or an
+/// [`ImageCell`] for a fully periodic box, a slab, or a wire. The
+/// endpoints are copied through. An empty mask with a full cell is the
+/// same minimization as [`idpp_path`].
 ///
 /// # Errors
 ///
@@ -961,8 +966,9 @@ pub fn idpp_path_fixed(
 /// fraction of the finished path. `inverse_distance` selects the
 /// inverse-distance blend for every target, including that pull.
 ///
-/// `n_images` counts the endpoints. `fixed` is empty when every atom
-/// moves. The endpoints are copied through.
+/// `n_images` counts the endpoints. `cell` is `None` in free space, or
+/// an [`ImageCell`] for a fully periodic box, a slab, or a wire. `fixed`
+/// is empty when every atom moves. The endpoints are copied through.
 ///
 /// # Errors
 ///

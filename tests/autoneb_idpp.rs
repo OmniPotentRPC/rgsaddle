@@ -2,9 +2,10 @@
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 use rgsaddle::band::Cell;
+use rgsaddle::mic::ImageCell;
 use rgsaddle::{
     AutoNeb, AutoNebInterpolant, AutoNebTuning, BandConfig, BandSurface, IdppConfig, SaddleError,
-    idpp_path,
+    idpp_path, idpp_path_fixed,
 };
 
 /// Default-path digest of [`crossing`] on one and two image-evaluation
@@ -179,8 +180,76 @@ fn a_bad_idpp_stop_is_refused_and_a_slab_cell_is_accepted() {
     let slab = Cell([[6.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 0.0]]);
     let config = BandConfig::default().with_autoneb(idpp(1)).with_cell(slab);
     assert!(AutoNeb::new(config, crossing()).is_ok());
+    let zero = Cell([[0.0; 3]; 3]);
+    let config = BandConfig::default().with_autoneb(idpp(1)).with_cell(zero);
+    assert!(matches!(
+        AutoNeb::new(config, crossing()),
+        Err(SaddleError::Invalid(_))
+    ));
     let config = BandConfig::default()
         .with_autoneb(tuning(1))
         .with_cell(slab);
     assert!(AutoNeb::new(config, crossing()).is_ok());
+}
+
+#[test]
+fn idpp_insertion_wraps_tilted_and_hexagonal_slabs_like_idpp_path_fixed() {
+    let stop = IdppConfig::default()
+        .with_max_iterations(800)
+        .with_grad_tol(1e-8)
+        .with_max_move(0.2);
+
+    // Tilted slab: non-axis-aligned periodic row 0.
+    let tilted_rows = [[10.0, 0.0, 20.0], [0.0, 10.0, 0.0], [0.0, 0.0, 0.0]];
+    let tilted_ends = array![
+        [0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 80.0, 0.0, 0.0]
+    ];
+    let tilted_image = ImageCell::from_rows(tilted_rows).unwrap();
+    let expected_tilted = idpp_path_fixed(
+        tilted_ends.row(0),
+        tilted_ends.row(1),
+        3,
+        Some(&tilted_image),
+        &[],
+        &stop,
+    )
+    .unwrap();
+    let config = BandConfig::default()
+        .with_cell(Cell(tilted_rows))
+        .with_autoneb(tuning(1).with_interpolant(AutoNebInterpolant::Idpp(stop.clone())));
+    let search = AutoNeb::new(config, tilted_ends).unwrap();
+    assert!(same_bits(search.positions().row(1), expected_tilted.row(1)));
+    assert!((search.positions()[(1, 3)] - 40.5).abs() > 5.0);
+
+    // Hexagonal (111) slab: atom 1 crosses the periodic b boundary.
+    let hex_rows = [
+        [10.0, 0.0, 0.0],
+        [5.0, 8.660_254_037_844_386, 0.0],
+        [0.0, 0.0, 0.0],
+    ];
+    let hex_ends = array![
+        [0.0, 0.0, 0.0, 0.5, 0.866_025_403_784_439, 0.0],
+        [0.0, 0.0, 0.0, 4.7, 7.794_228_634_059_947, 0.0],
+    ];
+    let hex_image = ImageCell::from_rows(hex_rows).unwrap();
+    let expected_hex = idpp_path_fixed(
+        hex_ends.row(0),
+        hex_ends.row(1),
+        3,
+        Some(&hex_image),
+        &[],
+        &stop,
+    )
+    .unwrap();
+    let config = BandConfig::default()
+        .with_cell(Cell(hex_rows))
+        .with_autoneb(tuning(1).with_interpolant(AutoNebInterpolant::Idpp(stop)));
+    let search = AutoNeb::new(config, hex_ends).unwrap();
+    assert!(same_bits(search.positions().row(1), expected_hex.row(1)));
+    assert!(
+        search.positions()[(1, 4)].abs() < 1.5,
+        "hexagonal b boundary left unwrapped: y = {}",
+        search.positions()[(1, 4)]
+    );
 }
