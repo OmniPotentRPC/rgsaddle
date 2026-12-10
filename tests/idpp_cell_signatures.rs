@@ -55,50 +55,56 @@ fn restored_cell_signatures_match_the_image_functions() {
         let line_image = linear_path_image(reactant.view(), product.view(), 4, image_arg).unwrap();
         assert_same(&format!("{label} linear"), &line, &line_image);
 
-        let fixed =
-            idpp_path_fixed(reactant.view(), product.view(), 4, cell_arg, &[], &idpp).unwrap();
-        let fixed_image =
-            idpp_path_fixed_image(reactant.view(), product.view(), 4, image_arg, &[], &idpp)
-                .unwrap();
-        assert_same(&format!("{label} idpp"), &fixed, &fixed_image);
+        for (mask_label, mask) in [("unmasked", &[][..]), ("masked", &[true, false][..])] {
+            let fixed =
+                idpp_path_fixed(reactant.view(), product.view(), 4, cell_arg, mask, &idpp).unwrap();
+            let fixed_image =
+                idpp_path_fixed_image(reactant.view(), product.view(), 4, image_arg, mask, &idpp)
+                    .unwrap();
+            assert_same(&format!("{label} {mask_label} idpp"), &fixed, &fixed_image);
 
-        let sequential =
-            sidpp_alternating_path(reactant.view(), product.view(), 4, cell_arg, &[], &sidpp)
-                .unwrap();
-        let sequential_image = sidpp_alternating_path_image(
-            reactant.view(),
-            product.view(),
-            4,
-            image_arg,
-            &[],
-            &sidpp,
-        )
-        .unwrap();
-        assert_same(
-            &format!("{label} sequential"),
-            &sequential,
-            &sequential_image,
-        );
+            let sequential =
+                sidpp_alternating_path(reactant.view(), product.view(), 4, cell_arg, mask, &sidpp)
+                    .unwrap();
+            let sequential_image = sidpp_alternating_path_image(
+                reactant.view(),
+                product.view(),
+                4,
+                image_arg,
+                mask,
+                &sidpp,
+            )
+            .unwrap();
+            assert_same(
+                &format!("{label} {mask_label} sequential"),
+                &sequential,
+                &sequential_image,
+            );
 
-        let inverse = sidpp_alternating_inverse_distance_path(
-            reactant.view(),
-            product.view(),
-            4,
-            cell_arg,
-            &[],
-            &sidpp,
-        )
-        .unwrap();
-        let inverse_image = sidpp_alternating_inverse_distance_path_image(
-            reactant.view(),
-            product.view(),
-            4,
-            image_arg,
-            &[],
-            &sidpp,
-        )
-        .unwrap();
-        assert_same(&format!("{label} inverse"), &inverse, &inverse_image);
+            let inverse = sidpp_alternating_inverse_distance_path(
+                reactant.view(),
+                product.view(),
+                4,
+                cell_arg,
+                mask,
+                &sidpp,
+            )
+            .unwrap();
+            let inverse_image = sidpp_alternating_inverse_distance_path_image(
+                reactant.view(),
+                product.view(),
+                4,
+                image_arg,
+                mask,
+                &sidpp,
+            )
+            .unwrap();
+            assert_same(
+                &format!("{label} {mask_label} inverse"),
+                &inverse,
+                &inverse_image,
+            );
+        }
     };
 
     compare(Some(&cell), Some(&image), "full");

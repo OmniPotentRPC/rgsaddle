@@ -56,7 +56,7 @@ The table below lists the main types.
 | =restricted_prfo_displacement= | Baker restricted-step partitioned RFO from =H= and =g=                                                             |
 | =SellaSaddleConfig=            | Settings of the order-1 Sella session for partitioned rational function optimization |
 | =Cell=                         | 3×3 lattice (rows are vectors), fractional minimum-image wrap                                                      |
-| =ImageCell=                    | Minimum-image cell for an IDPP seed. =Full= is a periodic =Cell=. =Partial= is a slab or a wire, and a zero row stays open. =from_rows= builds either form |
+| =ImageCell=                    | Minimum-image cell for an IDPP seed. Non-exhaustive. =Full= is a periodic =Cell=. =Partial= is a slab or a wire, and a zero row stays open. =from_rows= builds either form |
 | =wrap_difference_image=        | =wrap_difference= on an =ImageCell=. An open axis of a slab or a wire is left unchanged |
 | =SaddleError=                  | Shape, surface, non-finite, solver, invalid, stalled, ART index-1 loss, not-equilibrated, and insufficient-effective-samples errors. |
 | =Stencil=                      | Point builder. Dimer and Lanczos wrap =MinModeSession=. =Stencil::band= rejects band presets as not implemented. See @@rst::doc:`one stencil <explanation/one-stencil>`@@ |

@@ -217,7 +217,14 @@ pub fn linear_path(
 ///
 /// Row 0 is `reactant` and the last row is `product`. Interior row `i`
 /// is `reactant + (i / (n_images - 1)) * mic(product - reactant)`.
-/// The shape and the errors match [`linear_path`].
+/// The shape matches [`linear_path`].
+///
+/// # Errors
+///
+/// The errors of [`linear_path`]: [`SaddleError::Shape`] when the
+/// endpoints differ in length, are empty or not a multiple of 3, or
+/// `n_images < 3`; [`SaddleError::NonFinite`] when an endpoint holds a
+/// non-finite value.
 ///
 /// # Examples
 ///
@@ -226,15 +233,16 @@ pub fn linear_path(
 /// use rgsaddle::idpp::linear_path_image;
 /// use rgsaddle::mic::ImageCell;
 ///
-/// let cell = ImageCell::from_rows([
+/// let slab = ImageCell::from_rows([
 ///     [10.0, 0.0, 0.0],
 ///     [0.0, 10.0, 0.0],
-///     [0.0, 0.0, 10.0],
+///     [0.0, 0.0, 0.0],
 /// ])?;
 /// let reactant = array![0.0, 0.0, 0.0];
-/// let product = array![19.0, 0.0, 0.0];
-/// let path = linear_path_image(reactant.view(), product.view(), 3, Some(&cell))?;
+/// let product = array![9.0, 0.0, 20.0];
+/// let path = linear_path_image(reactant.view(), product.view(), 3, Some(&slab))?;
 /// assert!((path[(1, 0)] + 0.5).abs() < 1e-12);
+/// assert!((path[(1, 2)] - 10.0).abs() < 1e-12);
 /// # Ok::<(), rgsaddle::SaddleError>(())
 /// ```
 pub fn linear_path_image(
@@ -965,7 +973,15 @@ pub fn idpp_path_fixed(
 /// `cell` is `None` in free space, [`ImageCell::Full`] for a periodic
 /// box, or [`ImageCell::Partial`] for a slab or a wire. An empty mask
 /// on a full cell is the same minimization as [`idpp_path`]. The mask
-/// and the errors match [`idpp_path_fixed`].
+/// rules match [`idpp_path_fixed`].
+///
+/// # Errors
+///
+/// The errors of [`idpp_path_fixed`]: [`SaddleError::Invalid`] when
+/// `config` is unusable or a fixed atom moves between the endpoints,
+/// [`SaddleError::Shape`] when `fixed` is non-empty and its length is
+/// not the atom count or the endpoint shapes are invalid, and
+/// [`SaddleError::NonFinite`] from non-finite coordinates or distances.
 ///
 /// # Examples
 ///
@@ -1103,17 +1119,29 @@ pub fn sidpp_alternating_path(
 /// Alternating IDPP path on an [`ImageCell`]. This is not [`sidpp_path`].
 ///
 /// `cell` is `None` in free space, [`ImageCell::Full`] for a periodic
-/// box, or [`ImageCell::Partial`] for a slab or a wire. Insertion, the
-/// collective quick-min, and the errors match [`sidpp_alternating_path`].
+/// box, or [`ImageCell::Partial`] for a slab or a wire. Insertion and
+/// the collective quick-min match [`sidpp_alternating_path`].
+///
+/// # Errors
+///
+/// The errors of [`sidpp_alternating_path`]: [`SaddleError::Invalid`]
+/// when `config` settings are invalid or a fixed atom moves between the
+/// endpoints, plus the shape and non-finite errors of [`linear_path`].
 ///
 /// # Examples
 ///
 /// ```
 /// use ndarray::array;
 /// use rgsaddle::idpp::{SidppAlternatingConfig, sidpp_alternating_path_image};
+/// use rgsaddle::mic::ImageCell;
 ///
+/// let slab = ImageCell::from_rows([
+///     [8.0, 0.0, 0.0],
+///     [0.0, 8.0, 0.0],
+///     [0.0, 0.0, 0.0],
+/// ])?;
 /// let reactant = array![0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-/// let product = array![0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+/// let product = array![0.0, 0.0, 0.0, 0.0, 1.0, 1.0];
 /// let config = SidppAlternatingConfig::default()
 ///     .with_short_iterations(1)
 ///     .with_final_iterations(1);
@@ -1121,7 +1149,7 @@ pub fn sidpp_alternating_path(
 ///     reactant.view(),
 ///     product.view(),
 ///     4,
-///     None,
+///     Some(&slab),
 ///     &[],
 ///     &config,
 /// )?;
@@ -1282,8 +1310,14 @@ pub fn sidpp_alternating_inverse_distance_path(
 /// Inverse-distance form of [`sidpp_alternating_path_image`].
 ///
 /// `cell` is `None` in free space, or an [`ImageCell`] for a fully
-/// periodic box, a slab, or a wire. The targets, the pull, and the
-/// errors match [`sidpp_alternating_inverse_distance_path`].
+/// periodic box, a slab, or a wire. The targets and the pull match
+/// [`sidpp_alternating_inverse_distance_path`].
+///
+/// # Errors
+///
+/// The errors of [`sidpp_alternating_inverse_distance_path`]: the
+/// errors of [`sidpp_alternating_path`] plus [`SaddleError::Invalid`]
+/// when `config.pull` is unusable.
 ///
 /// # Examples
 ///
@@ -1292,9 +1326,15 @@ pub fn sidpp_alternating_inverse_distance_path(
 /// use rgsaddle::idpp::{
 ///     IdppConfig, SidppAlternatingConfig, sidpp_alternating_inverse_distance_path_image,
 /// };
+/// use rgsaddle::mic::ImageCell;
 ///
+/// let slab = ImageCell::from_rows([
+///     [8.0, 0.0, 0.0],
+///     [0.0, 8.0, 0.0],
+///     [0.0, 0.0, 0.0],
+/// ])?;
 /// let reactant = array![0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-/// let product = array![0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+/// let product = array![0.0, 0.0, 0.0, 0.0, 1.0, 1.0];
 /// let config = SidppAlternatingConfig::default()
 ///     .with_short_iterations(1)
 ///     .with_final_iterations(1)
@@ -1303,7 +1343,7 @@ pub fn sidpp_alternating_inverse_distance_path(
 ///     reactant.view(),
 ///     product.view(),
 ///     3,
-///     None,
+///     Some(&slab),
 ///     &[],
 ///     &config,
 /// )?;

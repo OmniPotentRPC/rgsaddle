@@ -21,7 +21,11 @@ pub use linkcell::Cell;
 /// and wraps with [`minimage::PartialCell::displacement_euclidean`],
 /// which leaves each open axis unchanged. Free space is the absence of
 /// a cell, not an all-zero matrix.
+///
+/// Non-exhaustive: match with a wildcard arm or construct via
+/// [`ImageCell::from_rows`].
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum ImageCell {
     /// Three nonzero lattice rows.
     Full(Cell),

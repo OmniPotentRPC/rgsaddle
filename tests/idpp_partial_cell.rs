@@ -30,7 +30,7 @@ fn wire() -> (ImageCell, [f64; 9]) {
 fn partial(cell: &ImageCell) -> minimage::PartialCell {
     match *cell {
         ImageCell::Partial(cell) => cell,
-        ImageCell::Full(_) => panic!("expected a slab or a wire"),
+        _ => panic!("expected a slab or a wire"),
     }
 }
 
