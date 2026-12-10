@@ -10,12 +10,12 @@ use crate::idpp::{
     IdppConfig, SidppAlternatingConfig, idpp_path_fixed, sidpp_alternating_inverse_distance_path,
     sidpp_alternating_path,
 };
-use crate::mic::Cell;
+use crate::mic::ImageCell;
 
 struct Inputs {
     reactant: Array1<f64>,
     product: Array1<f64>,
-    cell: Option<Cell>,
+    cell: Option<ImageCell>,
     fixed: Vec<bool>,
     n_images: usize,
 }
@@ -29,24 +29,23 @@ fn fits(count: usize) -> Result<(), i32> {
 
 /// Row-major 3x3 lattice, or null for free space.
 ///
+/// A zero row is an open axis. An all-zero matrix is refused.
+///
 /// # Safety
 /// A non-null `ptr` addresses 9 doubles.
-unsafe fn cell_from(ptr: *const f64) -> Result<Option<Cell>, i32> {
+unsafe fn cell_from(ptr: *const f64) -> Result<Option<ImageCell>, i32> {
     if ptr.is_null() {
         return Ok(None);
     }
     let raw = unsafe { slice::from_raw_parts(ptr, 9) };
-    if !raw.iter().all(|v| v.is_finite()) {
-        return Err(RGSADDLE_INVALID_PARAMETER);
-    }
-    Cell::from_vectors(
+    let rows = [
         [raw[0], raw[1], raw[2]],
         [raw[3], raw[4], raw[5]],
         [raw[6], raw[7], raw[8]],
-        [0.0, 0.0, 0.0],
-    )
-    .map(Some)
-    .map_err(|_| RGSADDLE_INVALID_PARAMETER)
+    ];
+    ImageCell::from_rows(rows)
+        .map(Some)
+        .map_err(|_| RGSADDLE_INVALID_PARAMETER)
 }
 
 /// # Safety

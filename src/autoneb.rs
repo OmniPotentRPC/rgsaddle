@@ -124,7 +124,7 @@ impl ImageInterpolation for LinearInterpolation {
 /// Linear midpoint relaxed on the IDPP objective of its segment.
 struct IdppInterpolation {
     linear: LinearInterpolation,
-    cell: Option<crate::mic::Cell>,
+    cell: Option<crate::mic::ImageCell>,
     config: IdppConfig,
 }
 
@@ -132,8 +132,12 @@ impl IdppInterpolation {
     fn new(cell: Option<Cell>, config: IdppConfig) -> Result<Self, SaddleError> {
         crate::idpp::check_config(&config)?;
         let pair_cell = match cell {
-            Some(Cell(rows)) => Some(crate::mic::Cell::from_ase(rows).map_err(|err| {
-                SaddleError::Invalid(format!("AutoNEB IDPP insertion cell: {err}"))
+            Some(Cell(rows)) => Some(crate::mic::ImageCell::from_rows(rows).map_err(|err| {
+                let reason = match err {
+                    SaddleError::Invalid(reason) => reason,
+                    other => other.to_string(),
+                };
+                SaddleError::Invalid(format!("AutoNEB IDPP insertion cell: {reason}"))
             })?),
             None => None,
         };
@@ -223,7 +227,10 @@ pub enum AutoNebInterpolant {
     Linear,
     /// That midpoint relaxed on the image-dependent pair potential,
     /// with target pair distances the mean of the segment ends. ASE's
-    /// AutoNEB default. A cell must be non-singular in every row.
+    /// AutoNEB default. A zero row is an open axis, so a slab or a wire
+    /// is accepted. Three nonzero rows must be linearly independent.
+    /// One or two nonzero rows must be independent as well. An all-zero
+    /// cell is refused; free space passes no cell.
     Idpp(IdppConfig),
 }
 

@@ -2,7 +2,7 @@
 //! eOn parity, a turning group, and NEB force calls from the starts.
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
-use rgsaddle::mic::{self, Cell};
+use rgsaddle::mic::{self, Cell, ImageCell};
 use rgsaddle::{
     BandConfig, BandSession, BandStatus, BandSurface, IdppConfig, SaddleError, SidppConfig,
     SpringKind, TangentKind, idpp_path, linear_path, sidpp_path,
@@ -15,7 +15,8 @@ fn pair_distance(pos: ArrayView1<f64>, i: usize, j: usize, cell: Option<&Cell>) 
         pos[3 * i + 2] - pos[3 * j + 2],
     ];
     if let Some(cell) = cell {
-        mic::wrap_difference(cell, &mut diff);
+        let image = ImageCell::Full(*cell);
+        mic::wrap_difference(&image, &mut diff);
     }
     diff.dot(&diff).sqrt()
 }
@@ -42,7 +43,8 @@ fn max_mic(cell: Option<&Cell>, got: ArrayView1<f64>, reference: &[f64]) -> f64 
             got[3 * atom + 2] - reference[3 * atom + 2],
         ];
         if let Some(cell) = cell {
-            mic::wrap_difference(cell, &mut diff);
+            let image = ImageCell::Full(*cell);
+            mic::wrap_difference(&image, &mut diff);
         }
         for value in diff.iter() {
             worst = worst.max(value.abs());
@@ -90,7 +92,8 @@ fn triclinic_path_uses_the_minimum_image_and_matches_eon() {
     .unwrap();
     let reactant = array![0.4, 0.5, 0.5, 5.5, 0.8, 0.6, 3.0, 2.5, 3.5];
     let product = array![5.6, 0.7, 0.8, 0.5, 0.6, 0.4, 3.0, 2.5, 3.5];
-    let linear = linear_path(reactant.view(), product.view(), 4, Some(&cell)).unwrap();
+    let image = ImageCell::Full(cell);
+    let linear = linear_path(reactant.view(), product.view(), 4, Some(&image)).unwrap();
     let idpp = idpp_path(
         reactant.view(),
         product.view(),

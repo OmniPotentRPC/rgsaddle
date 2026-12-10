@@ -7,7 +7,8 @@
 //! on top of each other. The path below keeps the endpoints and relaxes
 //! every interior image toward the linearly interpolated pair distances
 //! before any surface call. Distances and the endpoint step use the
-//! minimum image.
+//! minimum image. A cell with one or two nonzero rows is a wire or a
+//! slab: those rows are periodic and a zero row stays open.
 //!
 //! [`sidpp_path`] is the sequential start of Schmerwitz, Asgeirsson,
 //! and Jonsson, J. Chem. Theory Comput. 20, 155 (2024),
@@ -26,7 +27,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, s};
 use crate::band::pin_fixed_rows;
 use crate::error::SaddleError;
 use crate::linalg::l2;
-use crate::mic::{self, Cell};
+use crate::mic::{self, Cell, ImageCell};
 use crate::trics::{TricsConfig, trics_path};
 
 /// Initial Cartesian path supplied to a band or Gaussian process band.
@@ -75,6 +76,10 @@ with_setters!(TricsStartConfig {
     with_trics => trics: val TricsConfig,
 });
 
+fn as_full(cell: Option<&Cell>) -> Option<ImageCell> {
+    cell.copied().map(ImageCell::Full)
+}
+
 /// Build a path with a generic initializer.
 ///
 /// This is the common start option for NEB and Gaussian process NEB
@@ -86,8 +91,10 @@ pub fn initialize_path(
     cell: Option<&Cell>,
     initializer: &PathInitializer,
 ) -> Result<Array2<f64>, SaddleError> {
+    let full = as_full(cell);
+    let image = full.as_ref();
     match initializer {
-        PathInitializer::Linear => linear_path(reactant, product, n_images, cell),
+        PathInitializer::Linear => linear_path(reactant, product, n_images, image),
         PathInitializer::Idpp(config) => idpp_path(reactant, product, n_images, cell, config),
         PathInitializer::Sidpp(config) => sidpp_path(reactant, product, n_images, cell, config),
         PathInitializer::SidppAlternating(config) => {
@@ -96,12 +103,12 @@ pub fn initialize_path(
                     reactant,
                     product,
                     n_images,
-                    cell,
+                    image,
                     &[],
                     config,
                 )
             } else {
-                sidpp_alternating_path(reactant, product, n_images, cell, &[], config)
+                sidpp_alternating_path(reactant, product, n_images, image, &[], config)
             }
         }
         PathInitializer::Trics(config) => {
@@ -164,7 +171,9 @@ impl Default for IdppConfig {
 /// `n_images` counts the endpoints. Row 0 is `reactant` and the last
 /// row is `product`. Interior row `i` is
 /// `reactant + (i / (n_images - 1)) * mic(product - reactant)`.
-/// `cell` is `None` in free space.
+/// `cell` is `None` in free space. [`ImageCell::Full`] wraps every
+/// axis with [`Cell::displacement`]. [`ImageCell::Partial`] wraps the
+/// periodic rows only and leaves each open axis unchanged.
 ///
 /// `reactant` and `product` are flat `3N` positions in Angstrom (atom-major) and
 /// `n_images >= 3`. The result has `n_images` rows of `3N` columns.
@@ -193,7 +202,7 @@ pub fn linear_path(
     reactant: ArrayView1<f64>,
     product: ArrayView1<f64>,
     n_images: usize,
-    cell: Option<&Cell>,
+    cell: Option<&ImageCell>,
 ) -> Result<Array2<f64>, SaddleError> {
     check_ends(reactant, product, n_images)?;
     let dof = reactant.len();
@@ -213,7 +222,9 @@ pub fn linear_path(
     Ok(path)
 }
 
-/// IDPP path. Same arguments as [`linear_path`].
+/// IDPP path on a fully periodic [`Cell`].
+///
+/// A slab or a wire uses [`idpp_path_fixed`] with an [`ImageCell`].
 ///
 /// Interior image `i` (fraction `xi = i / (n_images - 1)`) is minimized
 /// on
@@ -226,7 +237,8 @@ pub fn linear_path(
 /// endpoints are copied through. The minimizer is L-BFGS. A step that
 /// hits the iteration cap is kept. A frozen atom mask is [`idpp_path_fixed`].
 ///
-/// Arguments and result as [`linear_path`]; `config` sets the L-BFGS stop.
+/// `cell` is `None` in free space. `config` sets the L-BFGS stop.
+/// The result has the shape described for [`linear_path`].
 ///
 /// # Errors
 ///
@@ -261,7 +273,8 @@ pub fn idpp_path(
     cell: Option<&Cell>,
     config: &IdppConfig,
 ) -> Result<Array2<f64>, SaddleError> {
-    idpp_path_fixed(reactant, product, n_images, cell, &[], config)
+    let full = as_full(cell);
+    idpp_path_fixed(reactant, product, n_images, full.as_ref(), &[], config)
 }
 
 /// One IDPP image between `left` and `right`, relaxed from `start`.
@@ -273,7 +286,7 @@ pub(crate) fn idpp_midpoint(
     left: ArrayView1<f64>,
     right: ArrayView1<f64>,
     start: Array1<f64>,
-    cell: Option<&Cell>,
+    cell: Option<&ImageCell>,
     config: &IdppConfig,
 ) -> Result<Array1<f64>, SaddleError> {
     check_config(config)?;
@@ -386,6 +399,8 @@ pub fn sidpp_path(
     config: &SidppConfig,
 ) -> Result<Array2<f64>, SaddleError> {
     check_sidpp(config)?;
+    let full = as_full(cell);
+    let cell = full.as_ref();
     let line = linear_path(reactant, product, n_images, cell)?;
     let d_init = distance_matrix(reactant, cell)?;
     let d_final = distance_matrix(product, cell)?;
@@ -461,7 +476,7 @@ struct GrowBand {
     last: Array1<f64>,
     targets: Vec<Array2<f64>>,
     springs: Vec<f64>,
-    cell: Option<Cell>,
+    cell: Option<ImageCell>,
 }
 
 impl GrowBand {
@@ -561,7 +576,7 @@ fn relax(
     Ok(state)
 }
 
-fn mic_diff(a: ArrayView1<f64>, b: ArrayView1<f64>, cell: Option<&Cell>) -> Array1<f64> {
+fn mic_diff(a: ArrayView1<f64>, b: ArrayView1<f64>, cell: Option<&ImageCell>) -> Array1<f64> {
     let mut d = &a - &b;
     if let Some(cell) = cell {
         mic::wrap_difference(cell, &mut d);
@@ -640,7 +655,10 @@ fn check_ends(
 /// Floor on a pair distance. Below it the `1/r^4` weight is undefined.
 const R_FLOOR: f64 = 1e-4;
 
-fn distance_matrix(pos: ArrayView1<f64>, cell: Option<&Cell>) -> Result<Array2<f64>, SaddleError> {
+fn distance_matrix(
+    pos: ArrayView1<f64>,
+    cell: Option<&ImageCell>,
+) -> Result<Array2<f64>, SaddleError> {
     let n = pos.len() / 3;
     let mut d = Array2::zeros((n, n));
     let mut diff = Array1::zeros(3);
@@ -658,7 +676,7 @@ fn pair_distance(
     pos: ArrayView1<f64>,
     i: usize,
     j: usize,
-    cell: Option<&Cell>,
+    cell: Option<&ImageCell>,
     diff: &mut Array1<f64>,
 ) -> Result<f64, SaddleError> {
     for c in 0..3 {
@@ -677,7 +695,7 @@ fn pair_distance(
 fn idpp_value_grad(
     pos: ArrayView1<f64>,
     target: ArrayView2<f64>,
-    cell: Option<&Cell>,
+    cell: Option<&ImageCell>,
 ) -> Result<(f64, Array1<f64>), SaddleError> {
     let n = pos.len() / 3;
     let mut energy = 0.0;
@@ -721,7 +739,7 @@ fn idpp_value_grad(
 fn relax_image(
     image: &mut Array1<f64>,
     target: ArrayView2<f64>,
-    cell: Option<&Cell>,
+    cell: Option<&ImageCell>,
     config: &IdppConfig,
     fixed: &[bool],
     held: ArrayView1<f64>,
@@ -890,7 +908,7 @@ pub fn idpp_path_fixed(
     reactant: ArrayView1<f64>,
     product: ArrayView1<f64>,
     n_images: usize,
-    cell: Option<&Cell>,
+    cell: Option<&ImageCell>,
     fixed: &[bool],
     config: &IdppConfig,
 ) -> Result<Array2<f64>, SaddleError> {
@@ -982,7 +1000,7 @@ pub fn sidpp_alternating_path(
     reactant: ArrayView1<f64>,
     product: ArrayView1<f64>,
     n_images: usize,
-    cell: Option<&Cell>,
+    cell: Option<&ImageCell>,
     fixed: &[bool],
     config: &SidppAlternatingConfig,
 ) -> Result<Array2<f64>, SaddleError> {
@@ -1109,7 +1127,7 @@ pub fn sidpp_alternating_inverse_distance_path(
     reactant: ArrayView1<f64>,
     product: ArrayView1<f64>,
     n_images: usize,
-    cell: Option<&Cell>,
+    cell: Option<&ImageCell>,
     fixed: &[bool],
     config: &SidppAlternatingConfig,
 ) -> Result<Array2<f64>, SaddleError> {
@@ -1157,7 +1175,7 @@ fn check_alternating(config: &SidppAlternatingConfig) -> Result<(), SaddleError>
 fn check_fixed_mask(
     reactant: ArrayView1<f64>,
     product: ArrayView1<f64>,
-    cell: Option<&Cell>,
+    cell: Option<&ImageCell>,
     fixed: &[bool],
 ) -> Result<(), SaddleError> {
     if fixed.is_empty() {
@@ -1214,7 +1232,7 @@ fn interpolate(
     from: ArrayView1<f64>,
     toward: ArrayView1<f64>,
     alpha: f64,
-    cell: Option<&Cell>,
+    cell: Option<&ImageCell>,
     fixed: &[bool],
 ) -> Array1<f64> {
     let mut step = mic_diff(toward, from, cell);
@@ -1295,7 +1313,7 @@ fn copy_interior(images: &mut [Array1<f64>], path: &Array2<f64>) {
 }
 
 /// Equal minimum-image arc length on the polyline. Endpoints stay put.
-fn equal_arc(path: &mut Array2<f64>, cell: Option<&Cell>) -> Result<(), SaddleError> {
+fn equal_arc(path: &mut Array2<f64>, cell: Option<&ImageCell>) -> Result<(), SaddleError> {
     let n = path.nrows();
     if n < 3 {
         return Ok(());
@@ -1351,7 +1369,7 @@ fn band_force(
     y: ArrayView1<f64>,
     d_init: &Array2<f64>,
     d_final: &Array2<f64>,
-    cell: Option<&Cell>,
+    cell: Option<&ImageCell>,
     spring: f64,
     inverse: bool,
     fixed: &[bool],
@@ -1401,7 +1419,7 @@ fn relax_collective(
     images: &mut [Array1<f64>],
     d_init: &Array2<f64>,
     d_final: &Array2<f64>,
-    cell: Option<&Cell>,
+    cell: Option<&ImageCell>,
     config: &SidppAlternatingConfig,
     fixed: &[bool],
     iterations: usize,
@@ -1479,7 +1497,7 @@ mod tests {
     #[test]
     fn gradient_matches_a_central_difference() {
         let pos = array![0.0, 0.0, 0.0, 1.2, 0.1, 0.0, 0.4, 1.1, 0.3];
-        let cell = Cell::ortho(6.0, 6.0, 6.0).unwrap();
+        let cell = ImageCell::Full(Cell::ortho(6.0, 6.0, 6.0).unwrap());
         let mut target = distance_matrix(pos.view(), Some(&cell)).unwrap();
         target *= 1.4;
         let (_e, grad) = idpp_value_grad(pos.view(), target.view(), Some(&cell)).unwrap();

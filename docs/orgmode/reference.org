@@ -119,7 +119,7 @@ Every public module exported by =src/lib.rs=, with its public types, free functi
 | =linalg= | Types: =NumericalHessian=. Functions: =hessian_vec_sign=, =lift_through=, =modified_gram_schmidt=, =numerical_hvp=, =numerical_hvp_on=, =numerical_hvp_proj=, =project_hvp=, =project_through=, =retract_hvp=, =symmetrize_vt_av=, =transport_hvp= |
 | =mass_metric= | Types: =MassMetric=, =MetricCovector=, =MetricPoint=, =MetricTangent= |
 | =mass_weighted= | Types: =FixedCell=, =MassWeighted=. Functions: =mass_weighted_rigid_translations= |
-| =mic= | Types: =Cell=. Functions: =wrap_difference= |
+| =mic= | Types: =Cell=, =ImageCell=. Functions: =wrap_difference= |
 | =minmode= | Types: =ArtNConfig=, =FiniteDifference=, =KrylovBlock=, =MinModeConfig=, =MinModeKind=, =MinModeReport=, =MinModeSession=, =MinModeStatus=, =ModeEstimate=, =PointSurface=, =RaisedStep=. Functions: =halve_raised_energy=, =rotation_force_error=. Constants: =DEFAULT_ROTATION_ANGLE_TOL=, =MODE_RESET_ANGLE= |
 | =nichols= | Types: =HessianUpdate=, =Index1Config=, =Index1Report=, =Index1Session=, =Index1Status=, =NicholsMode=. Functions: =bofill_update=, =cap_max_abs=, =nichols_displacement=, =nichols_step=, =powell_update=, =sym_eigh= |
 | =npt= | Types: =NptConfig=, =NptReport=. Functions: =npt_lattice= |

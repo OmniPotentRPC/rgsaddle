@@ -1639,8 +1639,10 @@ rgsaddle_status_t rgsaddle_trics_path(
  * displacement between the endpoints exceeds 1e-10 in any component is
  * RGSADDLE_INVALID_PARAMETER. A NULL mask matches rgsaddle_idpp_path.
  * `n_images` counts the endpoints and is at least 3. `cell` is a
- * row-major 3x3 lattice, or NULL in free space. The endpoints are
- * copied through.
+ * row-major 3x3 lattice, or NULL in free space. A row of zeros is an
+ * open axis. An all-zero matrix returns `RGSADDLE_INVALID_PARAMETER`
+ * and is not the same as a null `cell`. The endpoints are copied
+ * through.
  */
 rgsaddle_status_t rgsaddle_idpp_fixed_path(int64_t n_images, int64_t n_atoms,
                                            const double *reactant,

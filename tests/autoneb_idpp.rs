@@ -167,7 +167,7 @@ fn one_atom_has_no_pairs_so_idpp_places_the_linear_midpoint() {
 }
 
 #[test]
-fn a_bad_idpp_stop_and_a_singular_cell_are_refused() {
+fn a_bad_idpp_stop_is_refused_and_a_slab_cell_is_accepted() {
     let stop = tuning(1).with_interpolant(AutoNebInterpolant::Idpp(
         IdppConfig::default().with_max_iterations(0),
     ));
@@ -178,10 +178,7 @@ fn a_bad_idpp_stop_and_a_singular_cell_are_refused() {
     ));
     let slab = Cell([[6.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 0.0]]);
     let config = BandConfig::default().with_autoneb(idpp(1)).with_cell(slab);
-    assert!(matches!(
-        AutoNeb::new(config, crossing()),
-        Err(SaddleError::Invalid(_))
-    ));
+    assert!(AutoNeb::new(config, crossing()).is_ok());
     let config = BandConfig::default()
         .with_autoneb(tuning(1))
         .with_cell(slab);
