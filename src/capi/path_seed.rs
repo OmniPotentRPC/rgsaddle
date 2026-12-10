@@ -7,8 +7,8 @@ use ndarray::{Array1, Array2};
 use super::{RGSADDLE_INVALID_PARAMETER, RGSADDLE_OK, RGSADDLE_SHAPE, fixed_mask, status_of};
 use crate::error::SaddleError;
 use crate::idpp::{
-    IdppConfig, SidppAlternatingConfig, idpp_path_fixed, sidpp_alternating_inverse_distance_path,
-    sidpp_alternating_path,
+    IdppConfig, SidppAlternatingConfig, idpp_path_fixed_image,
+    sidpp_alternating_inverse_distance_path_image, sidpp_alternating_path_image,
 };
 use crate::mic::ImageCell;
 
@@ -182,7 +182,7 @@ pub unsafe extern "C" fn rgsaddle_idpp_fixed_path(
         .with_grad_tol(grad_tol)
         .with_max_move(max_move);
     finish(
-        idpp_path_fixed(
+        idpp_path_fixed_image(
             inputs.reactant.view(),
             inputs.product.view(),
             inputs.n_images,
@@ -238,7 +238,7 @@ pub unsafe extern "C" fn rgsaddle_sidpp_alternating_path(
         Err(code) => return code,
     };
     finish(
-        sidpp_alternating_path(
+        sidpp_alternating_path_image(
             inputs.reactant.view(),
             inputs.product.view(),
             inputs.n_images,
@@ -294,7 +294,7 @@ pub unsafe extern "C" fn rgsaddle_sidpp_alternating_inverse_distance_path(
         Err(code) => return code,
     };
     finish(
-        sidpp_alternating_inverse_distance_path(
+        sidpp_alternating_inverse_distance_path_image(
             inputs.reactant.view(),
             inputs.product.view(),
             inputs.n_images,

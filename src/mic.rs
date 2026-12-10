@@ -1,9 +1,11 @@
 //! Minimum-image convention via [linkcell](https://github.com/d-SEAMS/linkcell).
 //!
-//! IDPP uses [`wrap_difference`]; the other periodic algorithms consume
-//! the re-exported [`Cell`] directly. Neighbour lists remain the surface's
-//! responsibility. A slab or a wire is an [`ImageCell::Partial`]: the open
-//! axis is a zero row, and that component is not wrapped.
+//! IDPP uses [`wrap_difference`] for a fully periodic [`Cell`] and
+//! [`wrap_difference_image`] for an [`ImageCell`]. The other periodic
+//! algorithms consume the re-exported [`Cell`] directly. Neighbour lists
+//! remain the surface's responsibility. A slab or a wire is an
+//! [`ImageCell::Partial`]: the open axis is a zero row, and that
+//! component is not wrapped.
 
 use ndarray::Array1;
 
@@ -82,11 +84,50 @@ impl ImageCell {
 
 /// Wrap each complete Cartesian 3-vector in `diff` to its minimum image.
 ///
+/// Any trailing one or two entries are left unchanged. A slab or a wire
+/// uses [`wrap_difference_image`].
+///
+/// # Examples
+///
+/// ```
+/// use ndarray::Array1;
+/// use rgsaddle::mic::{Cell, wrap_difference};
+///
+/// let cell = Cell::ortho(10.0, 10.0, 10.0).unwrap();
+/// let mut diff = Array1::from(vec![9.0, 0.0, 0.0]);
+/// wrap_difference(&cell, &mut diff);
+/// assert!((diff[0] + 1.0).abs() < 1e-12);
+/// ```
+pub fn wrap_difference(cell: &Cell, diff: &mut Array1<f64>) {
+    wrap_difference_image(&ImageCell::Full(*cell), diff);
+}
+
+/// Wrap each complete Cartesian 3-vector in `diff` on an [`ImageCell`].
+///
 /// An [`ImageCell::Full`] value uses [`Cell::displacement`]. An
 /// [`ImageCell::Partial`] value uses
 /// [`minimage::PartialCell::displacement_euclidean`], so an open axis is
 /// left unchanged. Any trailing one or two entries are left unchanged.
-pub fn wrap_difference(cell: &ImageCell, diff: &mut Array1<f64>) {
+/// [`wrap_difference`] is this wrap for a fully periodic [`Cell`].
+///
+/// # Examples
+///
+/// ```
+/// use ndarray::Array1;
+/// use rgsaddle::mic::{ImageCell, wrap_difference_image};
+///
+/// let slab = ImageCell::from_rows([
+///     [10.0, 0.0, 0.0],
+///     [0.0, 10.0, 0.0],
+///     [0.0, 0.0, 0.0],
+/// ])?;
+/// let mut diff = Array1::from(vec![12.0, 0.0, 30.0]);
+/// wrap_difference_image(&slab, &mut diff);
+/// assert!((diff[0] - 2.0).abs() < 1e-12);
+/// assert!((diff[2] - 30.0).abs() < 1e-12);
+/// # Ok::<(), rgsaddle::SaddleError>(())
+/// ```
+pub fn wrap_difference_image(cell: &ImageCell, diff: &mut Array1<f64>) {
     match cell {
         ImageCell::Full(cell) => wrap_full(cell, diff),
         ImageCell::Partial(cell) => wrap_partial(cell, diff),
@@ -119,7 +160,7 @@ mod tests {
 
     #[test]
     fn ortho_wraps_across_the_box() {
-        let cell = ImageCell::Full(Cell::ortho(10.0, 10.0, 10.0).unwrap());
+        let cell = Cell::ortho(10.0, 10.0, 10.0).unwrap();
         let mut d = Array1::from(vec![9.0, 0.0, 0.0]);
         wrap_difference(&cell, &mut d);
         assert!((d[0] + 1.0).abs() < 1e-12, "{}", d[0]);

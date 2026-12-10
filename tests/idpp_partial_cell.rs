@@ -6,8 +6,8 @@
 use ndarray::{Array1, Array2, array};
 use rgsaddle::mic::ImageCell;
 use rgsaddle::{
-    IdppConfig, SaddleError, SidppAlternatingConfig, idpp_path_fixed, linear_path,
-    sidpp_alternating_inverse_distance_path, sidpp_alternating_path,
+    IdppConfig, SaddleError, SidppAlternatingConfig, idpp_path_fixed_image, linear_path_image,
+    sidpp_alternating_inverse_distance_path_image, sidpp_alternating_path_image,
 };
 
 fn lattice(rows: [[f64; 3]; 3]) -> (ImageCell, [f64; 9]) {
@@ -55,7 +55,7 @@ fn seeds(
     product: &Array1<f64>,
     cell: &ImageCell,
 ) -> Vec<(&'static str, Array2<f64>)> {
-    let idpp = idpp_path_fixed(
+    let idpp = idpp_path_fixed_image(
         reactant.view(),
         product.view(),
         3,
@@ -64,7 +64,7 @@ fn seeds(
         &idpp_stop(),
     )
     .expect("idpp");
-    let sequential = sidpp_alternating_path(
+    let sequential = sidpp_alternating_path_image(
         reactant.view(),
         product.view(),
         3,
@@ -73,7 +73,7 @@ fn seeds(
         &sidpp_stop(40, 80),
     )
     .expect("sequential");
-    let inverse = sidpp_alternating_inverse_distance_path(
+    let inverse = sidpp_alternating_inverse_distance_path_image(
         reactant.view(),
         product.view(),
         3,
@@ -218,9 +218,9 @@ fn a_tilted_slab_uses_the_partial_displacement() {
         (want[3] - wrapped_x).abs() > 5.0,
         "axis-aligned x {wrapped_x}"
     );
-    let straight = linear_path(reactant.view(), product.view(), 3, Some(&cell)).unwrap();
+    let straight = linear_path_image(reactant.view(), product.view(), 3, Some(&cell)).unwrap();
     assert_close(straight.row(1).as_slice().unwrap(), &want, 1e-12, "linear");
-    let idpp = idpp_path_fixed(
+    let idpp = idpp_path_fixed_image(
         reactant.view(),
         product.view(),
         3,
@@ -233,7 +233,7 @@ fn a_tilted_slab_uses_the_partial_displacement() {
     // half-step length is not the mean endpoint distance, so the image
     // moves a few hundredths of an angstrom and stays on that bond.
     assert_close(idpp.row(1).as_slice().unwrap(), &want, 0.05, "idpp");
-    let sequential = sidpp_alternating_path(
+    let sequential = sidpp_alternating_path_image(
         reactant.view(),
         product.view(),
         3,
@@ -251,7 +251,7 @@ fn a_tilted_slab_uses_the_partial_displacement() {
     // A long pull walks into another lattice image of the same pair
     // distance. One step stays on the partial-cell bond, a few hundredths
     // of an angstrom from the half step, and off the Cartesian midpoint.
-    let inverse = sidpp_alternating_inverse_distance_path(
+    let inverse = sidpp_alternating_inverse_distance_path_image(
         reactant.view(),
         product.view(),
         3,
@@ -462,12 +462,12 @@ fn fully_periodic_and_null_interiors_match_the_recorded_bits() {
             ],
         ),
     ] {
-        let idpp_path =
-            idpp_path_fixed(reactant.view(), product.view(), 3, cell, &[], &idpp).expect(label);
+        let idpp_path = idpp_path_fixed_image(reactant.view(), product.view(), 3, cell, &[], &idpp)
+            .expect(label);
         let sidpp_path =
-            sidpp_alternating_path(reactant.view(), product.view(), 3, cell, &[], &sidpp)
+            sidpp_alternating_path_image(reactant.view(), product.view(), 3, cell, &[], &sidpp)
                 .expect(label);
-        let inverse_path = sidpp_alternating_inverse_distance_path(
+        let inverse_path = sidpp_alternating_inverse_distance_path_image(
             reactant.view(),
             product.view(),
             3,
@@ -476,9 +476,15 @@ fn fully_periodic_and_null_interiors_match_the_recorded_bits() {
             &inverse,
         )
         .expect(label);
-        let collective_path =
-            sidpp_alternating_path(reactant.view(), product.view(), 3, cell, &[], &collective)
-                .expect(label);
+        let collective_path = sidpp_alternating_path_image(
+            reactant.view(),
+            product.view(),
+            3,
+            cell,
+            &[],
+            &collective,
+        )
+        .expect(label);
         assert_recorded(&idpp_path, idpp_bits, &format!("{label} idpp"));
         assert_recorded(&sidpp_path, sidpp_bits, &format!("{label} sidpp"));
         assert_recorded(&inverse_path, inverse_bits, &format!("{label} inverse"));
@@ -507,7 +513,7 @@ fn a_bad_partial_cell_is_refused_and_free_space_is_not_the_zero_matrix() {
     let reactant = array![0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     let product = array![0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
     assert!(
-        idpp_path_fixed(
+        idpp_path_fixed_image(
             reactant.view(),
             product.view(),
             3,
@@ -613,7 +619,7 @@ mod c_api {
         let (cell, flat) = slab();
         let reactant = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         let product = [0.0, 0.0, 0.0, 9.2, 0.0, 0.2];
-        let rust = idpp_path_fixed(
+        let rust = idpp_path_fixed_image(
             Array1::from(reactant.to_vec()).view(),
             Array1::from(product.to_vec()).view(),
             3,
@@ -637,7 +643,7 @@ mod c_api {
             .with_spring(5.0);
         let (rc, seq) = call_sidpp(&reactant, &product, flat.as_ptr(), 40, 80, 1e-6, 0.2, false);
         assert_eq!(rc, RGSADDLE_OK);
-        let rust_seq = sidpp_alternating_path(
+        let rust_seq = sidpp_alternating_path_image(
             Array1::from(reactant.to_vec()).view(),
             Array1::from(product.to_vec()).view(),
             3,
@@ -650,7 +656,7 @@ mod c_api {
 
         let (rc, geo) = call_sidpp(&reactant, &product, flat.as_ptr(), 40, 80, 1e-6, 0.2, true);
         assert_eq!(rc, RGSADDLE_OK);
-        let rust_geo = sidpp_alternating_inverse_distance_path(
+        let rust_geo = sidpp_alternating_inverse_distance_path_image(
             Array1::from(reactant.to_vec()).view(),
             Array1::from(product.to_vec()).view(),
             3,

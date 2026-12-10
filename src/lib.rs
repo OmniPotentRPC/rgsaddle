@@ -169,8 +169,10 @@ pub use hyperplane_ti::{
 };
 pub use idpp::{
     IdppConfig, PathInitializer, SidppAlternatingConfig, SidppConfig, TricsSeed, TricsStartConfig,
-    idpp_path, idpp_path_fixed, initialize_path, linear_path,
-    sidpp_alternating_inverse_distance_path, sidpp_alternating_path, sidpp_path,
+    idpp_path, idpp_path_fixed, idpp_path_fixed_image, initialize_path, linear_path,
+    linear_path_image, sidpp_alternating_inverse_distance_path,
+    sidpp_alternating_inverse_distance_path_image, sidpp_alternating_path,
+    sidpp_alternating_path_image, sidpp_path,
 };
 pub use indexk::{
     BlockEigenKind, HessianProduct, IndexKConfig, IndexKReport, IndexKSession, WithHessian,

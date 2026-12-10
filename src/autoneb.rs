@@ -169,7 +169,7 @@ impl ImageInterpolation for IdppInterpolation {
         }
         let mut step = &right - &left;
         if let Some(cell) = &self.cell {
-            crate::mic::wrap_difference(cell, &mut step);
+            crate::mic::wrap_difference_image(cell, &mut step);
         }
         let start = &left + &step * 0.5;
         crate::idpp::idpp_midpoint(left, right, start, self.cell.as_ref(), &self.config)

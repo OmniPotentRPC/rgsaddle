@@ -1,16 +1,11 @@
 use approx::assert_abs_diff_eq;
 use ndarray::array;
-use rgsaddle::mic::{self, Cell as MicCell, ImageCell};
+use rgsaddle::mic::{self, Cell as MicCell};
 use rgsaddle::sparse_hessian::SparsityPattern;
 use rgsaddle::{
     Cell as BandCell, PeriodicSymmetryOperations, Reparametrization, SymmetryOperations,
     SymmetrySource, linear_path, reparametrize,
 };
-
-fn wrap(cell: &MicCell, diff: &mut ndarray::Array1<f64>) {
-    let image = ImageCell::Full(*cell);
-    mic::wrap_difference(&image, diff);
-}
 
 const WRAP_TOL: f64 = 1e-12;
 
@@ -18,7 +13,6 @@ const WRAP_TOL: f64 = 1e-12;
 fn orthorhombic_separations_past_one_and_a_half_boxes_wrap_to_five() {
     let band_cell = BandCell([[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]);
     let mi = band_cell.as_minimage().expect("orthorhombic minimage cell");
-    let image = ImageCell::Full(mi);
 
     for raw in [25.0_f64, 35.0_f64] {
         let dr = mi.displacement([0.0, 0.0, 0.0], [raw, 0.0, 0.0]);
@@ -38,14 +32,14 @@ fn orthorhombic_separations_past_one_and_a_half_boxes_wrap_to_five() {
         assert_abs_diff_eq!(band_diff[2], 0.0, epsilon = WRAP_TOL);
 
         let mut mic_diff = array![raw, 0.0, 0.0];
-        wrap(&mi, &mut mic_diff);
+        mic::wrap_difference(&mi, &mut mic_diff);
         assert_abs_diff_eq!(mic_diff[0], -5.0, epsilon = WRAP_TOL);
 
         let path = linear_path(
             array![0.0, 0.0, 0.0].view(),
             array![raw, 0.0, 0.0].view(),
             3,
-            Some(&image),
+            Some(&mi),
         )
         .expect("linear path");
         assert_abs_diff_eq!(path[(1, 0)], -2.5, epsilon = WRAP_TOL);
@@ -78,7 +72,6 @@ fn triclinic_separations_past_one_and_a_half_boxes_wrap_to_minimum_image() {
     ];
     let band_cell = BandCell(rows);
     let mi = band_cell.as_minimage().expect("triclinic minimage cell");
-    let image = ImageCell::Full(mi);
     assert!(!mi.is_ortho());
 
     for multiple in [2.5_f64, 3.5_f64] {
@@ -96,7 +89,7 @@ fn triclinic_separations_past_one_and_a_half_boxes_wrap_to_minimum_image() {
             array![0.0, 0.0, 0.0].view(),
             array![raw[0], raw[1], raw[2]].view(),
             3,
-            Some(&image),
+            Some(&mi),
         )
         .expect("triclinic linear path");
         assert_abs_diff_eq!(path[(1, 0)], -2.5, epsilon = WRAP_TOL);
@@ -136,7 +129,7 @@ fn triclinic_separations_past_one_and_a_half_boxes_wrap_to_minimum_image() {
     }
     let from_mic = MicCell::from_ase(rows).expect("triclinic mic cell");
     let mut mic_diff = array![shifted[0], shifted[1], shifted[2]];
-    wrap(&from_mic, &mut mic_diff);
+    mic::wrap_difference(&from_mic, &mut mic_diff);
     for c in 0..3 {
         assert_abs_diff_eq!(mic_diff[c], local[c], epsilon = WRAP_TOL);
     }
@@ -161,8 +154,8 @@ fn half_box_tie_keeps_negative_and_maps_positive_onto_it() {
 
     let mut mic_pos = array![5.0, 0.0, 0.0];
     let mut mic_neg = array![-5.0, 0.0, 0.0];
-    wrap(&mi, &mut mic_pos);
-    wrap(&mi, &mut mic_neg);
+    mic::wrap_difference(&mi, &mut mic_pos);
+    mic::wrap_difference(&mi, &mut mic_neg);
     assert_abs_diff_eq!(mic_pos[0], -5.0, epsilon = WRAP_TOL);
     assert_abs_diff_eq!(mic_neg[0], -5.0, epsilon = WRAP_TOL);
 }
@@ -196,8 +189,8 @@ fn triclinic_half_box_tie_rounds_away_from_zero() {
 
     let mut mic_neg = array![-5.0, 0.0, 0.0];
     let mut mic_pos = array![5.0, 0.0, 0.0];
-    wrap(&mi, &mut mic_neg);
-    wrap(&mi, &mut mic_pos);
+    mic::wrap_difference(&mi, &mut mic_neg);
+    mic::wrap_difference(&mi, &mut mic_pos);
     assert_abs_diff_eq!(mic_neg[0], 5.0, epsilon = WRAP_TOL);
     assert_abs_diff_eq!(mic_pos[0], -5.0, epsilon = WRAP_TOL);
 }

@@ -5,7 +5,7 @@ use rgsaddle::band::Cell;
 use rgsaddle::mic::ImageCell;
 use rgsaddle::{
     AutoNeb, AutoNebInterpolant, AutoNebTuning, BandConfig, BandSurface, IdppConfig, SaddleError,
-    idpp_path, idpp_path_fixed,
+    idpp_path, idpp_path_fixed_image,
 };
 
 /// Default-path digest of [`crossing`] on one and two image-evaluation
@@ -193,7 +193,7 @@ fn a_bad_idpp_stop_is_refused_and_a_slab_cell_is_accepted() {
 }
 
 #[test]
-fn idpp_insertion_wraps_tilted_and_hexagonal_slabs_like_idpp_path_fixed() {
+fn idpp_insertion_wraps_tilted_and_hexagonal_slabs_like_idpp_path_fixed_image() {
     let stop = IdppConfig::default()
         .with_max_iterations(800)
         .with_grad_tol(1e-8)
@@ -206,7 +206,7 @@ fn idpp_insertion_wraps_tilted_and_hexagonal_slabs_like_idpp_path_fixed() {
         [0.0, 0.0, 0.0, 80.0, 0.0, 0.0]
     ];
     let tilted_image = ImageCell::from_rows(tilted_rows).unwrap();
-    let expected_tilted = idpp_path_fixed(
+    let expected_tilted = idpp_path_fixed_image(
         tilted_ends.row(0),
         tilted_ends.row(1),
         3,
@@ -233,7 +233,7 @@ fn idpp_insertion_wraps_tilted_and_hexagonal_slabs_like_idpp_path_fixed() {
         [0.0, 0.0, 0.0, 4.7, 7.794_228_634_059_947, 0.0],
     ];
     let hex_image = ImageCell::from_rows(hex_rows).unwrap();
-    let expected_hex = idpp_path_fixed(
+    let expected_hex = idpp_path_fixed_image(
         hex_ends.row(0),
         hex_ends.row(1),
         3,

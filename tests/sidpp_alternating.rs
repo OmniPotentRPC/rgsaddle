@@ -1,7 +1,7 @@
 //! Alternating IDPP paths: mask, minimum image, equivariance, contacts.
 
 use ndarray::{Array1, Array2, ArrayView1, array};
-use rgsaddle::mic::{self, Cell, ImageCell};
+use rgsaddle::mic::{self, Cell};
 use rgsaddle::{
     IdppConfig, SaddleError, SidppAlternatingConfig, idpp_path, idpp_path_fixed, linear_path,
     sidpp_alternating_inverse_distance_path, sidpp_alternating_path,
@@ -175,14 +175,13 @@ fn zero_iteration_reparam_matches_the_straight_minimum_image() {
     let config = SidppAlternatingConfig::default()
         .with_short_iterations(0)
         .with_final_iterations(0);
-    let image = ImageCell::Full(cell);
-    let straight = linear_path(reactant.view(), product.view(), 5, Some(&image)).unwrap();
+    let straight = linear_path(reactant.view(), product.view(), 5, Some(&cell)).unwrap();
     let cartesian = linear_path(reactant.view(), product.view(), 5, None).unwrap();
     let periodic = sidpp_alternating_path(
         reactant.view(),
         product.view(),
         5,
-        Some(&image),
+        Some(&cell),
         &fixed,
         &config,
     )
@@ -196,7 +195,7 @@ fn zero_iteration_reparam_matches_the_straight_minimum_image() {
     let mut mic_gap = 0.0_f64;
     for i in 0..periodic.nrows() {
         let mut d = &periodic.row(i) - &straight.row(i);
-        mic::wrap_difference(&image, &mut d);
+        mic::wrap_difference(&cell, &mut d);
         for v in &d {
             mic_gap = mic_gap.max(v.abs());
         }
@@ -216,7 +215,7 @@ fn zero_iteration_reparam_matches_the_straight_minimum_image() {
     frozen_row(&periodic, 2, &[2.0, 2.0, 2.0]);
     endpoints_match(&periodic, &reactant, &product);
     let mut mic = array![4.8 - 0.3, 0.0, 0.0];
-    mic::wrap_difference(&image, &mut mic);
+    mic::wrap_difference(&cell, &mut mic);
     println!(
         "periodic middle x {:.12} mic step {:.12}",
         periodic[(2, 3)],
@@ -226,7 +225,7 @@ fn zero_iteration_reparam_matches_the_straight_minimum_image() {
 
 #[test]
 fn relaxed_periodic_path_stays_on_the_short_image() {
-    let cell = ImageCell::Full(Cell::ortho(5.0, 5.0, 5.0).unwrap());
+    let cell = Cell::ortho(5.0, 5.0, 5.0).unwrap();
     let reactant = array![0.0, 0.0, 0.0, 0.3, 0.0, 0.0, 2.0, 2.0, 2.0];
     let product = array![0.0, 0.0, 0.0, 4.8, 0.0, 0.0, 2.0, 2.0, 2.0];
     let fixed = [true, false, true];
@@ -521,7 +520,7 @@ fn c_api_matches_the_rust_periodic_line() {
         )
     };
     assert_eq!(rc, RGSADDLE_OK);
-    let wrapped = ImageCell::Full(Cell::ortho(5.0, 5.0, 5.0).unwrap());
+    let wrapped = Cell::ortho(5.0, 5.0, 5.0).unwrap();
     let rust = sidpp_alternating_path(
         Array1::from(reactant.to_vec()).view(),
         Array1::from(product.to_vec()).view(),
