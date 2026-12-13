@@ -29,7 +29,7 @@ The band and the minimum-mode search take one rgmin =Solver= step on a force thi
 
 Force assembly ports eOn's NEB: Mills–Jónsson–Schenter and Henkelman–Jónsson tangents, uniform / energy-weighted / Onsager–Machlup springs, PEB / NEB / DNEB projections, climbing image with the eOn trigger. Positions are unwrapped Cartesian. A =Cell= supplies minimum-image differences.
 
-Fixed-energy tunneling paths and harmonic quantum rates from 0.8 move to [[https://lode-org.github.io/rginstanton/guide.html][rginstanton]] in 0.9. @@rst::doc:`Move a search from ASE or eOn <howto/migrate>`@@ maps the retired ~lineb~ / ~line_neb~ APIs and links the versioned eOn LI-NEB tutorial.
+Fixed-energy tunneling paths and harmonic quantum rates from 0.8 move to [[https://rginstanton.rgoswami.me/guide.html][rginstanton]] in 0.9. @@rst::doc:`Move a search from ASE or eOn <howto/migrate>`@@ maps the retired ~lineb~ / ~line_neb~ APIs and links the versioned eOn LI-NEB tutorial.
 
 * Install
 #+begin_src console

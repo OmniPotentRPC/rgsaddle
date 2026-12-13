@@ -63,7 +63,7 @@ trigger factor is 0.
 =howto/npt-lattice= is =npt_lattice=: Langevin dynamics with a Berendsen barostat that samples the zero-pressure lattice of a crystal. The report carries the mean lattice parameter and pressure with blocking standard errors, and =pressure_converged= is an indicative screen, not a proof of equilibrium. =NptConfig= is non-exhaustive and the seed expands through SplitMix64.
 
 * Rates and free energies
-Fixed-energy tunneling paths and harmonic quantum rates from 0.8 live in [[https://lode-org.github.io/rginstanton/guide.html][rginstanton]]. @@rst::doc:`Move a search from ASE or eOn <howto/migrate>`@@ maps the retired ~lineb~ APIs.
+Fixed-energy tunneling paths and harmonic quantum rates from 0.8 live in [[https://rginstanton.rgoswami.me/guide.html][rginstanton]]. @@rst::doc:`Move a search from ASE or eOn <howto/migrate>`@@ maps the retired ~lineb~ APIs.
 
 PAFI, OH-TST, Bennett-Chandler shooting and the defect-pair rate catalogue live in rgflux, which drives the =PointSurface=, =Hyperplane= and =HyperplaneSampler= types of this crate. Their guides are in the rgflux documentation, https://github.com/OmniPotentRPC/rgflux.
 

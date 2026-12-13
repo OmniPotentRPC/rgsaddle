@@ -10,7 +10,7 @@ The band and the minimum-mode search take one rgmin `Solver` step on a force thi
 
 Force assembly ports eOn's NEB: Mills–Jónsson–Schenter and Henkelman–Jónsson tangents, uniform / energy-weighted / Onsager–Machlup springs, PEB / NEB / DNEB projections, climbing image with the eOn trigger. Positions are unwrapped Cartesian. A `Cell` supplies minimum-image differences.
 
-Fixed-energy tunneling paths and harmonic quantum rates from 0.8 move to [rginstanton](https://lode-org.github.io/rginstanton/guide.html) in 0.9. [Move a search from ASE or eOn](howto/migrate.html) maps the retired `lineb` / `line_neb` APIs and links the versioned eOn LI-NEB tutorial.
+Fixed-energy tunneling paths and harmonic quantum rates from 0.8 move to [rginstanton](https://rginstanton.rgoswami.me/guide.html) in 0.9. [Move a search from ASE or eOn](howto/migrate.html) maps the retired `lineb` / `line_neb` APIs and links the versioned eOn LI-NEB tutorial.
 
 ## Install
 ```console
@@ -199,7 +199,7 @@ trigger factor is 0.
 `howto/npt-lattice` is `npt_lattice`: Langevin dynamics with a Berendsen barostat that samples the zero-pressure lattice of a crystal. The report carries the mean lattice parameter and pressure with blocking standard errors, and `pressure_converged` is an indicative screen, not a proof of equilibrium. `NptConfig` is non-exhaustive and the seed expands through SplitMix64.
 
 ## Rates and free energies
-Fixed-energy tunneling paths and harmonic quantum rates from 0.8 live in [rginstanton](https://lode-org.github.io/rginstanton/guide.html). [Move a search from ASE or eOn](howto/migrate.html) maps the retired `lineb` APIs.
+Fixed-energy tunneling paths and harmonic quantum rates from 0.8 live in [rginstanton](https://rginstanton.rgoswami.me/guide.html). [Move a search from ASE or eOn](howto/migrate.html) maps the retired `lineb` APIs.
 
 PAFI, OH-TST, Bennett-Chandler shooting and the defect-pair rate catalogue live in rgflux, which drives the `PointSurface`, `Hyperplane` and `HyperplaneSampler` types of this crate. Their guides are in the rgflux documentation, https://github.com/OmniPotentRPC/rgflux.
 
@@ -4196,7 +4196,7 @@ The test first checks that the band forces match within 1e-9 eV/Å. It then asse
 The Rust sessions are the source of the mechanics. The Python classes in `rgsaddle.ase` follow the call shape of ASE's nudged elastic band, minimum-mode atoms, and Sella's `run(fmax, steps)`. Where the numbers differ, the difference is the one the tests lock in.
 
 ## From 0.8 to 0.9
-In 0.8, fixed-energy tunneling paths, imaginary-time orbits and harmonic quantum rates lived in `rgsaddle` (`lineb`, `line_neb`, `lineb_solve`, `rgsaddle_lineb_*`). In 0.9 those symbols are removed from `rgsaddle` and live in [rginstanton](https://lode-org.github.io/rginstanton/guide.html). Saddle searches and minimum-energy paths stay here. Rebuild C and Fortran callers against the 0.9 headers or module (ABI major 2).
+In 0.8, fixed-energy tunneling paths, imaginary-time orbits and harmonic quantum rates lived in `rgsaddle` (`lineb`, `line_neb`, `lineb_solve`, `rgsaddle_lineb_*`). In 0.9 those symbols are removed from `rgsaddle` and live in [rginstanton](https://rginstanton.rgoswami.me/guide.html). Saddle searches and minimum-energy paths stay here. Rebuild C and Fortran callers against the 0.9 headers or module (ABI major 2).
 
 Map the 0.8 names to the published `rginstanton` 0.1.0 entry points:
 
