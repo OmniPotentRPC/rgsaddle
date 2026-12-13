@@ -1,7 +1,7 @@
 {%- if "sphinxext.opengraph" not in _sphinx_extensions -%}
   {%- set default_desc = "Rust library for transition-state and first-order saddle-point searches on atomistic potential energy surfaces." -%}
   {%- set page_desc = (meta.description|replace('\n', ' ') if (meta and meta.description) else default_desc) -%}
-  {%- set og_img = "https://omnipotentrpc.github.io/rgsaddle/_static/og-card.png" -%}
+  {%- set og_img = "https://rgsaddle.rgoswami.me/_static/og-card.png" -%}
   <meta name="description" content="{{ page_desc|e }}"/>
   <meta property="og:type" content="website"/>
   <meta property="og:site_name" content="rgsaddle"/>
@@ -24,7 +24,7 @@
     "name": "rgsaddle",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Cross-platform",
-    "url": "https://omnipotentrpc.github.io/rgsaddle/",
+    "url": "https://rgsaddle.rgoswami.me/",
     "codeRepository": "https://github.com/OmniPotentRPC/rgsaddle",
     "description": "Rust library for transition-state and first-order saddle-point searches on atomistic potential energy surfaces.",
     "author": {

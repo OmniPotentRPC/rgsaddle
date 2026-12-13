@@ -16,7 +16,7 @@ identifiers:
     value: "10.5281/zenodo.23652319"
     description: "Zenodo concept DOI for all software versions"
 repository-code: "https://github.com/OmniPotentRPC/rgsaddle"
-url: "https://omnipotentrpc.github.io/rgsaddle/"
+url: "https://rgsaddle.rgoswami.me/"
 license: MIT
 keywords:
   - nudged elastic band

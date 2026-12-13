@@ -48,7 +48,7 @@
 //! [`Stencil`]. With the `capi` feature the C
 //! band, min-mode and stencil handles have the same examples in `capi`.
 //! The guides and tutorials are at
-//! <https://omnipotentrpc.github.io/rgsaddle/>.
+//! <https://rgsaddle.rgoswami.me/>.
 
 #![deny(missing_docs)]
 

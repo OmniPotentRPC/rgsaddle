@@ -39,7 +39,7 @@ test = [
 [project.urls]
 Homepage = "https://github.com/OmniPotentRPC/rgsaddle"
 Repository = "https://github.com/OmniPotentRPC/rgsaddle"
-Documentation = "https://omnipotentrpc.github.io/rgsaddle/"
+Documentation = "https://rgsaddle.rgoswami.me/"
 
 [tool.scikit-build]
 minimum-version = "0.10"

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ORG_DIR = ROOT / "docs" / "orgmode"
 LLMS_OUT = ROOT / "llms.txt"
 LLMS_FULL_OUT = ROOT / "llms-full.txt"
-SITE_URL = "https://omnipotentrpc.github.io/rgsaddle"
+SITE_URL = "https://rgsaddle.rgoswami.me"
 
 SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
     (
@@ -287,8 +287,8 @@ def render_llms_txt() -> str:
         "",
         "rgsaddle is system-agnostic and unit-agnostic: surfaces supply energies, gradients, and optional cell stresses or directional Hessian actions in the caller's units.",
         "",
-        "- Documentation site: https://omnipotentrpc.github.io/rgsaddle/",
-        "- Full documentation: https://omnipotentrpc.github.io/rgsaddle/llms-full.txt (repo root `llms-full.txt`)",
+        "- Documentation site: https://rgsaddle.rgoswami.me/",
+        "- Full documentation: https://rgsaddle.rgoswami.me/llms-full.txt (repo root `llms-full.txt`)",
         "- Rust API docs: https://docs.rs/rgsaddle",
         "- Repository: https://github.com/OmniPotentRPC/rgsaddle",
         "",

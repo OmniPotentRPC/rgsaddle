@@ -13,12 +13,12 @@ Each session takes one step of an [rgmin](https://github.com/OmniPotentRPC/rgmin
 The optimizer is the fast inertial relaxation engine (FIRE) by default, or limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS).
 The host program owns the loop.
 
-Docs: <https://omnipotentrpc.github.io/rgsaddle/>
+Docs: <https://rgsaddle.rgoswami.me/>
 
 Issues and questions: <https://github.com/OmniPotentRPC/rgsaddle/issues>.
 The [contributing page][contributing] lists prerequisites, contact and acknowledgments.
 
-[contributing]: https://omnipotentrpc.github.io/rgsaddle/contributing/index.html
+[contributing]: https://rgsaddle.rgoswami.me/contributing/index.html
 
 
 ## Install
@@ -29,12 +29,12 @@ cargo add rgsaddle
 
 The crate requires Rust 1.88 or newer.
 The [Python](#python) section below installs the Python package.
-The [C interface guide](https://omnipotentrpc.github.io/rgsaddle/howto/c-abi.html) covers the C library.
-A meson project takes the C and C++ headers from the top-level `meson.build`, as a wrap subproject or through `rgsaddle-headers.pc`; the [meson guide](https://omnipotentrpc.github.io/rgsaddle/howto/meson.html) has the wrap file.
+The [C interface guide](https://rgsaddle.rgoswami.me/howto/c-abi.html) covers the C library.
+A meson project takes the C and C++ headers from the top-level `meson.build`, as a wrap subproject or through `rgsaddle-headers.pc`; the [meson guide](https://rgsaddle.rgoswami.me/howto/meson.html) has the wrap file.
 
 ### Migrating from 0.8
 
-Fixed-energy tunneling paths, imaginary-time orbits and harmonic quantum rates move to `rginstanton`. Replace `rgsaddle::lineb` / `rgsaddle::line_neb`, `rgsaddle.lineb_solve`, and `rgsaddle_lineb_*` with the matching `rginstanton` modules, `rginstanton.lineb_solve`, and `rginstanton.h` entry points (`LinebSession`, `lineb_solve`, `rginstanton_lineb_solve_counted`). The [rginstanton guide](https://rginstanton.rgoswami.me/guide) covers its Rust, Python and C interfaces. The [eOn 3.7.1 LI-NEB tutorial](https://eondocs.org/versions/v3.7.1/user_guide/lineb.html) runs a fixed-energy path and rate with the installed client. The Org [migration how-to](https://omnipotentrpc.github.io/rgsaddle/howto/migrate.html) lists the table. Saddle searches and minimum-energy paths stay in `rgsaddle`. C and Fortran callers must rebuild against the 0.9 headers or module for ABI major 2.
+Fixed-energy tunneling paths, imaginary-time orbits and harmonic quantum rates move to `rginstanton`. Replace `rgsaddle::lineb` / `rgsaddle::line_neb`, `rgsaddle.lineb_solve`, and `rgsaddle_lineb_*` with the matching `rginstanton` modules, `rginstanton.lineb_solve`, and `rginstanton.h` entry points (`LinebSession`, `lineb_solve`, `rginstanton_lineb_solve_counted`). The [rginstanton guide](https://rginstanton.rgoswami.me/guide) covers its Rust, Python and C interfaces. The [eOn 3.7.1 LI-NEB tutorial](https://eondocs.org/versions/v3.7.1/user_guide/lineb.html) runs a fixed-energy path and rate with the installed client. The Org [migration how-to](https://rgsaddle.rgoswami.me/howto/migrate.html) lists the table. Saddle searches and minimum-energy paths stay in `rgsaddle`. C and Fortran callers must rebuild against the 0.9 headers or module for ABI major 2.
 
 ## Example
 
@@ -102,9 +102,9 @@ climbing image 4 at (0.0000, -0.0001, 0.0000), energy 1.000000
 
 ## Learn more
 
-- [Getting started](https://omnipotentrpc.github.io/rgsaddle/getting-started.html) builds a band and steps it from a host loop.
-- [The tutorial](https://omnipotentrpc.github.io/rgsaddle/tutorials/quickstart.html) follows the intrinsic reaction coordinate (IRC) down from a first-order saddle.
-- [How-to guides](https://omnipotentrpc.github.io/rgsaddle/howto.html) cover AutoNEB, the minimum-mode search, the C interface and Python.
+- [Getting started](https://rgsaddle.rgoswami.me/getting-started.html) builds a band and steps it from a host loop.
+- [The tutorial](https://rgsaddle.rgoswami.me/tutorials/quickstart.html) follows the intrinsic reaction coordinate (IRC) down from a first-order saddle.
+- [How-to guides](https://rgsaddle.rgoswami.me/howto.html) cover AutoNEB, the minimum-mode search, the C interface and Python.
 - [The API documentation](https://docs.rs/rgsaddle) on docs.rs covers the default solver, C ABI, OH-TST, and readcon interfaces.
 
 ## Design notes

@@ -7,7 +7,7 @@
   "identifier": "https://doi.org/10.5281/zenodo.23652319",
   "codeRepository": "https://github.com/OmniPotentRPC/rgsaddle",
   "issueTracker": "https://github.com/OmniPotentRPC/rgsaddle/issues",
-  "url": "https://omnipotentrpc.github.io/rgsaddle/",
+  "url": "https://rgsaddle.rgoswami.me/",
   "license": "https://spdx.org/licenses/MIT",
   "programmingLanguage": ["Rust", "C", "C++", "Python"],
   "keywords": [
