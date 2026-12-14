@@ -5,6 +5,12 @@ All notable changes to rgsaddle since 0.3.2 are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-14
+
+### Fixed
+
+- Resolve optional `rgdesc-core` and `rgdesc-conf` (`0.1.0`) directly from crates.io without a sibling checkout path so standalone CI and `cargo publish` succeed cleanly.
+
 ## [1.1.0] - 2026-12-14
 
 ### Added

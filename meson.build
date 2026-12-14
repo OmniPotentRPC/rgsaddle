@@ -1,7 +1,7 @@
 project(
     'rgsaddle',
     # [[[cog import rgsaddle_version as v; cog.outl(f"    version: '{v.VERSION}',")]]]
-    version: '1.1.0',
+    version: '1.1.1',
     # [[[end]]]
     license: 'MIT',
     meson_version: '>=0.63.0',

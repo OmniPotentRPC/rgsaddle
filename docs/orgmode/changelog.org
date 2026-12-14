@@ -3,6 +3,12 @@
 
 # towncrier release notes start
 
+* 1.1.1 (2026-12-14)
+
+** Fixed
+
+- Resolve optional =rgdesc-core= and =rgdesc-conf= (=0.1.0=) directly from crates.io without a sibling checkout path so standalone CI and =cargo publish= succeed cleanly.
+
 * 1.1.0 (2026-12-14)
 
 ** Added
