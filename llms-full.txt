@@ -38,7 +38,7 @@ A host builds a band, steps until the projected force is under `force_tol`, and 
 ## 1. Depend on the published crate
 ```toml
 [dependencies]
-rgsaddle = "1.0.1"
+rgsaddle = "1.1.0"
 ndarray = "0.17"
 ```
 
@@ -179,6 +179,9 @@ trigger factor is 0.
 
 ## Interpolate a geodesic initial path
 `howto/geodesic` minimizes the redundant coordinate length of Zhu, Thompson, and Martinez, J. Chem. Phys. 150, 164103 (2019), doi:10.1063/1.5090303. The chart is caller supplied. `MorsePairChart` is their Eq. (7). The endpoints stay fixed. This is an initial path, not a band step: it does not evaluate a potential.
+
+## Descriptor-space NEB
+Enable the optional `descriptor` feature for `DescriptorChart` and `DescriptorSpaceOptimizer`, backed by `rgdesc` and configured over the C ABI (minor 76) from single-source `rgconf` Cap'n Proto `RgDescConfig` bytes via `rgsaddle_descriptor_band_create_from_capnp`. See [the descriptor-space NEB how-to](howto/descriptor-band.html).
 
 ## Leave a minimum with ART nouveau
 `howto/art` is the phased search: a host seed and mask, perpendicular relaxation, Lanczos, a lowest-mode climb, an index-1 certificate, a push both ways off the saddle, and the two quenches. `ArtStatus::Reverted` is not a completed exit.
@@ -3363,6 +3366,58 @@ A run that exhausts `max_sweeps` without settling returns `RGSADDLE_NOT_CONVERGE
 A NULL config selects the defaults, including an image cap of 32, so it requires `n_images` of at least 32. `length`, `lower`, and `upper` may be NULL.
 A host that loads the library at run time checks `rgsaddle_abi_version()` for at least minor 64 before resolving these symbols.
 
+# Descriptor-space NEB (`docs/orgmode/howto/descriptor-band.org`)
+
+> Riemannian descriptor-space CI-NEB backed by rgdesc and Cap'n Proto RgDescConfig
+
+Enable the optional `descriptor` Cargo feature (`--features descriptor`, or
+`--features capi,descriptor` for the C ABI) to run nudged elastic bands in a
+differentiable structural descriptor metric backed by `rgdesc`.
+
+## Riemannian metric and chart
+
+`DescriptorChart` wraps any `rgdesc_core::Descriptor` (SOAP, ACE, inverse
+distance, Morse pair, Steinhardt) together with atomic numbers, an optional
+periodic cell, and a moving-atom mask. Given positions $x \in \mathbb{R}^{3N}$
+and analytic Jacobian $J(x) = \partial p / \partial x$, the Tikhonov-regularized
+induced metric is
+
+\[
+G_\lambda(x) = J(x)^\top J(x) + \lambda I.
+\]
+
+`DescriptorChart` implements `rgsaddle::geodesic::CoordinateChart`, so
+`geodesic_path` initializes bands directly along descriptor-space geodesics.
+
+## Descriptor-space CI-NEB optimizer
+
+The `descriptor_band` module exports `DescriptorMetricConfig`,
+`DescriptorChart`, `DescriptorBandSession`, `DescriptorBandReport`, and
+`DescriptorSpaceOptimizer`. It computes descriptor-space tangents (with optional
+projection onto the image of $J(x)$), energy-weighted or uniform descriptor-space
+springs, and climbing-image force reflection under $G_\lambda(x)$, then solves
+the constrained Tikhonov pullback to obtain bounded Cartesian image updates.
+
+Configurations can be constructed directly from a boxed `Descriptor` or decoded
+from a single-source Cap'n Proto `RgDescConfig` wire message via
+`DescriptorSpaceOptimizer::from_capnp_bytes` (`rgdesc-conf` + `rgconf::descriptor_capnp`).
+
+## C ABI (ABI minor 76)
+
+From C or C++, serialize `RgDescConfig` with Cap'n Proto and pass the binary
+wire bytes to `rgsaddle_descriptor_band_create_from_capnp`:
+
+```c
+rgsaddle_descriptor_band_t *band = NULL;
+rgsaddle_status_t st = rgsaddle_descriptor_band_create_from_capnp(
+    &cfg, capnp_bytes, capnp_len,
+    n_images, n_atoms, positions, atomic_numbers, cell_or_null, &band);
+```
+
+Advance the session with `rgsaddle_descriptor_band_step`, read back the current
+positions with `rgsaddle_descriptor_band_positions`, and release the handle
+with `rgsaddle_descriptor_band_free`.
+
 # Choose a path initializer (`docs/orgmode/howto/path-initialization.org`)
 
 > Choosing linear, IDPP, or TRICS path initializers across NEB, AutoNEB, and C
@@ -5633,6 +5688,10 @@ The narrative for a session is the C and C++ how-to, not this list.
 - `rgsaddle_dimer_rotational_force`. Purpose: Rotational force from the midpoint and image gradients, ABI minor 75. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_dimer_trial_angle`. Purpose: Trial rotation angle 0.5*atan2(0.5*norm, abs(C)), ABI minor 75. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_dimer_modified_newton_step`. Purpose: One force-Fourier dimer angle in the caller L-BFGS plane, ABI minor 75. Parameters: the declaration. Units: the caller's.
+- `rgsaddle_descriptor_band_create_from_capnp`. Purpose: Create a descriptor-space NEB handle from a framed binary Cap'n Proto `DescriptorPlanConfig` (`rgdesc.capnp`). Parameters: the declaration. Units: the caller's.
+- `rgsaddle_descriptor_band_step`. Purpose: Take one Riemannian descriptor-space NEB step. Parameters: the declaration. Units: the caller's.
+- `rgsaddle_descriptor_band_positions`. Purpose: Copy current band positions (`n_images * 3 * n_atoms`) out of `band`. Parameters: the declaration. Units: the caller's.
+- `rgsaddle_descriptor_band_free`. Purpose: Destroy a descriptor-space NEB handle (`NULL` is a safe no-op). Parameters: the declaration. Units: the caller's.
 
 ## Types and callbacks
 
@@ -5655,6 +5714,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - `RgsaddleIndexK`. Purpose: Opaque session handle in include/rgsaddle.h.
 - `RgsaddleGrowingString`. Purpose: Opaque handle to a growing string session, ABI minor 44.
 - `RgsaddleLandscape`. Purpose: Opaque session handle in include/rgsaddle.h.
+- `rgsaddle_descriptor_band_t`. Purpose: Opaque Riemannian descriptor-space NEB handle.
 - `rgsaddle_version_t`. Purpose: Version head carried by every wire struct.
 - `rgsaddle_status_t`. Purpose: C enum typedef in include/rgsaddle.h.
 - `rgsaddle_tangent_t`. Purpose: C enum typedef in include/rgsaddle.h.
@@ -5726,6 +5786,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - `rgsaddle_stencil_eval_fn`. Purpose: Callback typedef in include/rgsaddle.h.
 - `rgsaddle_geodesic_chart_fn`. Purpose: Redundant coordinate chart for geodesic interpolation.
 - `rgsaddle_dimer_image_fn`. Purpose: Energy and gradient at one dimer image.
+- `rgsaddle_descriptor_surface_fn`. Purpose: Surface callback for Riemannian descriptor-space NEB.
 
 ## Macros and enum constants
 

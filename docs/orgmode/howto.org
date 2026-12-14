@@ -44,6 +44,9 @@ trigger factor is 0.
 * Interpolate a geodesic initial path
 =howto/geodesic= minimizes the redundant coordinate length of Zhu, Thompson, and Martinez, J. Chem. Phys. 150, 164103 (2019), doi:10.1063/1.5090303. The chart is caller supplied. =MorsePairChart= is their Eq. (7). The endpoints stay fixed. This is an initial path, not a band step: it does not evaluate a potential.
 
+* Descriptor-space NEB
+Enable the optional =descriptor= feature for =DescriptorChart= and =DescriptorSpaceOptimizer=, backed by =rgdesc= and configured over the C ABI (minor 76) from single-source =rgconf= Cap'n Proto =RgDescConfig= bytes via =rgsaddle_descriptor_band_create_from_capnp=. See @@rst::doc:`the descriptor-space NEB how-to <howto/descriptor-band>`@@.
+
 * Leave a minimum with ART nouveau
 =howto/art= is the phased search: a host seed and mask, perpendicular relaxation, Lanczos, a lowest-mode climb, an index-1 certificate, a push both ways off the saddle, and the two quenches. =ArtStatus::Reverted= is not a completed exit.
 

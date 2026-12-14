@@ -36,7 +36,7 @@ use crate::tangent::TangentKind;
 /// The RGSADDLE ABI MAJOR.
 pub const RGSADDLE_ABI_MAJOR: u32 = 2;
 /// The RGSADDLE ABI MINOR.
-pub const RGSADDLE_ABI_MINOR: u32 = 75;
+pub const RGSADDLE_ABI_MINOR: u32 = 76;
 
 /// A band, min-mode or OCI-NEB config of this minor or newer certifies
 /// the saddle index at convergence by default.
@@ -2891,6 +2891,10 @@ mod stencil;
 pub use stencil::*;
 mod dimer;
 pub use dimer::*;
+#[cfg(feature = "descriptor")]
+mod descriptor_band;
+#[cfg(feature = "descriptor")]
+pub use descriptor_band::*;
 
 #[cfg(test)]
 mod lengths {

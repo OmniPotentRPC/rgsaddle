@@ -57,6 +57,10 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                 "howto/geodesic.org",
                 "Shorten an initial path in a redundant coordinate chart before any potential call",
             ),
+            (
+                "howto/descriptor-band.org",
+                "Riemannian descriptor-space CI-NEB backed by rgdesc and Cap'n Proto RgDescConfig",
+            ),
             ("howto/path-initialization.org", "Choosing linear, IDPP, or TRICS path initializers across NEB, AutoNEB, and C"),
             ("howto/io.org", "Reading and writing CON frames and restart bands"),
             ("howto/c-abi.org", "Stepping bands, minimum-mode sessions, Sella, IRC, and strings from C and C++"),

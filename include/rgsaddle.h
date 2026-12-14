@@ -28,7 +28,7 @@ extern "C" {
 #endif
 
 #define RGSADDLE_ABI_MAJOR 2u
-#define RGSADDLE_ABI_MINOR 75u
+#define RGSADDLE_ABI_MINOR 76u
 
 /**
  * Band config flags bit 0. When set, each evaluation calls the surface
@@ -2840,6 +2840,65 @@ rgsaddle_status_t rgsaddle_dimer_modified_newton_step(
     double *curvature_out, double *image_position_out,
     double *image_energy_out, double *image_gradient_out,
     int32_t *converged, int32_t *evaluated);
+
+/* ---- Riemannian Descriptor-Space NEB (ABI minor 76, feature `descriptor`) ---- */
+
+/** Wire configuration for `rgsaddle_descriptor_band_create_from_capnp`. */
+typedef struct rgsaddle_descriptor_band_config_t {
+  rgsaddle_version_t version;
+  uint64_t flags;
+  double damping;
+  double spring_k;
+  double k_min;
+  double k_max;
+  double ci_trigger_force;
+  double trust_radius;
+  double max_move;
+  double force_tol;
+  double step_size;
+  uint8_t manifold_tangent_projection;
+  uint8_t energy_weighted_springs;
+  uint8_t climbing_image;
+  uint8_t remove_translation;
+  uint8_t _pad0[4];
+} rgsaddle_descriptor_band_config_t;
+
+/** Step report written by `rgsaddle_descriptor_band_step`. */
+typedef struct rgsaddle_descriptor_band_report_t {
+  rgsaddle_version_t version;
+  int64_t steps;
+  double max_force;
+  int64_t climbing_index;
+  uint8_t converged;
+  uint8_t _pad0[7];
+} rgsaddle_descriptor_band_report_t;
+
+/** Surface callback for Riemannian descriptor-space NEB. */
+typedef int32_t (*rgsaddle_descriptor_surface_fn)(
+    void *user, int64_t n_images, int64_t n_atoms, const double *positions,
+    double *energies_out, double *gradients_out);
+
+/** Opaque Riemannian descriptor-space NEB handle. */
+typedef struct rgsaddle_descriptor_band_t rgsaddle_descriptor_band_t;
+
+/** Create a descriptor-space NEB handle from a framed binary Cap'n Proto `DescriptorPlanConfig` (`rgdesc.capnp`). */
+rgsaddle_status_t rgsaddle_descriptor_band_create_from_capnp(
+    const rgsaddle_descriptor_band_config_t *cfg, const uint8_t *capnp_bytes,
+    size_t capnp_len, int64_t n_images, int64_t n_atoms,
+    const double *positions, const uint32_t *atomic_numbers,
+    const double *cell, rgsaddle_descriptor_band_t **out_band);
+
+/** Take one Riemannian descriptor-space NEB step. */
+rgsaddle_status_t rgsaddle_descriptor_band_step(
+    rgsaddle_descriptor_band_t *band, rgsaddle_descriptor_surface_fn surface,
+    void *user, rgsaddle_descriptor_band_report_t *out_report);
+
+/** Copy current band positions (`n_images * 3 * n_atoms`) out of `band`. */
+rgsaddle_status_t rgsaddle_descriptor_band_positions(
+    const rgsaddle_descriptor_band_t *band, double *out_positions, size_t len);
+
+/** Destroy a descriptor-space NEB handle (`NULL` is a safe no-op). */
+void rgsaddle_descriptor_band_free(rgsaddle_descriptor_band_t *band);
 
 #ifdef __cplusplus
 }

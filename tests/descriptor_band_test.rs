@@ -1,0 +1,234 @@
+//! Integration tests for Riemannian descriptor-space NEB and SOAP geodesic charts.
+
+#![cfg(feature = "descriptor")]
+
+use ndarray::{Array1, Array2, ArrayView2};
+use rgsaddle::GeodesicChart;
+use rgsaddle::band::{BandSurface, Cell};
+use rgsaddle::descriptor_band::{DescriptorMetricConfig, DescriptorSpaceOptimizer};
+use rgsaddle::error::SaddleError;
+use rgsaddle::geodesic::{GeodesicConfig, geodesic_path};
+
+struct HcnIsomerSurface;
+
+impl BandSurface for HcnIsomerSurface {
+    fn eval(
+        &self,
+        positions: ArrayView2<'_, f64>,
+        energies: &mut Array1<f64>,
+        gradients: &mut Array2<f64>,
+    ) -> Result<(), SaddleError> {
+        let n_img = positions.nrows();
+        gradients.fill(0.0);
+
+        let c_eq = [0.0, 0.0, 0.0];
+        let n_eq = [1.16, 0.0, 0.0];
+        let mid = [0.58, 0.0, 0.0];
+        let r0 = 1.65;
+
+        for i in 0..n_img {
+            let row = positions.row(i);
+            let mut e = 0.0;
+            for ax in 0..3 {
+                let dc = row[3 + ax] - c_eq[ax];
+                e += 20.0 * dc * dc;
+                gradients[[i, 3 + ax]] += 40.0 * dc;
+
+                let dn = row[6 + ax] - n_eq[ax];
+                e += 20.0 * dn * dn;
+                gradients[[i, 6 + ax]] += 40.0 * dn;
+            }
+            let hx = row[0] - mid[0];
+            let hy = row[1] - mid[1];
+            let hz = row[2] - mid[2];
+            let r = (hx * hx + hy * hy + 1e-12).sqrt();
+            let dr = r - r0;
+            e += 8.0 * dr * dr + 1.5 * (-2.0 * hx * hx).exp() + 10.0 * hz * hz;
+            let de_dr = 16.0 * dr;
+            gradients[[i, 0]] += de_dr * (hx / r) + 1.5 * (-4.0 * hx) * (-2.0 * hx * hx).exp();
+            gradients[[i, 1]] += de_dr * (hy / r);
+            gradients[[i, 2]] += 20.0 * hz;
+            energies[i] = e;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn descriptor_chart_geodesic_and_riemannian_band_converge_hcn_saddle() {
+    let mut conf = rgdesc_conf::ResolvedDescriptorConf::default();
+    conf.soap.cutoff = 5.0;
+    conf.soap.max_radial = 3;
+    conf.soap.max_angular = 2;
+    conf.soap.gaussian_width = 0.35;
+    let wire = rgdesc_conf::to_capnp_bytes(&conf).unwrap();
+    let metric = DescriptorMetricConfig {
+        damping: 1e-3,
+        manifold_tangent_projection: true,
+        energy_weighted_springs: true,
+        climbing_image: true,
+        ci_trigger_force: 1.0,
+        force_tol: 5e-3,
+        max_move: 0.08,
+        step_size: 0.02,
+        remove_translation: false,
+        ..Default::default()
+    };
+    let opt = DescriptorSpaceOptimizer::from_capnp_bytes(&wire, metric).unwrap();
+    let z = Some(vec![1u32, 6, 7]);
+
+    let n_img = 7usize;
+    let mut init = Array2::<f64>::zeros((n_img, 9));
+    for i in 0..n_img {
+        let theta = std::f64::consts::PI * (1.0 - (i as f64) / ((n_img - 1) as f64));
+        init[[i, 0]] = 0.58 + 1.65 * theta.cos();
+        init[[i, 1]] = 1.65 * theta.sin() + 0.25 * (theta.sin()).powi(2);
+        init[[i, 2]] = 0.0;
+        init[[i, 3]] = 0.0;
+        init[[i, 6]] = 1.16;
+    }
+
+    // 1. SOAP geodesic interpolation via GeodesicChart
+    let chart = opt.chart(3, z.clone(), None).unwrap();
+    let geo_cfg = GeodesicConfig::default()
+        .with_max_sweeps(4)
+        .with_max_iterations(12)
+        .with_max_images(9)
+        .with_bound_samples(4);
+    let (geo_path, geo_rep) = geodesic_path(init.view(), &chart, &geo_cfg).unwrap();
+    assert!(geo_rep.length.is_finite() && geo_rep.length > 0.0);
+    assert_eq!(geo_path.ncols(), 9);
+
+    // 2. Riemannian descriptor-space CI-NEB on HCN isomerization
+    let mut sess = opt.build_band(init, z, None).unwrap();
+    let rep = sess.run(&HcnIsomerSurface, 800).unwrap();
+    assert!(
+        rep.converged,
+        "DescriptorBandSession failed to converge: max_force={}, steps={}",
+        rep.max_force, rep.steps
+    );
+    let peak_e = rep
+        .energies
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        (peak_e - 1.5).abs() < 2e-2,
+        "climbing image missed analytical saddle energy 1.5: got {peak_e}"
+    );
+
+    // 3. Verify periodic cell chart construction succeeds cleanly
+    let cell = Cell([[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]);
+    let pbc_chart = opt.chart(3, Some(vec![1, 6, 7]), Some(cell)).unwrap();
+    assert!(pbc_chart.cell().is_some());
+}
+
+#[cfg(feature = "capi")]
+#[test]
+fn capi_descriptor_band_round_trip() {
+    use rgsaddle::capi::{
+        RGSADDLE_ABI_MAJOR, RGSADDLE_ABI_MINOR, RGSADDLE_OK, RgsaddleDescriptorBandConfig,
+        RgsaddleDescriptorBandReport, RgsaddleVersion,
+        rgsaddle_descriptor_band_create_from_capnp, rgsaddle_descriptor_band_free,
+        rgsaddle_descriptor_band_positions, rgsaddle_descriptor_band_step,
+    };
+    use std::ffi::c_void;
+
+    extern "C" fn hcn_cb(
+        _user: *mut c_void,
+        n_img: i64,
+        n_atoms: i64,
+        pos: *const f64,
+        e_out: *mut f64,
+        g_out: *mut f64,
+    ) -> i32 {
+        let ni = n_img as usize;
+        let ndof = (3 * n_atoms) as usize;
+        let p = unsafe { std::slice::from_raw_parts(pos, ni * ndof) };
+        let arr = Array2::from_shape_vec((ni, ndof), p.to_vec()).unwrap();
+        let mut e = Array1::zeros(ni);
+        let mut g = Array2::zeros((ni, ndof));
+        HcnIsomerSurface.eval(arr.view(), &mut e, &mut g).unwrap();
+        unsafe {
+            std::slice::from_raw_parts_mut(e_out, ni).copy_from_slice(e.as_slice().unwrap());
+            std::slice::from_raw_parts_mut(g_out, ni * ndof)
+                .copy_from_slice(g.as_slice().unwrap());
+        }
+        0
+    }
+
+    let cfg = RgsaddleDescriptorBandConfig {
+        version: RgsaddleVersion {
+            major: RGSADDLE_ABI_MAJOR,
+            minor: RGSADDLE_ABI_MINOR,
+        },
+        flags: 0,
+        damping: 1e-3,
+        spring_k: 5.0,
+        k_min: 1.0,
+        k_max: 10.0,
+        ci_trigger_force: 1.0,
+        trust_radius: 0.25,
+        max_move: 0.08,
+        force_tol: 5e-3,
+        step_size: 0.02,
+        manifold_tangent_projection: 1,
+        energy_weighted_springs: 1,
+        climbing_image: 1,
+        remove_translation: 0,
+        _pad0: [0; 4],
+    };
+    let mut conf = rgdesc_conf::ResolvedDescriptorConf::default();
+    conf.soap.cutoff = 5.0;
+    conf.soap.max_radial = 3;
+    conf.soap.max_angular = 2;
+    conf.soap.gaussian_width = 0.35;
+    let wire = rgdesc_conf::to_capnp_bytes(&conf).unwrap();
+    let n_img = 5usize;
+    let mut init = vec![0.0; n_img * 9];
+    for i in 0..n_img {
+        let theta = std::f64::consts::PI * (1.0 - (i as f64) / ((n_img - 1) as f64));
+        init[i * 9] = 0.58 + 1.65 * theta.cos();
+        init[i * 9 + 1] = 1.65 * theta.sin() + 0.15 * theta.sin().powi(2);
+        init[i * 9 + 6] = 1.16;
+    }
+    let z = [1u32, 6, 7];
+    let mut band = std::ptr::null_mut();
+    let rc = unsafe {
+        rgsaddle_descriptor_band_create_from_capnp(
+            &cfg,
+            wire.as_ptr(),
+            wire.len(),
+            n_img as i64,
+            3,
+            init.as_ptr(),
+            z.as_ptr(),
+            std::ptr::null(),
+            &mut band,
+        )
+    };
+    assert_eq!(rc, RGSADDLE_OK);
+    assert!(!band.is_null());
+
+    let mut rep = RgsaddleDescriptorBandReport {
+        version: RgsaddleVersion { major: 0, minor: 0 },
+        steps: 0,
+        max_force: 0.0,
+        climbing_index: -1,
+        converged: 0,
+        _pad0: [0; 7],
+    };
+    for _ in 0..10 {
+        let s = unsafe {
+            rgsaddle_descriptor_band_step(band, Some(hcn_cb), std::ptr::null_mut(), &mut rep)
+        };
+        assert_eq!(s, RGSADDLE_OK);
+    }
+    assert!(rep.max_force.is_finite());
+    let mut out_pos = vec![0.0; n_img * 9];
+    assert_eq!(
+        unsafe { rgsaddle_descriptor_band_positions(band, out_pos.as_mut_ptr(), out_pos.len()) },
+        RGSADDLE_OK
+    );
+    unsafe { rgsaddle_descriptor_band_free(band) };
+}

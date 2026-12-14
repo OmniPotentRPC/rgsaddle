@@ -1,0 +1,50 @@
+#+TITLE: Descriptor-space NEB
+#+OPTIONS: toc:nil num:nil
+
+Enable the optional =descriptor= Cargo feature (=--features descriptor=, or
+=--features capi,descriptor= for the C ABI) to run nudged elastic bands in a
+differentiable structural descriptor metric backed by =rgdesc=.
+
+* Riemannian metric and chart
+
+=DescriptorChart= wraps any =rgdesc_core::Descriptor= (SOAP, ACE, inverse
+distance, Morse pair, Steinhardt) together with atomic numbers, an optional
+periodic cell, and a moving-atom mask. Given positions $x \in \mathbb{R}^{3N}$
+and analytic Jacobian $J(x) = \partial p / \partial x$, the Tikhonov-regularized
+induced metric is
+
+\[
+G_\lambda(x) = J(x)^\top J(x) + \lambda I.
+\]
+
+=DescriptorChart= implements =rgsaddle::geodesic::CoordinateChart=, so
+=geodesic_path= initializes bands directly along descriptor-space geodesics.
+
+* Descriptor-space CI-NEB optimizer
+
+The =descriptor_band= module exports =DescriptorMetricConfig=,
+=DescriptorChart=, =DescriptorBandSession=, =DescriptorBandReport=, and
+=DescriptorSpaceOptimizer=. It computes descriptor-space tangents (with optional
+projection onto the image of $J(x)$), energy-weighted or uniform descriptor-space
+springs, and climbing-image force reflection under $G_\lambda(x)$, then solves
+the constrained Tikhonov pullback to obtain bounded Cartesian image updates.
+
+Configurations can be constructed directly from a boxed =Descriptor= or decoded
+from a single-source Cap'n Proto =RgDescConfig= wire message via
+=DescriptorSpaceOptimizer::from_capnp_bytes= (=rgdesc-conf= + =rgconf::descriptor_capnp=).
+
+* C ABI (ABI minor 76)
+
+From C or C++, serialize =RgDescConfig= with Cap'n Proto and pass the binary
+wire bytes to =rgsaddle_descriptor_band_create_from_capnp=:
+
+#+begin_src c
+rgsaddle_descriptor_band_t *band = NULL;
+rgsaddle_status_t st = rgsaddle_descriptor_band_create_from_capnp(
+    &cfg, capnp_bytes, capnp_len,
+    n_images, n_atoms, positions, atomic_numbers, cell_or_null, &band);
+#+end_src
+
+Advance the session with =rgsaddle_descriptor_band_step=, read back the current
+positions with =rgsaddle_descriptor_band_positions=, and release the handle
+with =rgsaddle_descriptor_band_free=.

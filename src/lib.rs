@@ -76,6 +76,8 @@ pub mod capi_hyperplane;
 #[cfg(all(feature = "capi", not(feature = "ohtst")))]
 mod capi_hyperplane_stub;
 pub mod connect;
+#[cfg(feature = "descriptor")]
+pub mod descriptor_band;
 pub mod direction_cover;
 pub mod elastic_dipole;
 pub mod error;

@@ -5,6 +5,13 @@ All notable changes to rgsaddle since 0.3.2 are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-14
+
+### Added
+
+- Optional `descriptor` Cargo feature (`rgdesc-core` and `rgdesc-conf`) adding the `descriptor_band` module (`DescriptorMetricConfig`, `DescriptorChart` implementing `CoordinateChart` for geodesic initialization, `DescriptorBandSession`, `DescriptorBandReport`, and `DescriptorSpaceOptimizer`) for Riemannian descriptor-space CI-NEB with Tikhonov-regularized metric $G_\lambda = J^\top J + \lambda I$, manifold tangent projection, and bounded Cartesian pullback.
+- C ABI minor 76 exports `rgsaddle_descriptor_band_create_from_capnp`, `rgsaddle_descriptor_band_step`, `rgsaddle_descriptor_band_positions`, and `rgsaddle_descriptor_band_free`, decoding single-source `rgconf` Cap'n Proto `RgDescConfig` binary messages without INI or JSON string parsing over FFI.
+
 ## [1.0.1] - 2026-12-08
 
 ### Changed
