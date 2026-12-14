@@ -1,0 +1,5 @@
+IDPP and sequential IDPP path seeds accept a slab or a wire.
+A cell row that is all zeros is an open axis, and the minimum image on the periodic rows comes from minimage ~PartialCell~.
+Three nonzero rows still use ~Cell::displacement~, and a null cell is still free space.
+An all-zero matrix, a non-finite entry, a non-positive periodic row, collinear periodic rows, and a singular three-axis cell are refused.
+~AutoNebInterpolant::Idpp~ uses the same ~ImageCell~ split for both its starting midpoint and its pair distances, so IDPP insertion on a slab or a wire wraps tilted and hexagonal periodic axes properly.

@@ -1180,6 +1180,42 @@ static int test_path_seeds(void) {
   CHECK(call_seq(3, 2, reactant2, product2, singular, NULL, 1, 1, out2) ==
             RGSADDLE_INVALID_PARAMETER,
         "singular cell");
+  CHECK(rgsaddle_idpp_fixed_path(3, 2, reactant2, product2, singular, NULL, 5, 1e-3, 0.1, out2) ==
+            RGSADDLE_INVALID_PARAMETER,
+        "all-zero idpp");
+  CHECK(call_geo(3, 2, reactant2, product2, singular, NULL, 1, 1, out2) ==
+            RGSADDLE_INVALID_PARAMETER,
+        "all-zero geo");
+  double slab9[9] = {10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0};
+  CHECK(rgsaddle_idpp_fixed_path(3, 2, reactant2, product2, slab9, NULL, 20, 1e-3, 0.1, out2) ==
+            RGSADDLE_OK,
+        "slab idpp");
+  CHECK(call_seq(3, 2, reactant2, product2, slab9, NULL, 2, 2, out2) == RGSADDLE_OK, "slab seq");
+  CHECK(call_geo(3, 2, reactant2, product2, slab9, NULL, 2, 2, out2) == RGSADDLE_OK, "slab geo");
+  CHECK(rgsaddle_idpp_path(3, 2, reactant2, product2, slab9, 20, 1e-3, 0.1, out2) ==
+            RGSADDLE_INVALID_PARAMETER,
+        "idpp path rejects a slab");
+  double nan_cell[9] = {10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, NAN};
+  CHECK(rgsaddle_idpp_fixed_path(3, 2, reactant2, product2, nan_cell, NULL, 5, 1e-3, 0.1, out2) ==
+            RGSADDLE_INVALID_PARAMETER,
+        "nan cell");
+  CHECK(call_seq(3, 2, reactant2, product2, nan_cell, NULL, 1, 1, out2) ==
+            RGSADDLE_INVALID_PARAMETER,
+        "nan seq");
+  CHECK(call_geo(3, 2, reactant2, product2, nan_cell, NULL, 1, 1, out2) ==
+            RGSADDLE_INVALID_PARAMETER,
+        "nan geo");
+  double twin[9] = {10.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  CHECK(rgsaddle_idpp_fixed_path(3, 2, reactant2, product2, twin, NULL, 5, 1e-3, 0.1, out2) ==
+            RGSADDLE_INVALID_PARAMETER,
+        "collinear idpp");
+  CHECK(call_seq(3, 2, reactant2, product2, twin, NULL, 1, 1, out2) == RGSADDLE_INVALID_PARAMETER,
+        "collinear seq");
+  CHECK(call_geo(3, 2, reactant2, product2, twin, NULL, 1, 1, out2) == RGSADDLE_INVALID_PARAMETER,
+        "collinear geo");
+  CHECK(rgsaddle_idpp_fixed_path(3, 2, reactant2, product2, NULL, NULL, 5, 1e-3, 0.1, out2) ==
+            RGSADDLE_OK,
+        "null cell idpp");
   CHECK(rgsaddle_idpp_fixed_path(3, INT64_MAX, reactant2, product2, NULL, NULL, 1, 1e-3, 0.1,
                                  out2) == RGSADDLE_INVALID_PARAMETER,
         "overflow");

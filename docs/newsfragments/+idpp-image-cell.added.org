@@ -1,0 +1,4 @@
+~mic::wrap_difference_image~, ~linear_path_image~, ~idpp_path_fixed_image~, ~sidpp_alternating_path_image~, and ~sidpp_alternating_inverse_distance_path_image~ take an ~ImageCell~ for an IDPP or sequential IDPP seed.
+~ImageCell::Full~ is a fully periodic cell, and ~ImageCell::Partial~ is a slab or a wire whose open axis is not wrapped.
+~ImageCell::from_rows~ builds either form from lattice rows.
+~mic::wrap_difference~, ~linear_path~, ~idpp_path_fixed~, ~sidpp_alternating_path~, and ~sidpp_alternating_inverse_distance_path~ still take a fully periodic ~Cell~, or no cell in free space.
