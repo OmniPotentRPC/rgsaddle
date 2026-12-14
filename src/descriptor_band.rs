@@ -324,7 +324,10 @@ impl DescriptorBandSession {
     /// # Errors
     ///
     /// Propagates surface evaluation errors or non-finite descriptor / pullback failures.
-    pub fn step<S: BandSurface>(&mut self, surface: &S) -> Result<DescriptorBandReport, SaddleError> {
+    pub fn step<S: BandSurface>(
+        &mut self,
+        surface: &S,
+    ) -> Result<DescriptorBandReport, SaddleError> {
         let (n_images, n_dof) = self.positions.dim();
         let n_atoms = n_dof / 3;
         let mut energies = Array1::<f64>::zeros(n_images);
@@ -639,8 +642,7 @@ impl DescriptorSpaceOptimizer {
         bytes: &[u8],
         metric: DescriptorMetricConfig,
     ) -> Result<Self, SaddleError> {
-        let resolved =
-            from_capnp_bytes(bytes).map_err(|e| SaddleError::Invalid(e.to_string()))?;
+        let resolved = from_capnp_bytes(bytes).map_err(|e| SaddleError::Invalid(e.to_string()))?;
         Self::from_resolved(resolved, metric)
     }
 
@@ -738,8 +740,7 @@ mod tests {
                 let dr = r - r0;
                 e += 8.0 * dr * dr + 1.5 * (-2.0 * hx * hx).exp() + 10.0 * hz * hz;
                 let de_dr = 16.0 * dr;
-                gradients[[i, 0]] +=
-                    de_dr * (hx / r) + 1.5 * (-4.0 * hx) * (-2.0 * hx * hx).exp();
+                gradients[[i, 0]] += de_dr * (hx / r) + 1.5 * (-4.0 * hx) * (-2.0 * hx * hx).exp();
                 gradients[[i, 1]] += de_dr * (hy / r);
                 gradients[[i, 2]] += 20.0 * hz;
 

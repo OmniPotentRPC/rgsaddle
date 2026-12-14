@@ -128,9 +128,9 @@ fn descriptor_chart_geodesic_and_riemannian_band_converge_hcn_saddle() {
 fn capi_descriptor_band_round_trip() {
     use rgsaddle::capi::{
         RGSADDLE_ABI_MAJOR, RGSADDLE_ABI_MINOR, RGSADDLE_OK, RgsaddleDescriptorBandConfig,
-        RgsaddleDescriptorBandReport, RgsaddleVersion,
-        rgsaddle_descriptor_band_create_from_capnp, rgsaddle_descriptor_band_free,
-        rgsaddle_descriptor_band_positions, rgsaddle_descriptor_band_step,
+        RgsaddleDescriptorBandReport, RgsaddleVersion, rgsaddle_descriptor_band_create_from_capnp,
+        rgsaddle_descriptor_band_free, rgsaddle_descriptor_band_positions,
+        rgsaddle_descriptor_band_step,
     };
     use std::ffi::c_void;
 
@@ -151,8 +151,7 @@ fn capi_descriptor_band_round_trip() {
         HcnIsomerSurface.eval(arr.view(), &mut e, &mut g).unwrap();
         unsafe {
             std::slice::from_raw_parts_mut(e_out, ni).copy_from_slice(e.as_slice().unwrap());
-            std::slice::from_raw_parts_mut(g_out, ni * ndof)
-                .copy_from_slice(g.as_slice().unwrap());
+            std::slice::from_raw_parts_mut(g_out, ni * ndof).copy_from_slice(g.as_slice().unwrap());
         }
         0
     }
