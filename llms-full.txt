@@ -540,7 +540,7 @@ For config minors 5 through 62 this field is read as given, so 0 disables the an
 From minor 63, 0 keeps the Rust default unless flag bit 0, `RGSADDLE_MINMODE_EXPLICIT_ROTATION_ANGLE_TOL`, is set; then 0 disables it.
 The Rust default is five degrees. With an explicit 0 (legacy minors, or minor 63 with the explicit flag) the stop is off.
 Both fields are read only from a config whose version minor is 5 or newer.
-`RGSADDLE_ABI_MINOR` is 75.
+`RGSADDLE_ABI_MINOR` is 76.
 From minor 75, `dimer_rotational_force` is the two-gradient rotational force, `dimer_trial_angle` is `0.5*atan2(0.5*norm, abs(C))`, and `dimer_modified_newton_step` is one force-Fourier angle in the caller's L-BFGS plane. A zero norm returns zero for every finite curvature, including a zero curvature. A zero in-plane force has trial angle zero for every finite curvature and is stationary when the angle tolerance is above zero. A tolerance of zero or a finite negative tolerance leaves that step non-finite. NaN and negative infinity are invalid. `DimerLbfgsPair` holds one pair and `DimerNewtonStep` holds the axis, the curvature, and the image the step evaluated. On a converged step the curvature is 0 and no image is evaluated. The C entries are `rgsaddle_dimer_rotational_force`, `rgsaddle_dimer_trial_angle`, `rgsaddle_dimer_modified_newton_step`, `rgsaddle_dimer_lbfgs_pair_t`, and `rgsaddle_dimer_image_fn`. `rgsaddle_minmode_estimate` stays the looped curvature-Fourier dimer.
 `rgsaddle_band_set_dynamic` (minor 65) sets or clears `DynamicNeb` on a band.
 `rgsaddle_dyneb_mask` (minor 65) applies that mask to a projected band.
@@ -600,7 +600,7 @@ The report's `evaluations` field took the place of `reserved` at minor 5.
 `cargo cinstall` installs `include/rgsaddle.h` as written.
 
 ## Fortran module (meson `-Dfortran=enabled`)
-`fortran/rgsaddle.f90` defines the Fortran 2008 module `rgsaddle` on top of `include/rgsaddle.h` at ABI 2.75. Use `RGSADDLE_ABI_MAJOR` and `RGSADDLE_ABI_MINOR` from the installed module. Meson installs `librgsaddle_fortran.a`, `include/rgsaddle/fortran/rgsaddle.mod`, `rgsaddle-fortran.pc`, and the relocatable CMake package `rgsaddleFortran` (imported target `rgsaddle::fortran`). `librgsaddle` itself is built by cargo (`--features capi`). Narrative and runnable programs are in [howto/fortran](howto/fortran.html).
+`fortran/rgsaddle.f90` defines the Fortran 2008 module `rgsaddle` on top of `include/rgsaddle.h` at ABI 2.76. Use `RGSADDLE_ABI_MAJOR` and `RGSADDLE_ABI_MINOR` from the installed module. Meson installs `librgsaddle_fortran.a`, `include/rgsaddle/fortran/rgsaddle.mod`, `rgsaddle-fortran.pc`, and the relocatable CMake package `rgsaddleFortran` (imported target `rgsaddle::fortran`). `librgsaddle` itself is built by cargo (`--features capi`). Narrative and runnable programs are in [howto/fortran](howto/fortran.html).
 
 | Item | Role |
 | --- | --- |
@@ -3519,7 +3519,7 @@ CMAKE_POLICY_VERSION_MINIMUM=3.5 cargo build --locked --features chemfiles
 
 > Stepping bands, minimum-mode sessions, Sella, IRC, and strings from C and C++
 
-`include/rgsaddle.h` declares the C application binary interface (ABI), major 2, minor 75. It preserves the main band, minimum-mode and index-1 layouts and adds intrinsic reaction coordinate (IRC), Sella, constraint and geometry controls. Include this header rather than duplicating its structures. Check `rgsaddle_abi_stamp` before constructing a session. A meson project takes the headers from the top-level `meson.build`; see [the meson how-to](meson.html).
+`include/rgsaddle.h` declares the C application binary interface (ABI), major 2, minor 76. It preserves the main band, minimum-mode and index-1 layouts and adds intrinsic reaction coordinate (IRC), Sella, constraint and geometry controls. Include this header rather than duplicating its structures. Check `rgsaddle_abi_stamp` before constructing a session. A meson project takes the headers from the top-level `meson.build`; see [the meson how-to](meson.html).
 
 A surface callback returns `rgsaddle_status_t` and receives one `rgsaddle_surface_request_t`. Positions and gradients are image-major Cartesian triples. The host supplies the energy and gradient arrays for every requested image; the library performs no Message Passing Interface (MPI) communication.
 From ABI minor 42, `RGSADDLE_NOT_EQUILIBRATED` and `RGSADDLE_INSUFFICIENT_EFFECTIVE_SAMPLES` report constrained-ensemble tails that fail the drift or effective-sample guards.
@@ -3697,7 +3697,7 @@ ABI minor 75 adds three dimer primitives. `rgsaddle_dimer_rotational_force` is t
 
 > Fortran 2008 module for the band, minimum-mode, PAFI, and OH-TST C ABI
 
-The optional Fortran layer builds a Fortran 2008 module, `rgsaddle`, over `include/rgsaddle.h` (ABI major 2, minor 75) using `iso_c_binding`. See [the reference page](../reference.html) for the full symbol table of the module.
+The optional Fortran layer builds a Fortran 2008 module, `rgsaddle`, over `include/rgsaddle.h` (ABI major 2, minor 76) using `iso_c_binding`. See [the reference page](../reference.html) for the full symbol table of the module.
 
 ## Build and link
 The feature is off by default in the top-level `meson.build`. Build the Rust C ABI library first, then configure and install the Fortran wrapper with meson:
@@ -3734,7 +3734,7 @@ target_link_libraries(app PRIVATE rgsaddle::fortran)
 - *Meson*: resolve `dependency('rgsaddle-fortran')` from `PKG_CONFIG_PATH` (or from a subproject configured with `-Dfortran=enabled`) and pass the link directory for `librgsaddle`.
 
 ## Bound subset and status handling
-`rgsaddle` binds four session families from the C ABI at minor 75:
+`rgsaddle` binds four session families from the C ABI at minor 76:
 
 - `band_handle`: `create`, `step`, `step_c`, `positions`, `move_from`, `release`
 - `minmode_handle`: `create`, `step`, `step_c`, `position`, `mode`, `move_from`, `release`
@@ -4358,7 +4358,7 @@ ART pushes along the seed until the curvature falls under `art_threshold` (defau
 
 `Stencil::band` checks the array and returns `BAND_PRESET_SEAM` (`band presets stay on feat/band-methods-zoom`, kept for compatibility) because band presets are not implemented in the stencil builder. Use `BandSession`, `AutoNeb`, or `OcinebSession` directly for a band search, and `BandConfig::zoom` or `SpringKind::EnergyWeighted` for zoom-NEB and energy-weighted springs. The chain, the mesh (remesh, insert, window), and the point controller are implemented.
 
-From C, `rgsaddle_stencil_config_new` takes the preset discriminant. Unknown keys return `RGSADDLE_INVALID_PARAMETER`. `rgsaddle_last_error` is thread-local. `rgsaddle_stencil_run` loops over `rgsaddle_stencil_step`. The report opens with `struct_size`. The older band and min-mode entries stay step-only; the stencil symbols were added at ABI minor 16 and remain additive under the current ABI minor 75.
+From C, `rgsaddle_stencil_config_new` takes the preset discriminant. Unknown keys return `RGSADDLE_INVALID_PARAMETER`. `rgsaddle_last_error` is thread-local. `rgsaddle_stencil_run` loops over `rgsaddle_stencil_step`. The report opens with `struct_size`. The older band and min-mode entries stay step-only; the stencil symbols were added at ABI minor 16 and remain additive under the current ABI minor 76.
 
 From Python, `rgsaddle.Stencil.point(x, preset="dimer")` takes a C-contiguous float64 vector. `step(surface)` releases the thread, and the surface callback re-attaches. `rgsaddle.ase.Point(atoms, preset="dimer").run(fmax, steps)` is an ASE `Optimizer` whose `step` is one stencil step. A second thread that enters the same handle raises `RuntimeError`.
 
