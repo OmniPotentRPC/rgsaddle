@@ -123,6 +123,112 @@ fn descriptor_chart_geodesic_and_riemannian_band_converge_hcn_saddle() {
     assert!(pbc_chart.cell().is_some());
 }
 
+#[test]
+fn descriptor_band_respects_frozen_atoms_and_scale_invariance() {
+    use rgdesc_core::{
+        DescError, Descriptor, DescriptorSchema, MorsePairConfig, MorsePairDescriptor, SystemView,
+    };
+    use rgsaddle::descriptor_band::DescriptorBandSession;
+    use std::sync::Arc;
+
+    struct ScaledDescriptor {
+        inner: MorsePairDescriptor,
+        alpha: f64,
+    }
+    impl Descriptor for ScaledDescriptor {
+        fn schema(&self) -> &DescriptorSchema {
+            self.inner.schema()
+        }
+        fn dim_for_system(&self, sys: &SystemView<'_>) -> Result<usize, DescError> {
+            self.inner.dim_for_system(sys)
+        }
+        fn eval(&self, sys: &SystemView<'_>, out: &mut [f64]) -> Result<(), DescError> {
+            self.inner.eval(sys, out)?;
+            for v in out.iter_mut() {
+                *v *= self.alpha;
+            }
+            Ok(())
+        }
+        fn eval_with_jacobian(
+            &self,
+            sys: &SystemView<'_>,
+            out: &mut [f64],
+            jac: &mut ndarray::ArrayViewMut2<'_, f64>,
+        ) -> Result<(), DescError> {
+            self.inner.eval_with_jacobian(sys, out, jac)?;
+            for v in out.iter_mut() {
+                *v *= self.alpha;
+            }
+            *jac *= self.alpha;
+            Ok(())
+        }
+    }
+
+    let n_img = 5usize;
+    let mut init = Array2::<f64>::zeros((n_img, 9));
+    for i in 0..n_img {
+        let theta = std::f64::consts::PI * (1.0 - (i as f64) / ((n_img - 1) as f64));
+        init[[i, 0]] = 0.58 + 1.65 * theta.cos();
+        init[[i, 1]] = 1.65 * theta.sin() + 0.25 * theta.sin().powi(2);
+        init[[i, 6]] = 1.16;
+    }
+    let metric = DescriptorMetricConfig {
+        damping: 1e-3,
+        force_tol: 5e-3,
+        remove_translation: false,
+        ..Default::default()
+    };
+    let d1: Arc<dyn Descriptor> = Arc::new(ScaledDescriptor {
+        inner: MorsePairDescriptor::new(MorsePairConfig::default()).unwrap(),
+        alpha: 1.0,
+    });
+    let d100: Arc<dyn Descriptor> = Arc::new(ScaledDescriptor {
+        inner: MorsePairDescriptor::new(MorsePairConfig::default()).unwrap(),
+        alpha: 100.0,
+    });
+
+    // Freeze C (atom 1) and N (atom 2); only H (atom 0) moves.
+    let frozen = [false, true, true];
+    let mut s1 = DescriptorBandSession::new(d1, metric.clone(), init.clone(), Some(vec![1, 6, 7]), None)
+        .unwrap()
+        .with_frozen_atoms(&frozen)
+        .unwrap();
+    let mut s100 = DescriptorBandSession::new(d100, metric.clone(), init.clone(), Some(vec![1, 6, 7]), None)
+        .unwrap()
+        .with_frozen_atoms(&frozen)
+        .unwrap();
+
+    let r1 = s1.run(&HcnIsomerSurface, 400).unwrap();
+    let r100 = s100.run(&HcnIsomerSurface, 400).unwrap();
+    assert!(r1.converged && r100.converged, "both scaled bands must converge");
+    assert_eq!(r1.steps, r100.steps, "scale-normalized Riemannian NEB must be strictly scale-invariant");
+    for i in 0..n_img {
+        for c in 3..9 {
+            assert_eq!(s1.positions()[[i, c]], init[[i, c]], "frozen atom moved!");
+        }
+        for c in 0..9 {
+            assert!(
+                (s1.positions()[[i, c]] - s100.positions()[[i, c]]).abs() < 1e-10,
+                "100x descriptor rescaling altered trajectory at ({i}, {c})"
+            );
+        }
+    }
+
+    // Verify rgmin FIRE 2.0 also converges through DescriptorBandSession::with_method.
+    let d_fire: Arc<dyn Descriptor> = Arc::new(MorsePairDescriptor::new(MorsePairConfig::default()).unwrap());
+    let mut s_fire = DescriptorBandSession::new(d_fire, metric, init, Some(vec![1, 6, 7]), None)
+        .unwrap()
+        .with_frozen_atoms(&frozen)
+        .unwrap()
+        .with_method(rgmin::Method::fire(rgmin::FireKind::V2));
+    let r_fire = s_fire.run(&HcnIsomerSurface, 600).unwrap();
+    assert!(
+        r_fire.converged,
+        "rgmin FIRE 2.0 failed to converge: max_force={}, steps={}",
+        r_fire.max_force, r_fire.steps
+    );
+}
+
 #[cfg(feature = "capi")]
 #[test]
 fn capi_descriptor_band_round_trip() {

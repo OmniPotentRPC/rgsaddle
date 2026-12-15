@@ -12,7 +12,7 @@
 //! - [`DescriptorSpaceOptimizer`]: convenience builder from typed SOAP/ACE
 //!   configs or framed binary Cap'n Proto (`rgdesc.capnp`) messages.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use minimage::Cell as MinimageCell;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, s};
@@ -21,8 +21,9 @@ use rgdesc_core::{
     AceConfig, AceDescriptor, CellSpec, Descriptor, PullbackConfig, PullbackConstraints,
     SoapConfig, SoapDescriptor, SystemView, regularized_pullback,
 };
+use rgmin::{Accept, Control, FireKind, Method, Oracle, RigidMode, RigidRequest, RigidWorkspace, Solver};
 
-use crate::band::{BandSurface, Cell};
+use crate::band::{BandSurface, Cell, lock_guard};
 use crate::error::SaddleError;
 use crate::geodesic::GeodesicChart;
 
@@ -229,26 +230,447 @@ pub struct DescriptorBandReport {
     pub climbing_index: Option<usize>,
 }
 
+#[derive(Clone)]
+struct EndpointCache {
+    e_start: f64,
+    e_end: f64,
+    p_start: Array1<f64>,
+    p_end: Array1<f64>,
+}
+
+#[derive(Clone)]
+struct CachedEval {
+    x: Array1<f64>,
+    sum_energy: f64,
+    forces: Array1<f64>,
+    max_force: f64,
+    energies: Vec<f64>,
+    arc_lengths: Vec<f64>,
+    ci_idx: Option<usize>,
+    climbing_armed: bool,
+}
+
+fn build_descriptor_solver(
+    config: &DescriptorMetricConfig,
+    method: &Method,
+    interior_dof: usize,
+) -> Solver {
+    let control = Control::default()
+        .with_maxiter(usize::MAX)
+        .with_gtol(0.0)
+        .with_istep(config.step_size)
+        .with_maxmove(None);
+    let mut solver = Solver::new(method.clone(), control, interior_dof);
+    solver.set_atom_maxmove(config.max_move);
+    if matches!(method, Method::Lbfgs { .. }) {
+        solver.set_accept(Accept::Step);
+        solver.set_lbfgs_neb_guards(true);
+    }
+    solver
+}
+
+struct DescriptorBandState {
+    descriptor: Arc<dyn Descriptor>,
+    config: DescriptorMetricConfig,
+    atomic_numbers: Option<Vec<u32>>,
+    cell: Option<Cell>,
+    cell_spec: CellSpec,
+    frozen_coordinates: Vec<bool>,
+    endpoints: Mutex<Option<EndpointCache>>,
+    last_eval: Mutex<Option<CachedEval>>,
+    rigid_ws: Mutex<RigidWorkspace>,
+    scale_normalized_damping: bool,
+}
+
+impl DescriptorBandState {
+    fn ensure_endpoints<S: BandSurface>(
+        &self,
+        surface: &S,
+        positions: ArrayView2<'_, f64>,
+    ) -> Result<EndpointCache, SaddleError> {
+        if let Some(cached) = lock_guard(&self.endpoints).clone() {
+            return Ok(cached);
+        }
+        let (n_images, n_dof) = positions.dim();
+        let n_atoms = n_dof / 3;
+        let mut ep_pos = Array2::<f64>::zeros((2, n_dof));
+        ep_pos.row_mut(0).assign(&positions.row(0));
+        ep_pos.row_mut(1).assign(&positions.row(n_images - 1));
+        let mut ep_e = Array1::<f64>::zeros(2);
+        let mut ep_g = Array2::<f64>::zeros((2, n_dof));
+        surface.eval(ep_pos.view(), &mut ep_e, &mut ep_g)?;
+
+        let eval_desc = |row: ArrayView1<'_, f64>| -> Result<Array1<f64>, SaddleError> {
+            let pos: Vec<[f64; 3]> = (0..n_atoms)
+                .map(|a| [row[3 * a], row[3 * a + 1], row[3 * a + 2]])
+                .collect();
+            let sys = SystemView::new(&pos, self.atomic_numbers.as_deref(), self.cell_spec, None)
+                .map_err(|e| SaddleError::Invalid(e.to_string()))?;
+            let p = self
+                .descriptor
+                .compute(&sys)
+                .map_err(|e| SaddleError::Invalid(e.to_string()))?;
+            Ok(Array1::from_vec(p))
+        };
+
+        let cache = EndpointCache {
+            e_start: ep_e[0],
+            e_end: ep_e[1],
+            p_start: eval_desc(positions.row(0))?,
+            p_end: eval_desc(positions.row(n_images - 1))?,
+        };
+        *lock_guard(&self.endpoints) = Some(cache.clone());
+        Ok(cache)
+    }
+
+    fn assemble_interior<S: BandSurface>(
+        &self,
+        surface: &S,
+        template_positions: ArrayView2<'_, f64>,
+        x_interior: ArrayView1<'_, f64>,
+        climbing_armed: bool,
+    ) -> Result<CachedEval, SaddleError> {
+        let (n_images, n_dof) = template_positions.dim();
+        let n_int = n_images - 2;
+        let n_atoms = n_dof / 3;
+        let ep = self.ensure_endpoints(surface, template_positions)?;
+
+        // Build full band view (endpoints fixed, interior from x_interior with frozen coords pinned).
+        let mut band_pos = template_positions.to_owned();
+        for idx in 0..n_int {
+            let i = idx + 1;
+            let base = idx * n_dof;
+            for c in 0..n_dof {
+                if !self.frozen_coordinates[c] {
+                    band_pos[[i, c]] = x_interior[base + c];
+                }
+            }
+        }
+
+        // Evaluate surface ONLY on the n_int interior images (endpoints are cached).
+        let mut int_e = Array1::<f64>::zeros(n_int);
+        let mut int_g = Array2::<f64>::zeros((n_int, n_dof));
+        surface.eval(band_pos.slice(s![1..(n_images - 1), ..]), &mut int_e, &mut int_g)?;
+
+        let mut energies = vec![0.0; n_images];
+        energies[0] = ep.e_start;
+        energies[n_images - 1] = ep.e_end;
+        let mut sum_energy = 0.0;
+        for idx in 0..n_int {
+            energies[idx + 1] = int_e[idx];
+            sum_energy += int_e[idx];
+        }
+
+        // Evaluate descriptors p_i and analytic Jacobians J_i ONLY on interior images.
+        let mut descs: Vec<Array1<f64>> = Vec::with_capacity(n_images);
+        let mut jacs: Vec<Option<Array2<f64>>> = Vec::with_capacity(n_images);
+        descs.push(ep.p_start);
+        jacs.push(None);
+        for idx in 0..n_int {
+            let row = band_pos.row(idx + 1);
+            let pos: Vec<[f64; 3]> = (0..n_atoms)
+                .map(|a| [row[3 * a], row[3 * a + 1], row[3 * a + 2]])
+                .collect();
+            let sys = SystemView::new(&pos, self.atomic_numbers.as_deref(), self.cell_spec, None)
+                .map_err(|e| SaddleError::Invalid(e.to_string()))?;
+            let (p, j) = self
+                .descriptor
+                .compute_with_jacobian(&sys)
+                .map_err(|e| SaddleError::Invalid(e.to_string()))?;
+            descs.push(Array1::from_vec(p));
+            jacs.push(Some(j));
+        }
+        descs.push(ep.p_end);
+        jacs.push(None);
+
+        let d = descs[0].len();
+        let unit_weights = Array1::<f64>::ones(d);
+        let constraints = PullbackConstraints {
+            frozen_coordinates: self.frozen_coordinates.clone(),
+            rigid_group_labels: Vec::new(),
+            remove_translation: self.config.remove_translation,
+        };
+        let n_free = self
+            .frozen_coordinates
+            .iter()
+            .filter(|&&f| !f)
+            .count()
+            .max(1) as f64;
+        let pbc = match self.cell_spec {
+            CellSpec::Free => [false, false, false],
+            CellSpec::Orthorhombic { periodic, .. } | CellSpec::Triclinic { periodic, .. } => {
+                periodic
+            }
+        };
+        let frozen_u8: Vec<u8> = self.frozen_coordinates.iter().map(|&f| u8::from(f)).collect();
+        let has_frozen = self.frozen_coordinates.iter().any(|&f| f);
+
+        // Descriptor-space arc lengths & energy-weighted spring constants.
+        let mut arc_lengths = Vec::with_capacity(n_images - 1);
+        for i in 0..(n_images - 1) {
+            let diff = &descs[i + 1] - &descs[i];
+            arc_lengths.push(diff.dot(&diff).sqrt());
+        }
+        let e_max = energies.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let e_ref = energies[0].max(energies[n_images - 1]);
+        let mut spring_ks = vec![self.config.spring_k; n_images - 1];
+        if self.config.energy_weighted_springs {
+            let denom = (e_max - e_ref).max(1e-12);
+            for i in 0..(n_images - 1) {
+                let e_seg = energies[i].max(energies[i + 1]);
+                let alpha = ((e_max - e_seg) / denom).clamp(0.0, 1.0);
+                spring_ks[i] = self.config.k_max - (self.config.k_max - self.config.k_min) * alpha;
+            }
+        }
+
+        // Highest-energy interior image for optional climbing-image lock.
+        let mut peak_idx = 1usize;
+        for i in 2..(n_images - 1) {
+            if energies[i] > energies[peak_idx] {
+                peak_idx = i;
+            }
+        }
+        let ci_idx = if self.config.climbing_image && climbing_armed {
+            Some(peak_idx)
+        } else {
+            None
+        };
+
+        // Assemble Riemannian descriptor-space NEB forces on interior images.
+        let mut forces = Array1::<f64>::zeros(n_int * n_dof);
+        let mut max_force = 0.0f64;
+        let mut rigid_ws = lock_guard(&self.rigid_ws);
+
+        for idx in 0..n_int {
+            let i = idx + 1;
+            let j_mat = jacs[i].as_ref().expect("interior image has Jacobian");
+            let dp_plus = &descs[i + 1] - &descs[i];
+            let dp_minus = &descs[i] - &descs[i - 1];
+            let e_prev = energies[i - 1];
+            let e_curr = energies[i];
+            let e_next = energies[i + 1];
+
+            // Henkelman-Jónsson improved tangent in descriptor space.
+            let mut tau_p = if e_next > e_curr && e_curr > e_prev {
+                dp_plus.clone()
+            } else if e_prev > e_curr && e_curr > e_next {
+                dp_minus.clone()
+            } else {
+                let de_max = (e_next - e_curr).abs().max((e_prev - e_curr).abs());
+                let de_min = (e_next - e_curr).abs().min((e_prev - e_curr).abs());
+                if e_next > e_prev {
+                    &dp_plus * de_max + &dp_minus * de_min
+                } else {
+                    &dp_plus * de_min + &dp_minus * de_max
+                }
+            };
+            let tau_p_norm = tau_p.dot(&tau_p).sqrt();
+            if tau_p_norm > 1e-15 {
+                tau_p /= tau_p_norm;
+            }
+
+            // Scale-normalized Tikhonov damping so G_lambda = J^T J + lambda_eff I has
+            // descriptor-scale-invariant conditioning across SOAP, ACE, Morse, and InvDist.
+            let eff_damping = if self.scale_normalized_damping {
+                let mut frob2 = 0.0;
+                for c in 0..n_dof {
+                    if !self.frozen_coordinates[c] {
+                        for r in 0..d {
+                            let v = j_mat[[r, c]];
+                            frob2 += v * v;
+                        }
+                    }
+                }
+                self.config.damping * (frob2 / n_free).max(1e-12)
+            } else {
+                self.config.damping
+            };
+            let pb_cfg = PullbackConfig {
+                damping: eff_damping,
+                trust_radius: 1e6,
+                length_scale: 1.0,
+            };
+
+            // Pull tangent into Cartesian space via G_lambda^{-1} J_i^T tau_p.
+            let pb_tan = regularized_pullback(
+                j_mat.view(),
+                tau_p.view(),
+                unit_weights.view(),
+                None,
+                &constraints,
+                pb_cfg,
+            )
+            .map_err(|e| SaddleError::Invalid(e.to_string()))?;
+
+            // Optional manifold-tangent projection onto col(J_i): tau_p_proj = J_i * dx_tan
+            if self.config.manifold_tangent_projection {
+                let proj = j_mat.dot(&pb_tan.step);
+                let proj_norm = proj.dot(&proj).sqrt();
+                if proj_norm > 1e-15 {
+                    tau_p = proj / proj_norm;
+                }
+            }
+
+            let mut tau_r = pb_tan.step;
+            let tau_r_norm = tau_r.dot(&tau_r).sqrt();
+            if tau_r_norm > 1e-15 {
+                tau_r /= tau_r_norm;
+            }
+
+            // Rigid-mode-free minimum-image configuration-space Henkelman-Jónsson tangent `tau_int`
+            // (via `Cell::minimum_image` + `rgmin::RigidWorkspace`) as a chart-fold safeguard.
+            let mut dr_plus = &band_pos.row(i + 1) - &band_pos.row(i);
+            let mut dr_minus = &band_pos.row(i) - &band_pos.row(i - 1);
+            if let Some(ref c) = self.cell {
+                c.minimum_image(&mut dr_plus);
+                c.minimum_image(&mut dr_minus);
+            }
+            for c in 0..n_dof {
+                if self.frozen_coordinates[c] {
+                    dr_plus[c] = 0.0;
+                    dr_minus[c] = 0.0;
+                }
+            }
+            let mut tau_int = if e_next > e_curr && e_curr > e_prev {
+                dr_plus
+            } else if e_prev > e_curr && e_curr > e_next {
+                dr_minus
+            } else {
+                let de_max = (e_next - e_curr).abs().max((e_prev - e_curr).abs());
+                let de_min = (e_next - e_curr).abs().min((e_prev - e_curr).abs());
+                if e_next > e_prev {
+                    &dr_plus * de_max + &dr_minus * de_min
+                } else {
+                    &dr_plus * de_min + &dr_minus * de_max
+                }
+            };
+            if self.config.remove_translation {
+                let pos_slice: Vec<f64> = band_pos.row(i).iter().copied().collect();
+                let req = RigidRequest {
+                    pos: &pos_slice,
+                    masses: None,
+                    mass_weighted_coords: false,
+                    mass_metric: false,
+                    mode: RigidMode::Auto,
+                    pbc,
+                    frozen: has_frozen.then_some(frozen_u8.as_slice()),
+                    broken_translation: [false; 3],
+                    broken_rotation: [false; 3],
+                };
+                if let Some(slice) = tau_int.as_slice_mut() {
+                    rigid_ws.project(slice, &req);
+                }
+            }
+            let tau_int_norm = tau_int.dot(&tau_int).sqrt();
+            if tau_int_norm > 1e-15 {
+                tau_int /= tau_int_norm;
+            }
+
+            if tau_r_norm <= 1e-15 {
+                tau_r = tau_int;
+            } else if tau_int_norm > 1e-15 {
+                let dp_p_n = dp_plus.dot(&dp_plus).sqrt();
+                let dp_m_n = dp_minus.dot(&dp_minus).sqrt();
+                let cos_fold = if dp_p_n > 1e-15 && dp_m_n > 1e-15 {
+                    dp_plus.dot(&dp_minus) / (dp_p_n * dp_m_n)
+                } else {
+                    -1.0
+                };
+                // Smooth chart-regularity weight combining:
+                //   1. Hairpin-fold guard: fold_w = 1.0 whenever cos_fold >= 0.0,
+                //      vanishing at 180-deg symmetry folds (cos_fold <= -0.5).
+                //   2. Transverse wall-climb guard: align_w = 1.0 whenever
+                //      |tau_r . tau_int| >= 0.50, vanishing only when the pulled-back
+                //      vector collapses nearly orthogonal to the configuration-space
+                //      path chord (|tau_r . tau_int| <= 0.15).
+                // At all regular path points w == 1.0 (100% pure Riemannian pullback).
+                let fold_w = ((cos_fold + 0.5) / 0.5).clamp(0.0, 1.0);
+                let align = tau_r.dot(&tau_int).abs();
+                let align_w = ((align - 0.15) / 0.35).clamp(0.0, 1.0);
+                let w = fold_w * align_w;
+                if w < 1.0 {
+                    let sign = if tau_r.dot(&tau_int) < 0.0 { -1.0 } else { 1.0 };
+                    let blended = &tau_r * (sign * w) + &tau_int * (1.0 - w);
+                    let b_norm = blended.dot(&blended).sqrt();
+                    if b_norm > 1e-15 {
+                        tau_r = blended / b_norm;
+                    } else {
+                        tau_r = tau_int;
+                    }
+                }
+            }
+
+            // Physical force F_i = -grad E_i (zeroed on frozen coordinates).
+            let mut f_phys = -&int_g.row(idx);
+            for c in 0..n_dof {
+                if self.frozen_coordinates[c] {
+                    f_phys[c] = 0.0;
+                }
+            }
+            let f_dot_tau = f_phys.dot(&tau_r);
+
+            let f_total = if ci_idx == Some(i) {
+                &f_phys - &(&tau_r * (2.0 * f_dot_tau))
+            } else {
+                let f_perp = &f_phys - &(&tau_r * f_dot_tau);
+                let spring_mag =
+                    spring_ks[i] * arc_lengths[i] - spring_ks[i - 1] * arc_lengths[i - 1];
+                // Exact Riemannian natural-gradient spring along tau_r:
+                //   F_spring = [||J_i tau_r|| / (||J_i tau_r||^2 + lambda_eff)] * (k_+ d_+ - k_- d_-) * tau_r
+                let j_tau = j_mat.dot(&tau_r);
+                let j_tau_sq = j_tau.dot(&j_tau);
+                let j_tau_norm = j_tau_sq.sqrt();
+                let spring_cart = spring_mag * j_tau_norm / (j_tau_sq + eff_damping);
+                let f_spring_par = &tau_r * spring_cart;
+                &f_perp + &f_spring_par
+            };
+
+            let base = idx * n_dof;
+            for c in 0..n_dof {
+                let val = if self.frozen_coordinates[c] {
+                    0.0
+                } else {
+                    f_total[c]
+                };
+                forces[base + c] = val;
+                max_force = max_force.max(val.abs());
+            }
+        }
+
+        let eval = CachedEval {
+            x: x_interior.to_owned(),
+            sum_energy,
+            forces,
+            max_force,
+            energies,
+            arc_lengths,
+            ci_idx,
+            climbing_armed,
+        };
+        *lock_guard(&self.last_eval) = Some(eval.clone());
+        Ok(eval)
+    }
+}
+
 /// Riemannian descriptor-space NEB session.
 ///
 /// Computes Henkelman–Jónsson tangents and energy-weighted springs in descriptor
 /// space, projects tangents onto \(\operatorname{col}(J_i)\) to eliminate
 /// off-manifold drift, pulls back spring and tangent vectors via
 /// \(G_\lambda = J_i^T J_i + \lambda I\) (`rgdesc_core::regularized_pullback`),
-/// and steps interior images with a trust-capped FIRE integrator.
+/// removes rigid modes through [`rgmin::RigidWorkspace`], wraps periodic
+/// chords via [`Cell::minimum_image`] (`minimage`), and steps interior images
+/// through [`rgmin::Solver`] (L-BFGS under `Accept::Step` by default, or any
+/// [`rgmin::Method`] such as FIRE 2.0).
 pub struct DescriptorBandSession {
-    descriptor: Arc<dyn Descriptor>,
-    config: DescriptorMetricConfig,
-    atomic_numbers: Option<Vec<u32>>,
-    cell_spec: CellSpec,
+    state: DescriptorBandState,
     positions: Array2<f64>,
-    velocities: Array2<f64>,
     energies: Vec<f64>,
     climbing_armed: bool,
+    prev_ci_idx: Option<usize>,
     steps: usize,
-    dt: f64,
-    alpha: f64,
-    n_pos: usize,
+    method: Method,
+    solver: Solver,
 }
 
 impl DescriptorBandSession {
@@ -289,22 +711,111 @@ impl DescriptorBandSession {
                 "DescriptorMetricConfig damping, max_move, and force_tol must be finite and positive".into(),
             ));
         }
-        let velocities = Array2::zeros((n_images, n_dof));
-        let dt = config.step_size;
-        Ok(Self {
+        let interior_dof = (n_images - 2) * n_dof;
+        let method = Method::lbfgs_with_memory(10);
+        let solver = build_descriptor_solver(&config, &method, interior_dof);
+        let state = DescriptorBandState {
             descriptor,
             config,
             atomic_numbers,
             cell_spec: cell_to_spec(cell.as_ref()),
+            cell,
+            frozen_coordinates: vec![false; n_dof],
+            endpoints: Mutex::new(None),
+            last_eval: Mutex::new(None),
+            rigid_ws: Mutex::new(RigidWorkspace::new()),
+            scale_normalized_damping: true,
+        };
+        Ok(Self {
+            state,
             positions,
-            velocities,
             energies: vec![0.0; n_images],
             climbing_armed: false,
+            prev_ci_idx: None,
             steps: 0,
-            dt,
-            alpha: 0.1,
-            n_pos: 0,
+            method,
+            solver,
         })
+    }
+
+    /// Freeze specific atoms (`frozen_atoms[a] == true` locks all 3 Cartesian DOFs of atom `a`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaddleError::Shape`] if `frozen_atoms.len() != n_atoms`.
+    pub fn with_frozen_atoms(mut self, frozen_atoms: &[bool]) -> Result<Self, SaddleError> {
+        let n_dof = self.positions.ncols();
+        let n_atoms = n_dof / 3;
+        if frozen_atoms.len() != n_atoms {
+            return Err(SaddleError::Shape(format!(
+                "frozen_atoms length ({}) must match n_atoms ({n_atoms})",
+                frozen_atoms.len()
+            )));
+        }
+        let mut mask = vec![false; n_dof];
+        for (a, &f) in frozen_atoms.iter().enumerate() {
+            if f {
+                mask[3 * a] = true;
+                mask[3 * a + 1] = true;
+                mask[3 * a + 2] = true;
+            }
+        }
+        self.state.frozen_coordinates = mask;
+        *lock_guard(&self.state.last_eval) = None;
+        Ok(self)
+    }
+
+    /// Set per-coordinate frozen mask (`frozen_coordinates.len() == 3 * n_atoms`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaddleError::Shape`] if `frozen_coordinates.len() != 3 * n_atoms`.
+    pub fn with_frozen_coordinates(
+        mut self,
+        frozen_coordinates: Vec<bool>,
+    ) -> Result<Self, SaddleError> {
+        let n_dof = self.positions.ncols();
+        if frozen_coordinates.len() != n_dof {
+            return Err(SaddleError::Shape(format!(
+                "frozen_coordinates length ({}) must match n_dof ({n_dof})",
+                frozen_coordinates.len()
+            )));
+        }
+        self.state.frozen_coordinates = frozen_coordinates;
+        *lock_guard(&self.state.last_eval) = None;
+        Ok(self)
+    }
+
+    /// Select any [`rgmin::Method`] stepper (for example `Method::lbfgs_with_memory(10)`
+    /// or `Method::fire(FireKind::V2)`).
+    #[must_use]
+    pub fn with_method(mut self, method: Method) -> Self {
+        let (n_images, n_dof) = self.positions.dim();
+        let interior_dof = (n_images - 2) * n_dof;
+        self.solver = build_descriptor_solver(&self.state.config, &method, interior_dof);
+        self.method = method;
+        *lock_guard(&self.state.last_eval) = None;
+        self
+    }
+
+    /// Configure L-BFGS history depth (`0` selects [`rgmin::FireKind::V2`]; default `10`).
+    #[must_use]
+    pub fn with_lbfgs_history(self, history: usize) -> Self {
+        let method = if history > 0 {
+            Method::lbfgs_with_memory(history)
+        } else {
+            Method::fire(FireKind::V2)
+        };
+        self.with_method(method)
+    }
+
+    /// Toggle scale-normalized Tikhonov damping `lambda_eff = lambda * tr(J^T J) / n_free`
+    /// (enabled by default for uniform conditioning across SOAP, ACE, Morse, and InvDist).
+    #[must_use]
+    pub fn with_scale_normalized_damping(mut self, enabled: bool) -> Self {
+        self.state.scale_normalized_damping = enabled;
+        *lock_guard(&self.state.last_eval) = None;
+        self
     }
 
     /// Borrow current band positions (`[n_images, 3*n_atoms]`).
@@ -319,7 +830,32 @@ impl DescriptorBandSession {
         self.positions.nrows()
     }
 
-    /// Take one Riemannian descriptor-space NEB step on `surface`.
+    fn interior_flat(&self) -> Array1<f64> {
+        let (n_images, n_dof) = self.positions.dim();
+        let n_int = n_images - 2;
+        let mut flat = Array1::zeros(n_int * n_dof);
+        for idx in 0..n_int {
+            flat.slice_mut(s![idx * n_dof..(idx + 1) * n_dof])
+                .assign(&self.positions.row(idx + 1));
+        }
+        flat
+    }
+
+    fn scatter_interior(&mut self, x: ArrayView1<'_, f64>) {
+        let (n_images, n_dof) = self.positions.dim();
+        let n_int = n_images - 2;
+        for idx in 0..n_int {
+            let i = idx + 1;
+            let base = idx * n_dof;
+            for c in 0..n_dof {
+                if !self.state.frozen_coordinates[c] {
+                    self.positions[[i, c]] = x[base + c];
+                }
+            }
+        }
+    }
+
+    /// Take one Riemannian descriptor-space NEB step on `surface` via [`rgmin::Solver`].
     ///
     /// # Errors
     ///
@@ -329,255 +865,121 @@ impl DescriptorBandSession {
         surface: &S,
     ) -> Result<DescriptorBandReport, SaddleError> {
         let (n_images, n_dof) = self.positions.dim();
-        let n_atoms = n_dof / 3;
-        let mut energies = Array1::<f64>::zeros(n_images);
-        let mut gradients = Array2::<f64>::zeros((n_images, n_dof));
-        surface.eval(self.positions.view(), &mut energies, &mut gradients)?;
-        self.energies = energies.to_vec();
+        let interior_dof = (n_images - 2) * n_dof;
+        let mut x = self.interior_flat();
 
-        // 1. Evaluate descriptors p_i and analytic Jacobians J_i for every image.
-        let mut descs: Vec<Array1<f64>> = Vec::with_capacity(n_images);
-        let mut jacs: Vec<Option<Array2<f64>>> = Vec::with_capacity(n_images);
-        for img in 0..n_images {
-            let row = self.positions.row(img);
-            let pos: Vec<[f64; 3]> = (0..n_atoms)
-                .map(|a| [row[3 * a], row[3 * a + 1], row[3 * a + 2]])
-                .collect();
-            let sys = SystemView::new(&pos, self.atomic_numbers.as_deref(), self.cell_spec, None)
-                .map_err(|e| SaddleError::Invalid(e.to_string()))?;
-            if img == 0 || img + 1 == n_images {
-                let p = self
-                    .descriptor
-                    .compute(&sys)
-                    .map_err(|e| SaddleError::Invalid(e.to_string()))?;
-                descs.push(Array1::from_vec(p));
-                jacs.push(None);
-            } else {
-                let (p, j) = self
-                    .descriptor
-                    .compute_with_jacobian(&sys)
-                    .map_err(|e| SaddleError::Invalid(e.to_string()))?;
-                descs.push(Array1::from_vec(p));
-                jacs.push(Some(j));
+        // Ensure cached evaluation at current x with current climbing_armed state.
+        let mut curr = {
+            let cached = lock_guard(&self.state.last_eval).clone();
+            match cached {
+                Some(ev) if ev.x == x && ev.climbing_armed == self.climbing_armed => ev,
+                _ => self.state.assemble_interior(
+                    surface,
+                    self.positions.view(),
+                    x.view(),
+                    self.climbing_armed,
+                )?,
             }
-        }
-
-        let d = descs[0].len();
-        let unit_weights = Array1::<f64>::ones(d);
-        let constraints = PullbackConstraints {
-            frozen_coordinates: vec![false; n_dof],
-            rigid_group_labels: Vec::new(),
-            remove_translation: self.config.remove_translation,
-        };
-        let pb_cfg = PullbackConfig {
-            damping: self.config.damping,
-            trust_radius: self.config.trust_radius,
-            length_scale: 1.0,
         };
 
-        // 2. Descriptor-space arc lengths & energy-weighted spring constants.
-        let mut arc_lengths = Vec::with_capacity(n_images - 1);
-        for i in 0..(n_images - 1) {
-            let diff = &descs[i + 1] - &descs[i];
-            arc_lengths.push(diff.dot(&diff).sqrt());
-        }
-        let e_max = self
-            .energies
-            .iter()
-            .copied()
-            .fold(f64::NEG_INFINITY, f64::max);
-        let e_ref = self.energies[0].max(self.energies[n_images - 1]);
-        let mut spring_ks = vec![self.config.spring_k; n_images - 1];
-        if self.config.energy_weighted_springs {
-            let denom = (e_max - e_ref).max(1e-12);
-            for i in 0..(n_images - 1) {
-                let e_seg = self.energies[i].max(self.energies[i + 1]);
-                let alpha = ((e_max - e_seg) / denom).clamp(0.0, 1.0);
-                spring_ks[i] = self.config.k_max - (self.config.k_max - self.config.k_min) * alpha;
-            }
-        }
-
-        // Highest-energy interior image for optional climbing-image lock.
-        let mut peak_idx = 1usize;
-        for i in 2..(n_images - 1) {
-            if self.energies[i] > self.energies[peak_idx] {
-                peak_idx = i;
-            }
-        }
-        let ci_idx = if self.config.climbing_image && self.climbing_armed {
-            Some(peak_idx)
-        } else {
-            None
-        };
-
-        // 3. Assemble Riemannian descriptor-space NEB forces on interior images.
-        let mut forces = Array2::<f64>::zeros((n_images, n_dof));
-        let mut max_force = 0.0f64;
-
-        for i in 1..(n_images - 1) {
-            let j_mat = jacs[i].as_ref().expect("interior image has Jacobian");
-            let dp_plus = &descs[i + 1] - &descs[i];
-            let dp_minus = &descs[i] - &descs[i - 1];
-            let e_prev = self.energies[i - 1];
-            let e_curr = self.energies[i];
-            let e_next = self.energies[i + 1];
-
-            // Henkelman-Jónsson improved tangent in descriptor space.
-            let mut tau_p = if e_next > e_curr && e_curr > e_prev {
-                dp_plus.clone()
-            } else if e_prev > e_curr && e_curr > e_next {
-                dp_minus.clone()
-            } else {
-                let de_max = (e_next - e_curr).abs().max((e_prev - e_curr).abs());
-                let de_min = (e_next - e_curr).abs().min((e_prev - e_curr).abs());
-                if e_next > e_prev {
-                    &dp_plus * de_max + &dp_minus * de_min
-                } else {
-                    &dp_plus * de_min + &dp_minus * de_max
-                }
-            };
-            let tau_p_norm = tau_p.dot(&tau_p).sqrt();
-            if tau_p_norm > 1e-15 {
-                tau_p /= tau_p_norm;
-            }
-
-            // Pull tangent into Cartesian space via G_lambda^{-1} J_i^T tau_p.
-            let pb_tan = regularized_pullback(
-                j_mat.view(),
-                tau_p.view(),
-                unit_weights.view(),
-                None,
-                &constraints,
-                PullbackConfig {
-                    damping: self.config.damping,
-                    trust_radius: 1e6,
-                    length_scale: 1.0,
-                },
-            )
-            .map_err(|e| SaddleError::Invalid(e.to_string()))?;
-
-            // Optional manifold-tangent projection onto col(J_i): tau_p_proj = J_i * dx_tan
-            if self.config.manifold_tangent_projection {
-                let proj = j_mat.dot(&pb_tan.step);
-                let proj_norm = proj.dot(&proj).sqrt();
-                if proj_norm > 1e-15 {
-                    tau_p = proj / proj_norm;
-                }
-            }
-
-            let mut tau_r = pb_tan.step;
-            let tau_r_norm = tau_r.dot(&tau_r).sqrt();
-            if tau_r_norm > 1e-15 {
-                tau_r /= tau_r_norm;
-            } else {
-                let dr = &self.positions.row(i + 1) - &self.positions.row(i - 1);
-                let dr_n = dr.dot(&dr).sqrt();
-                if dr_n > 1e-15 {
-                    tau_r = dr / dr_n;
-                }
-            }
-
-            // Physical force F_i = -grad E_i.
-            let f_phys = -&gradients.row(i);
-            let f_dot_tau = f_phys.dot(&tau_r);
-
-            let f_total = if ci_idx == Some(i) {
-                &f_phys - &(&tau_r * (2.0 * f_dot_tau))
-            } else {
-                let f_perp = &f_phys - &(&tau_r * f_dot_tau);
-                let spring_mag =
-                    spring_ks[i] * arc_lengths[i] - spring_ks[i - 1] * arc_lengths[i - 1];
-                let desired_spring_p = &tau_p * spring_mag;
-                let pb_spring = regularized_pullback(
-                    j_mat.view(),
-                    desired_spring_p.view(),
-                    unit_weights.view(),
-                    None,
-                    &constraints,
-                    pb_cfg,
-                )
-                .map_err(|e| SaddleError::Invalid(e.to_string()))?;
-                let f_spring_par = &tau_r * pb_spring.step.dot(&tau_r);
-                &f_perp + &f_spring_par
-            };
-
-            for c in 0..n_dof {
-                let val = f_total[c];
-                forces[[i, c]] = val;
-                max_force = max_force.max(val.abs());
-            }
-        }
-
-        if self.config.climbing_image && max_force <= self.config.ci_trigger_force {
+        // Arm climbing image when force gate is crossed; re-evaluate with CI active if newly armed.
+        if self.state.config.climbing_image
+            && !self.climbing_armed
+            && curr.max_force <= self.state.config.ci_trigger_force
+        {
             self.climbing_armed = true;
+            curr = self.state.assemble_interior(
+                surface,
+                self.positions.view(),
+                x.view(),
+                true,
+            )?;
         }
 
-        let converged = max_force <= self.config.force_tol;
-        if !converged {
-            // 4. Trust-capped FIRE step on interior images.
-            let mut power = 0.0f64;
-            let mut v_norm2 = 0.0f64;
-            let mut f_norm2 = 0.0f64;
-            for i in 1..(n_images - 1) {
-                for c in 0..n_dof {
-                    power += self.velocities[[i, c]] * forces[[i, c]];
-                    v_norm2 += self.velocities[[i, c]] * self.velocities[[i, c]];
-                    f_norm2 += forces[[i, c]] * forces[[i, c]];
+        self.energies.clone_from(&curr.energies);
+        if curr.max_force <= self.state.config.force_tol {
+            return Ok(DescriptorBandReport {
+                steps: self.steps,
+                converged: true,
+                max_force: curr.max_force,
+                energies: curr.energies,
+                descriptor_arc_lengths: curr.arc_lengths,
+                climbing_index: curr.ci_idx,
+            });
+        }
+
+        // Reset rgmin solver history whenever climbing image arms or switches peak bead,
+        // because climbing-image force reflection discontinuously changes the force field.
+        if curr.ci_idx != self.prev_ci_idx {
+            self.solver = build_descriptor_solver(&self.state.config, &self.method, interior_dof);
+            self.prev_ci_idx = curr.ci_idx;
+        }
+
+        let climbing_armed = self.climbing_armed;
+        let err_slot: Mutex<Option<SaddleError>> = Mutex::new(None);
+        let template_pos = self.positions.view();
+        let state = &self.state;
+        let stepped = {
+            let oracle = Oracle::unbounded(interior_dof, |query: ArrayView1<f64>| {
+                if let Some(ev) = lock_guard(&state.last_eval).as_ref()
+                    && ev.x == query
+                    && ev.climbing_armed == climbing_armed
+                {
+                    return (ev.sum_energy, -&ev.forces);
                 }
-            }
-            if power > 0.0 {
-                self.n_pos += 1;
-                if self.n_pos > 5 {
-                    self.dt = (self.dt * 1.1).min(self.config.step_size * 5.0);
-                    self.alpha *= 0.99;
-                }
-                let scale = if f_norm2 > 1e-30 {
-                    (v_norm2 / f_norm2).sqrt()
-                } else {
-                    0.0
-                };
-                for i in 1..(n_images - 1) {
-                    for c in 0..n_dof {
-                        self.velocities[[i, c]] = (1.0 - self.alpha) * self.velocities[[i, c]]
-                            + self.alpha * scale * forces[[i, c]];
+                match state.assemble_interior(surface, template_pos, query, climbing_armed) {
+                    Ok(ev) => (ev.sum_energy, -&ev.forces),
+                    Err(err) => {
+                        let mut slot = lock_guard(&err_slot);
+                        if slot.is_none() {
+                            *slot = Some(err);
+                        }
+                        (f64::INFINITY, Array1::zeros(interior_dof))
                     }
                 }
-            } else {
-                self.n_pos = 0;
-                self.dt = (self.dt * 0.5).max(self.config.step_size * 0.05);
-                self.alpha = 0.1;
-                self.velocities
-                    .slice_mut(s![1..(n_images - 1), ..])
-                    .fill(0.0);
-            }
-
-            for i in 1..(n_images - 1) {
-                let mut step_norm2 = 0.0;
-                for c in 0..n_dof {
-                    self.velocities[[i, c]] += self.dt * forces[[i, c]];
-                    let dx = self.dt * self.velocities[[i, c]];
-                    step_norm2 += dx * dx;
-                }
-                let step_norm = step_norm2.sqrt();
-                let clip = if step_norm > self.config.max_move && step_norm > 0.0 {
-                    self.config.max_move / step_norm
-                } else {
-                    1.0
-                };
-                for c in 0..n_dof {
-                    self.positions[[i, c]] += clip * self.dt * self.velocities[[i, c]];
-                }
-            }
-            self.steps += 1;
+            });
+            self.solver.step(&oracle, &mut x)
+        };
+        if let Some(err) = lock_guard(&err_slot).take() {
+            *lock_guard(&self.state.last_eval) = None;
+            return Err(err);
         }
+        stepped.map_err(|e| SaddleError::Solver(e.to_string()))?;
+
+        // Enforce frozen coordinates and write updated interior positions.
+        self.scatter_interior(x.view());
+        self.steps += 1;
+
+        let x_after = self.interior_flat();
+        let after = {
+            let cached = lock_guard(&self.state.last_eval).clone();
+            match cached {
+                Some(ev) if ev.x == x_after && ev.climbing_armed == self.climbing_armed => ev,
+                _ => self.state.assemble_interior(
+                    surface,
+                    self.positions.view(),
+                    x_after.view(),
+                    self.climbing_armed,
+                )?,
+            }
+        };
+        if self.state.config.climbing_image
+            && !self.climbing_armed
+            && after.max_force <= self.state.config.ci_trigger_force
+        {
+            self.climbing_armed = true;
+        }
+        self.energies.clone_from(&after.energies);
+        let converged = after.max_force <= self.state.config.force_tol
+            && (!self.state.config.climbing_image || after.ci_idx.is_some());
 
         Ok(DescriptorBandReport {
             steps: self.steps,
             converged,
-            max_force,
-            energies: self.energies.clone(),
-            descriptor_arc_lengths: arc_lengths,
-            climbing_index: ci_idx,
+            max_force: after.max_force,
+            energies: after.energies,
+            descriptor_arc_lengths: after.arc_lengths,
+            climbing_index: after.ci_idx,
         })
     }
 
@@ -786,7 +1188,12 @@ mod tests {
 
         // 1. Verify DescriptorChart integrates with rgsaddle::geodesic::geodesic_path
         let chart = opt.chart(3, z.clone(), None).unwrap();
-        let (geo_path, geo_rep) = geodesic_path(init.view(), &chart, &GeodesicConfig::default())
+        let gcfg = GeodesicConfig::default()
+            .with_max_sweeps(3)
+            .with_max_iterations(10)
+            .with_max_images(n_img)
+            .with_bound_samples(4);
+        let (geo_path, geo_rep) = geodesic_path(init.view(), &chart, &gcfg)
             .expect("SOAP geodesic_path should succeed");
         assert!(geo_rep.length.is_finite() && geo_rep.length > 0.0);
         assert_eq!(geo_path.ncols(), 9);
