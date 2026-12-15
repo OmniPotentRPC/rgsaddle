@@ -28,15 +28,24 @@ The =descriptor_band= module exports =DescriptorMetricConfig=,
 projection onto the image of $J(x)$), energy-weighted or uniform descriptor-space
 springs, and climbing-image force reflection under $G_\lambda(x)$, then solves
 the constrained Tikhonov pullback to obtain bounded Cartesian image updates.
+=DescriptorBandSession= supports frozen substrate constraints via
+=with_frozen_atoms= and =with_frozen_coordinates=, configurable L-BFGS curvature
+memory via =with_lbfgs_history=, and scale-normalized Frobenius Tikhonov damping
+via =with_scale_normalized_damping=.
 
 Configurations can be constructed directly from a boxed =Descriptor= or decoded
 from a single-source Cap'n Proto =RgDescConfig= wire message via
 =DescriptorSpaceOptimizer::from_capnp_bytes= (=rgdesc-conf= + =rgconf::descriptor_capnp=).
+The lighter =descriptor-core= Cargo feature enables the full descriptor-space
+engine without requiring Cap'n Proto.
 
 * C ABI (ABI minor 76)
 
-From C or C++, serialize =RgDescConfig= with Cap'n Proto and pass the binary
-wire bytes to =rgsaddle_descriptor_band_create_from_capnp=:
+From C or C++, either construct a band directly with the Cap'n-Proto-free
+=rgsaddle_descriptor_band_create= (using =RgsaddleDescriptorSpec= with
+=RGSADDLE_DESC_SOAP=, =RGSADDLE_DESC_ACE=, =RGSADDLE_DESC_MORSE_PAIR=, or
+=RGSADDLE_DESC_INV_DIST=), or serialize =RgDescConfig= with Cap'n Proto and pass
+the binary wire bytes to =rgsaddle_descriptor_band_create_from_capnp=:
 
 #+begin_src c
 rgsaddle_descriptor_band_t *band = NULL;
@@ -46,5 +55,15 @@ rgsaddle_status_t st = rgsaddle_descriptor_band_create_from_capnp(
 #+end_src
 
 Advance the session with =rgsaddle_descriptor_band_step=, read back the current
-positions with =rgsaddle_descriptor_band_positions=, and release the handle
-with =rgsaddle_descriptor_band_free=.
+positions and energies with =rgsaddle_descriptor_band_positions= and
+=rgsaddle_descriptor_band_energies=, and release the handle with
+=rgsaddle_descriptor_band_free=.
+
+* Python bindings and trajectory adapters
+
+The Python extension exposes =rgsaddle.DescriptorBand= over NumPy arrays and the
+ASE drop-in class =rgsaddle.ase.DescriptorNEB= over =list[ase.Atoms]=. Lazy
+trajectory adapters in =rgsaddle.adapters= (=BandFrames=, =from_ase=,
+=from_readcon=, and =from_chemfiles=) convert between ASE =Atoms=, canonical
+=readcon= =.con= trajectories, and =chemfiles= formats while keeping
+=import rgsaddle= NumPy-only.

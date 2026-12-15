@@ -2883,6 +2883,34 @@ typedef int32_t (*rgsaddle_descriptor_surface_fn)(
 /** Opaque Riemannian descriptor-space NEB handle. */
 typedef struct rgsaddle_descriptor_band_t rgsaddle_descriptor_band_t;
 
+/** Descriptor family discriminants for `rgsaddle_descriptor_spec_t`. */
+#define RGSADDLE_DESC_SOAP 0
+#define RGSADDLE_DESC_ACE 1
+#define RGSADDLE_DESC_MORSE_PAIR 2
+#define RGSADDLE_DESC_INV_DIST 3
+
+/** Typed descriptor specification for `rgsaddle_descriptor_band_create`. */
+typedef struct rgsaddle_descriptor_spec_t {
+  int32_t kind;
+  uint32_t max_radial;
+  uint32_t max_angular;
+  uint32_t lbfgs_history;
+  double cutoff;
+  double gaussian_width;
+  double morse_alpha;
+  uint8_t scale_normalized_damping;
+  uint8_t mean_aggregation;
+  uint8_t _pad0[6];
+} rgsaddle_descriptor_spec_t;
+
+/** Create a descriptor-space NEB handle from a typed descriptor specification (`SOAP`, `ACE`, `MorsePair`, or `InvDist`). */
+rgsaddle_status_t rgsaddle_descriptor_band_create(
+    const rgsaddle_descriptor_band_config_t *cfg,
+    const rgsaddle_descriptor_spec_t *spec, int64_t n_images, int64_t n_atoms,
+    const double *positions, const uint32_t *atomic_numbers,
+    const double *cell, const uint8_t *fixed_atoms,
+    rgsaddle_descriptor_band_t **out_band);
+
 /** Create a descriptor-space NEB handle from a framed binary Cap'n Proto `DescriptorPlanConfig` (`rgdesc.capnp`). */
 rgsaddle_status_t rgsaddle_descriptor_band_create_from_capnp(
     const rgsaddle_descriptor_band_config_t *cfg, const uint8_t *capnp_bytes,
@@ -2898,6 +2926,10 @@ rgsaddle_status_t rgsaddle_descriptor_band_step(
 /** Copy current band positions (`n_images * 3 * n_atoms`) out of `band`. */
 rgsaddle_status_t rgsaddle_descriptor_band_positions(
     const rgsaddle_descriptor_band_t *band, double *out_positions, size_t len);
+
+/** Copy most recent band energies (`n_images`) out of `band`. */
+rgsaddle_status_t rgsaddle_descriptor_band_energies(
+    const rgsaddle_descriptor_band_t *band, double *out_energies, size_t len);
 
 /** Destroy a descriptor-space NEB handle (`NULL` is a safe no-op). */
 void rgsaddle_descriptor_band_free(rgsaddle_descriptor_band_t *band);

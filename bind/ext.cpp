@@ -1784,6 +1784,212 @@ nb::tuple band_evaluation_py(const PyBand &self) {
                         copy_matrix(projected, interior, dof));
 }
 
+struct PyDescriptorBand {
+  rgsaddle_descriptor_band_t *handle = nullptr;
+  std::int64_t n_images = 0;
+  std::int64_t n_atoms = 0;
+
+  PyDescriptorBand() = default;
+  PyDescriptorBand(const PyDescriptorBand &) = delete;
+  PyDescriptorBand &operator=(const PyDescriptorBand &) = delete;
+  PyDescriptorBand(PyDescriptorBand &&other) noexcept
+      : handle(other.handle), n_images(other.n_images), n_atoms(other.n_atoms) {
+    other.handle = nullptr;
+  }
+  PyDescriptorBand &operator=(PyDescriptorBand &&other) noexcept {
+    if (this != &other) {
+      if (handle != nullptr) {
+        rgsaddle_descriptor_band_free(handle);
+      }
+      handle = other.handle;
+      n_images = other.n_images;
+      n_atoms = other.n_atoms;
+      other.handle = nullptr;
+    }
+    return *this;
+  }
+  ~PyDescriptorBand() {
+    if (handle != nullptr) {
+      rgsaddle_descriptor_band_free(handle);
+    }
+  }
+};
+
+std::int32_t descriptor_kind_code(const std::string &name) {
+  if (name == "soap") {
+    return RGSADDLE_DESC_SOAP;
+  }
+  if (name == "ace") {
+    return RGSADDLE_DESC_ACE;
+  }
+  if (name == "morse_pair" || name == "morse") {
+    return RGSADDLE_DESC_MORSE_PAIR;
+  }
+  if (name == "inv_dist") {
+    return RGSADDLE_DESC_INV_DIST;
+  }
+  throw nb::value_error("descriptor must be 'soap', 'ace', 'morse_pair', or 'inv_dist'");
+}
+
+struct DescSurfaceContext {
+  nb::callable *fn = nullptr;
+  int evaluations = 0;
+  std::string error;
+};
+
+extern "C" std::int32_t desc_surface_trampoline(void *user, std::int64_t n_images, std::int64_t n_atoms,
+                                                const double *positions, double *energies_out,
+                                                double *gradients_out) {
+  auto *ctx = static_cast<DescSurfaceContext *>(user);
+  const auto rows = static_cast<std::size_t>(n_images);
+  const auto dof = static_cast<std::size_t>(n_atoms) * 3;
+  try {
+    std::vector<double> buf(positions, positions + rows * dof);
+    nb::object result = (*ctx->fn)(copy_matrix(buf, rows, dof));
+    nb::tuple pair = nb::cast<nb::tuple>(result);
+    if (pair.size() != 2) {
+      ctx->error = "surface must return a (energies, gradients) pair";
+      return RGSADDLE_SURFACE_FAILED;
+    }
+    const auto e_arr = take_f64_1d(pair[0], "energies", rows);
+    const auto g_arr = take_f64_2d(pair[1], "gradients", rows, dof);
+    for (std::size_t i = 0; i < rows; ++i) {
+      energies_out[i] = e_arr(i);
+      for (std::size_t c = 0; c < dof; ++c) {
+        gradients_out[i * dof + c] = g_arr(i, c);
+      }
+    }
+    ctx->evaluations += static_cast<int>(rows);
+    return RGSADDLE_OK;
+  } catch (const std::exception &err) {
+    ctx->error = err.what();
+    return RGSADDLE_SURFACE_FAILED;
+  }
+}
+
+PyDescriptorBand make_descriptor_band(Matrix positions, const std::string &descriptor, double cutoff,
+                                      int max_radial, int max_angular, double gaussian_width,
+                                      double morse_alpha, double damping, double spring_k, double k_min,
+                                      double k_max, bool climb, double ci_trigger_force,
+                                      double trust_radius, double max_move, double force_tol,
+                                      double step_size, bool manifold_tangent_projection,
+                                      bool energy_weighted_springs, bool remove_translation,
+                                      int lbfgs_history, bool scale_normalized_damping,
+                                      bool mean_aggregation, nb::handle atomic_numbers, nb::handle cell,
+                                      nb::handle fixed) {
+  if (positions.shape(0) < 3 || positions.shape(1) == 0 || positions.shape(1) % 3 != 0) {
+    throw nb::value_error("positions must have shape (n_images >= 3, 3N)");
+  }
+  const auto rows = static_cast<std::int64_t>(positions.shape(0));
+  const auto n_atoms = static_cast<std::int64_t>(positions.shape(1) / 3);
+  if (max_radial < 1 || max_angular < 0 || lbfgs_history < 0) {
+    throw nb::value_error("max_radial >= 1, max_angular >= 0, and lbfgs_history >= 0 are required");
+  }
+  std::vector<std::uint32_t> z_vec;
+  if (!atomic_numbers.is_none()) {
+    nb::object seq = nb::cast<nb::object>(atomic_numbers);
+    for (nb::handle item : seq) {
+      const auto v = nb::cast<std::int64_t>(item);
+      if (v < 1) {
+        throw nb::value_error("atomic_numbers must be positive integers");
+      }
+      z_vec.push_back(static_cast<std::uint32_t>(v));
+    }
+    if (static_cast<std::int64_t>(z_vec.size()) != n_atoms) {
+      throw nb::value_error("atomic_numbers length must match n_atoms");
+    }
+  }
+  std::vector<double> box;
+  if (!cell.is_none()) {
+    auto view = nb::cast<Matrix>(cell);
+    if (view.shape(0) != 3 || view.shape(1) != 3) {
+      throw nb::value_error("cell must be 3x3");
+    }
+    box.assign(view.data(), view.data() + 9);
+  }
+  std::vector<std::uint8_t> mask;
+  if (!fixed.is_none()) {
+    auto view =
+        nb::cast<nb::ndarray<const std::uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>>(fixed);
+    if (static_cast<std::int64_t>(view.shape(0)) != n_atoms) {
+      throw nb::value_error("fixed must hold one entry per atom");
+    }
+    mask.assign(view.data(), view.data() + view.shape(0));
+  }
+
+  rgsaddle_descriptor_band_config_t cfg{};
+  cfg.version.major = RGSADDLE_ABI_MAJOR;
+  cfg.version.minor = RGSADDLE_ABI_MINOR;
+  cfg.flags = 0;
+  cfg.damping = damping;
+  cfg.spring_k = spring_k;
+  cfg.k_min = k_min;
+  cfg.k_max = k_max;
+  cfg.ci_trigger_force = ci_trigger_force;
+  cfg.trust_radius = trust_radius;
+  cfg.max_move = max_move;
+  cfg.force_tol = force_tol;
+  cfg.step_size = step_size;
+  cfg.manifold_tangent_projection = manifold_tangent_projection ? 1 : 0;
+  cfg.energy_weighted_springs = energy_weighted_springs ? 1 : 0;
+  cfg.climbing_image = climb ? 1 : 0;
+  cfg.remove_translation = remove_translation ? 1 : 0;
+
+  rgsaddle_descriptor_spec_t spec{};
+  spec.kind = descriptor_kind_code(descriptor);
+  spec.max_radial = static_cast<std::uint32_t>(max_radial);
+  spec.max_angular = static_cast<std::uint32_t>(max_angular);
+  spec.lbfgs_history = static_cast<std::uint32_t>(lbfgs_history);
+  spec.cutoff = cutoff;
+  spec.gaussian_width = gaussian_width;
+  spec.morse_alpha = morse_alpha;
+  spec.scale_normalized_damping = scale_normalized_damping ? 1 : 0;
+  spec.mean_aggregation = mean_aggregation ? 1 : 0;
+
+  PyDescriptorBand out;
+  out.n_images = rows;
+  out.n_atoms = n_atoms;
+  const auto status = rgsaddle_descriptor_band_create(
+      &cfg, &spec, rows, n_atoms, positions.data(), z_vec.empty() ? nullptr : z_vec.data(),
+      box.empty() ? nullptr : box.data(), mask.empty() ? nullptr : mask.data(), &out.handle);
+  if (status != RGSADDLE_OK || out.handle == nullptr) {
+    status_error(status);
+  }
+  return out;
+}
+
+SessionReport descriptor_band_step_py(PyDescriptorBand &self, nb::callable fn) {
+  DescSurfaceContext ctx{&fn, 0, {}};
+  rgsaddle_descriptor_band_report_t raw{};
+  const auto status =
+      rgsaddle_descriptor_band_step(self.handle, desc_surface_trampoline, &ctx, &raw);
+  if (!ctx.error.empty()) {
+    throw std::runtime_error(ctx.error);
+  }
+  if (status != RGSADDLE_OK) {
+    status_error(status);
+  }
+  const int code = raw.converged != 0 ? RGSADDLE_STATUS_CONVERGED : RGSADDLE_STATUS_RUNNING;
+  return SessionReport{code, raw.max_force, 0.0, raw.steps, ctx.evaluations, raw.climbing_index, 0, -1};
+}
+
+SessionReport descriptor_band_run_py(PyDescriptorBand &self, nb::callable fn, std::int64_t max_steps) {
+  if (max_steps < 1) {
+    throw nb::value_error("max_steps must be positive");
+  }
+  SessionReport last;
+  int total_evals = 0;
+  for (std::int64_t step = 0; step < max_steps; ++step) {
+    last = descriptor_band_step_py(self, fn);
+    total_evals += last.evaluations;
+    if (last.status == RGSADDLE_STATUS_CONVERGED) {
+      break;
+    }
+  }
+  last.evaluations = total_evals;
+  return last;
+}
+
 struct PyGrowingString {
   RgsaddleGrowingString *handle = nullptr;
   std::int64_t n_images = 0;
@@ -2986,6 +3192,72 @@ NB_MODULE(_core, m) {
            "Follow every unstable direction down to minima. surface(x) is one image shaped (1, 3N). "
            "hessian(x, v) returns the Hessian action at geometry x, or is omitted. "
            "A node or evaluation limit raises ValueError and returns no pathway.");
+
+  nb::class_<PyDescriptorBand>(m, "DescriptorBand")
+      .def(
+          "__init__",
+          [](PyDescriptorBand *self, Matrix positions, const std::string &descriptor, double cutoff,
+             int max_radial, int max_angular, double gaussian_width, double morse_alpha, double damping,
+             double spring_k, double k_min, double k_max, bool climb, double ci_trigger_force,
+             double trust_radius, double max_move, double force_tol, double step_size,
+             bool manifold_tangent_projection, bool energy_weighted_springs, bool remove_translation,
+             int lbfgs_history, bool scale_normalized_damping, bool mean_aggregation,
+             nb::handle atomic_numbers, nb::handle cell, nb::handle fixed) {
+            new (self) PyDescriptorBand(make_descriptor_band(
+                positions, descriptor, cutoff, max_radial, max_angular, gaussian_width, morse_alpha,
+                damping, spring_k, k_min, k_max, climb, ci_trigger_force, trust_radius, max_move,
+                force_tol, step_size, manifold_tangent_projection, energy_weighted_springs,
+                remove_translation, lbfgs_history, scale_normalized_damping, mean_aggregation,
+                atomic_numbers, cell, fixed));
+          },
+          nb::arg("positions").noconvert(), nb::arg("descriptor") = "soap", nb::arg("cutoff") = 5.0,
+          nb::arg("max_radial") = 4, nb::arg("max_angular") = 3, nb::arg("gaussian_width") = 0.35,
+          nb::arg("morse_alpha") = 1.5, nb::arg("damping") = 1e-3, nb::arg("spring_k") = 5.0,
+          nb::arg("k_min") = 1.0, nb::arg("k_max") = 10.0, nb::arg("climb") = true,
+          nb::arg("ci_trigger_force") = 1.0, nb::arg("trust_radius") = 0.25, nb::arg("max_move") = 0.08,
+          nb::arg("force_tol") = 1e-3, nb::arg("step_size") = 0.03,
+          nb::arg("manifold_tangent_projection") = true, nb::arg("energy_weighted_springs") = true,
+          nb::arg("remove_translation") = true, nb::arg("lbfgs_history") = 10,
+          nb::arg("scale_normalized_damping") = true, nb::arg("mean_aggregation") = false,
+          nb::arg("atomic_numbers") = nb::none(), nb::arg("cell") = nb::none(),
+          nb::arg("fixed") = nb::none(),
+          "Riemannian descriptor-space NEB session (SOAP, ACE, MorsePair, or InvDist) "
+          "powered by rgdesc-core and rgsafemath-core.")
+      .def("step", &descriptor_band_step_py, nb::arg("surface"),
+           nb::sig("def step(self, surface: collections.abc.Callable[..., "
+                   "tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]]) "
+                   "-> SessionReport"),
+           "One Riemannian descriptor-space NEB step.")
+      .def("run", &descriptor_band_run_py, nb::arg("surface"), nb::arg("max_steps") = 500,
+           nb::sig("def run(self, surface: collections.abc.Callable[..., "
+                   "tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]], "
+                   "max_steps: int = 500) -> SessionReport"),
+           "Loop step until convergence or max_steps.")
+      .def(
+          "positions",
+          [](const PyDescriptorBand &self) {
+            const auto rows = static_cast<std::size_t>(self.n_images);
+            const auto dof = static_cast<std::size_t>(self.n_atoms) * 3;
+            std::vector<double> out(rows * dof, 0.0);
+            const auto status = rgsaddle_descriptor_band_positions(self.handle, out.data(), out.size());
+            if (status != RGSADDLE_OK) {
+              status_error(status);
+            }
+            return copy_matrix(out, rows, dof);
+          },
+          "Copy of the current band positions, shaped (n_images, 3N).")
+      .def(
+          "energies",
+          [](const PyDescriptorBand &self) {
+            const auto rows = static_cast<std::size_t>(self.n_images);
+            std::vector<double> out(rows, 0.0);
+            const auto status = rgsaddle_descriptor_band_energies(self.handle, out.data(), out.size());
+            if (status != RGSADDLE_OK) {
+              status_error(status);
+            }
+            return copy_vector(out);
+          },
+          "Copy of the most recent band energies, shaped (n_images,).");
 
   m.def("raise_status", &raise_status, nb::arg("code"),
         "Map an rgsaddle_status_t value. The message is the stored text, or the "

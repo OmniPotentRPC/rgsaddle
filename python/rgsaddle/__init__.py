@@ -14,6 +14,7 @@ from rgsaddle._core import (
     Band as Band,
     ConnectReport as ConnectReport,
     CriticalPoint as CriticalPoint,
+    DescriptorBand as DescriptorBand,
     GrowingString as GrowingString,
     Landscape as Landscape,
     LandscapeEdge as LandscapeEdge,
@@ -33,6 +34,13 @@ from rgsaddle._core import (
     spline_resample as spline_resample,
     saddle_index as saddle_index,
     version as _version,
+)
+
+from rgsaddle.adapters import (
+    BandFrames as BandFrames,
+    from_ase as from_ase,
+    from_chemfiles as from_chemfiles,
+    from_readcon as from_readcon,
 )
 
 __version__ = _version()
@@ -106,9 +114,11 @@ class RestrictedKind(IntEnum):
 
 __all__ = [
     "Band",
+    "BandFrames",
     "CellChart",
     "ConnectReport",
     "CriticalPoint",
+    "DescriptorBand",
     "EigenDevice",
     "ExpandKind",
     "ForceGate",
@@ -128,6 +138,9 @@ __all__ = [
     "THERMODYNAMIC_DERIVATIVE",
     "__version__",
     "connect",
+    "from_ase",
+    "from_chemfiles",
+    "from_readcon",
     "hyperplane_thermodynamic_integration",
     "idpp_path",
     "last_error",

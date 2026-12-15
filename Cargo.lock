@@ -2143,11 +2143,17 @@ dependencies = [
  "rgmin",
  "rgpot-core",
  "rgpot-pair",
+ "rgsafemath-core",
  "rug",
  "sha2",
  "thiserror 2.0.21",
  "zerocopy",
 ]
+
+[[package]]
+name = "rgsafemath-core"
+version = "0.1.0"
+source = "git+https://github.com/OmniPotentRPC/rgsafemath?tag=v0.1.0#871333334a0d50a676596a2f13650a99add7a2df"
 
 [[package]]
 name = "rug"

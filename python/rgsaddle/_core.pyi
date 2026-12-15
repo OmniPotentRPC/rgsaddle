@@ -503,6 +503,24 @@ class Landscape:
         Follow every unstable direction down to minima. surface(x) is one image shaped (1, 3N). hessian(x, v) returns the Hessian action at geometry x, or is omitted. A node or evaluation limit raises ValueError and returns no pathway.
         """
 
+class DescriptorBand:
+    def __init__(self, positions: Annotated[NDArray[numpy.float64], dict(shape=(None, None), order='C', device='cpu', writable=False)], descriptor: str = 'soap', cutoff: float = 5.0, max_radial: int = 4, max_angular: int = 3, gaussian_width: float = 0.35, morse_alpha: float = 1.5, damping: float = 0.001, spring_k: float = 5.0, k_min: float = 1.0, k_max: float = 10.0, climb: bool = True, ci_trigger_force: float = 1.0, trust_radius: float = 0.25, max_move: float = 0.08, force_tol: float = 0.001, step_size: float = 0.03, manifold_tangent_projection: bool = True, energy_weighted_springs: bool = True, remove_translation: bool = True, lbfgs_history: int = 10, scale_normalized_damping: bool = True, mean_aggregation: bool = False, atomic_numbers: object | None = None, cell: object | None = None, fixed: object | None = None) -> None:
+        """
+        Riemannian descriptor-space NEB session (SOAP, ACE, MorsePair, or InvDist) powered by rgdesc-core and rgsafemath-core.
+        """
+
+    def step(self, surface: Callable[..., tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]]) -> SessionReport:
+        """One Riemannian descriptor-space NEB step."""
+
+    def run(self, surface: Callable[..., tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]], max_steps: int = 500) -> SessionReport:
+        """Loop step until convergence or max_steps."""
+
+    def positions(self) -> NDArray[numpy.float64]:
+        """Copy of the current band positions, shaped (n_images, 3N)."""
+
+    def energies(self) -> NDArray[numpy.float64]:
+        """Copy of the most recent band energies, shaped (n_images,)."""
+
 def raise_status(code: int) -> bool:
     """
     Map an rgsaddle_status_t value. The message is the stored text, or the status name when that text is empty. The stored text is cleared. True on OK. False is not used: convergence is not a status code.

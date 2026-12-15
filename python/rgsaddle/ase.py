@@ -21,7 +21,12 @@ from typing import Any, Literal, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from rgsaddle._core import ClaimSlot, GrowingString as CoreGrowingString, SaddleIndex
+from rgsaddle._core import (
+    ClaimSlot,
+    DescriptorBand as CoreDescriptorBand,
+    GrowingString as CoreGrowingString,
+    SaddleIndex,
+)
 
 Float64 = NDArray[np.float64]
 Int64 = NDArray[np.int64]
@@ -2975,3 +2980,162 @@ class GrowingString:
         if self._session is None:
             raise ValueError("growing string has not run")
         return self._session.saddle_index()
+
+
+class DescriptorNEB:
+    """Riemannian descriptor-space NEB over a list of ASE ``Atoms``.
+
+    Drives :class:`rgsaddle.DescriptorBand` (``rgdesc-core`` + ``rgsafemath-core``)
+    directly against any ASE calculator attached to ``images`` (including
+    ``FAIRChemCalculator`` for UMA, ``MetatomicCalculator`` for PET-MAD,
+    ``XTB``, ``EMT``, or ``LennardJones``).
+    """
+
+    def __init__(
+        self,
+        images: list[Any],
+        *,
+        descriptor: str = "soap",
+        cutoff: float = 5.0,
+        max_radial: int = 4,
+        max_angular: int = 3,
+        gaussian_width: float = 0.35,
+        morse_alpha: float = 1.5,
+        damping: float = 1e-3,
+        climb: bool = True,
+        ci_trigger_force: float = 1.0,
+        max_move: float = 0.08,
+        lbfgs_history: int = 10,
+        manifold_tangent_projection: bool = True,
+        energy_weighted_springs: bool = True,
+        remove_translation: bool = True,
+        scale_normalized_damping: bool = True,
+        mean_aggregation: bool = False,
+        allow_shared_calculator: bool = True,
+    ) -> None:
+        if len(images) < 3:
+            raise ValueError("DescriptorNEB requires at least three images")
+        self.images = list(images)
+        self.descriptor = descriptor
+        self.cutoff = float(cutoff)
+        self.max_radial = int(max_radial)
+        self.max_angular = int(max_angular)
+        self.gaussian_width = float(gaussian_width)
+        self.morse_alpha = float(morse_alpha)
+        self.damping = float(damping)
+        self.climb = bool(climb)
+        self.ci_trigger_force = float(ci_trigger_force)
+        self.max_move = float(max_move)
+        self.lbfgs_history = int(lbfgs_history)
+        self.manifold_tangent_projection = bool(manifold_tangent_projection)
+        self.energy_weighted_springs = bool(energy_weighted_springs)
+        self.remove_translation = bool(remove_translation)
+        self.scale_normalized_damping = bool(scale_normalized_damping)
+        self.mean_aggregation = bool(mean_aggregation)
+        self.allow_shared_calculator = bool(allow_shared_calculator)
+        self.ci: int | None = None
+        self.energies: Float64 | None = None
+        self._report: Any = None
+        self._session: CoreDescriptorBand | None = None
+        self._adapter = SurfaceAdapter(
+            self.images, allow_shared_calculator=self.allow_shared_calculator
+        )
+
+    def _surface(self, x: Float64) -> tuple[Float64, Float64]:
+        rows = int(x.shape[0])
+        if rows == 2:
+            ids = np.array([0, len(self.images) - 1], dtype=np.int64)
+        elif rows == len(self.images) - 2:
+            ids = np.arange(1, len(self.images) - 1, dtype=np.int64)
+        elif rows == len(self.images):
+            ids = np.arange(len(self.images), dtype=np.int64)
+        else:
+            ids = np.arange(rows, dtype=np.int64)
+        return self._adapter(ids, np.ascontiguousarray(x, dtype=np.float64))
+
+    def run(self, fmax: float = 0.05, steps: int = 500) -> bool:
+        """Run Riemannian descriptor-space NEB until ``max_force <= fmax``."""
+        natoms = len(self.images[0])
+        pos = np.ascontiguousarray(
+            np.stack([np.asarray(im.get_positions(), dtype=np.float64).reshape(-1) for im in self.images]),
+            dtype=np.float64,
+        )
+        z = [int(n) for n in self.images[0].get_atomic_numbers()]
+        cell = _periodic_cell(self.images)
+        fixed = _fixed_atoms(self.images)
+        session = CoreDescriptorBand(
+            pos,
+            descriptor=self.descriptor,
+            cutoff=self.cutoff,
+            max_radial=self.max_radial,
+            max_angular=self.max_angular,
+            gaussian_width=self.gaussian_width,
+            morse_alpha=self.morse_alpha,
+            damping=self.damping,
+            climb=self.climb,
+            ci_trigger_force=self.ci_trigger_force,
+            max_move=self.max_move,
+            force_tol=float(fmax),
+            manifold_tangent_projection=self.manifold_tangent_projection,
+            energy_weighted_springs=self.energy_weighted_springs,
+            remove_translation=self.remove_translation,
+            lbfgs_history=self.lbfgs_history,
+            scale_normalized_damping=self.scale_normalized_damping,
+            mean_aggregation=self.mean_aggregation,
+            atomic_numbers=z,
+            cell=cell,
+            fixed=fixed,
+        )
+        self._session = session
+        report = session.run(self._surface, max_steps=int(steps))
+        self._report = report
+        self.ci = None if int(report.ci_index) < 0 else int(report.ci_index)
+        self.energies = np.asarray(session.energies(), dtype=np.float64)
+        updated = np.asarray(session.positions(), dtype=np.float64).reshape(
+            len(self.images), natoms, 3
+        )
+        for idx in range(1, len(self.images) - 1):
+            self.images[idx].set_positions(updated[idx], apply_constraint=False)
+        return int(report.status) == 1
+
+    @classmethod
+    def from_readcon(cls, path: Any, calculator: Any, **kwargs: Any) -> DescriptorNEB:
+        """Build a :class:`DescriptorNEB` from a multi-frame ``.con`` file via ``readcon``."""
+        from rgsaddle.adapters import from_readcon
+
+        images = from_readcon(path).to_ase(calculator=calculator)
+        return cls(images, **kwargs)
+
+    @classmethod
+    def from_chemfiles(cls, path: Any, calculator: Any, **kwargs: Any) -> DescriptorNEB:
+        """Build a :class:`DescriptorNEB` from any trajectory supported by ``chemfiles``."""
+        from rgsaddle.adapters import from_chemfiles
+
+        images = from_chemfiles(path).to_ase(calculator=calculator)
+        return cls(images, **kwargs)
+
+    def write_readcon(self, path: Any) -> Any:
+        """Write current band images to a canonical ``.con`` file via ``readcon``."""
+        from rgsaddle.adapters import from_ase
+
+        frames = from_ase(self.images)
+        frames.energies = self.energies
+        return frames.to_readcon(path)
+
+    def write_chemfiles(self, path: Any) -> Any:
+        """Write current band images through ``chemfiles`` (XYZ, EXTXYZ, PDB, CIF, ...)."""
+        from rgsaddle.adapters import from_ase
+
+        frames = from_ase(self.images)
+        frames.energies = self.energies
+        return frames.to_chemfiles(path)
+
+    def saddle_index(self, **options: Any) -> SaddleIndex:
+        """Certify the Morse saddle index at the climbing image via :func:`saddle_index`."""
+        if self.ci is None:
+            raise ValueError("DescriptorNEB has no active climbing image")
+        positions = _image_positions(self.images)
+        tangent = positions[self.ci + 1] - positions[self.ci - 1]
+        return saddle_index(self.images[self.ci], tangent, **options)
+
+

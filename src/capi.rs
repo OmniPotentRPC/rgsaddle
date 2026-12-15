@@ -2891,9 +2891,9 @@ mod stencil;
 pub use stencil::*;
 mod dimer;
 pub use dimer::*;
-#[cfg(feature = "descriptor")]
+#[cfg(feature = "descriptor-core")]
 mod descriptor_band;
-#[cfg(feature = "descriptor")]
+#[cfg(feature = "descriptor-core")]
 pub use descriptor_band::*;
 
 #[cfg(test)]

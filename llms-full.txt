@@ -3403,15 +3403,24 @@ The `descriptor_band` module exports `DescriptorMetricConfig`,
 projection onto the image of $J(x)$), energy-weighted or uniform descriptor-space
 springs, and climbing-image force reflection under $G_\lambda(x)$, then solves
 the constrained Tikhonov pullback to obtain bounded Cartesian image updates.
+`DescriptorBandSession` supports frozen substrate constraints via
+`with_frozen_atoms` and `with_frozen_coordinates`, configurable L-BFGS curvature
+memory via `with_lbfgs_history`, and scale-normalized Frobenius Tikhonov damping
+via `with_scale_normalized_damping`.
 
 Configurations can be constructed directly from a boxed `Descriptor` or decoded
 from a single-source Cap'n Proto `RgDescConfig` wire message via
 `DescriptorSpaceOptimizer::from_capnp_bytes` (`rgdesc-conf` + `rgconf::descriptor_capnp`).
+The lighter `descriptor-core` Cargo feature enables the full descriptor-space
+engine without requiring Cap'n Proto.
 
 ## C ABI (ABI minor 76)
 
-From C or C++, serialize `RgDescConfig` with Cap'n Proto and pass the binary
-wire bytes to `rgsaddle_descriptor_band_create_from_capnp`:
+From C or C++, either construct a band directly with the Cap'n-Proto-free
+`rgsaddle_descriptor_band_create` (using `RgsaddleDescriptorSpec` with
+`RGSADDLE_DESC_SOAP`, `RGSADDLE_DESC_ACE`, `RGSADDLE_DESC_MORSE_PAIR`, or
+`RGSADDLE_DESC_INV_DIST`), or serialize `RgDescConfig` with Cap'n Proto and pass
+the binary wire bytes to `rgsaddle_descriptor_band_create_from_capnp`:
 
 ```c
 rgsaddle_descriptor_band_t *band = NULL;
@@ -3421,8 +3430,18 @@ rgsaddle_status_t st = rgsaddle_descriptor_band_create_from_capnp(
 ```
 
 Advance the session with `rgsaddle_descriptor_band_step`, read back the current
-positions with `rgsaddle_descriptor_band_positions`, and release the handle
-with `rgsaddle_descriptor_band_free`.
+positions and energies with `rgsaddle_descriptor_band_positions` and
+`rgsaddle_descriptor_band_energies`, and release the handle with
+`rgsaddle_descriptor_band_free`.
+
+## Python bindings and trajectory adapters
+
+The Python extension exposes `rgsaddle.DescriptorBand` over NumPy arrays and the
+ASE drop-in class `rgsaddle.ase.DescriptorNEB` over `list[ase.Atoms]`. Lazy
+trajectory adapters in `rgsaddle.adapters` (`BandFrames`, `from_ase`,
+`from_readcon`, and `from_chemfiles`) convert between ASE `Atoms`, canonical
+`readcon` `.con` trajectories, and `chemfiles` formats while keeping
+`import rgsaddle` NumPy-only.
 
 # Choose a path initializer (`docs/orgmode/howto/path-initialization.org`)
 
@@ -5694,9 +5713,11 @@ The narrative for a session is the C and C++ how-to, not this list.
 - `rgsaddle_dimer_rotational_force`. Purpose: Rotational force from the midpoint and image gradients, ABI minor 75. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_dimer_trial_angle`. Purpose: Trial rotation angle 0.5*atan2(0.5*norm, abs(C)), ABI minor 75. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_dimer_modified_newton_step`. Purpose: One force-Fourier dimer angle in the caller L-BFGS plane, ABI minor 75. Parameters: the declaration. Units: the caller's.
+- `rgsaddle_descriptor_band_create`. Purpose: Create a descriptor-space NEB handle from a typed descriptor specification (`SOAP`, `ACE`, `MorsePair`, or `InvDist`). Parameters: the declaration. Units: the caller's.
 - `rgsaddle_descriptor_band_create_from_capnp`. Purpose: Create a descriptor-space NEB handle from a framed binary Cap'n Proto `DescriptorPlanConfig` (`rgdesc.capnp`). Parameters: the declaration. Units: the caller's.
 - `rgsaddle_descriptor_band_step`. Purpose: Take one Riemannian descriptor-space NEB step. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_descriptor_band_positions`. Purpose: Copy current band positions (`n_images * 3 * n_atoms`) out of `band`. Parameters: the declaration. Units: the caller's.
+- `rgsaddle_descriptor_band_energies`. Purpose: Copy most recent band energies (`n_images`) out of `band`. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_descriptor_band_free`. Purpose: Destroy a descriptor-space NEB handle (`NULL` is a safe no-op). Parameters: the declaration. Units: the caller's.
 
 ## Types and callbacks
@@ -5839,6 +5860,10 @@ The narrative for a session is the C and C++ how-to, not this list.
 - `RGSADDLE_STENCIL_QUERY_POSITIONS`. Purpose: Macro constant in include/rgsaddle.h.
 - `RGSADDLE_STENCIL_QUERY_MODE`. Purpose: Macro constant in include/rgsaddle.h.
 - `RGSADDLE_STENCIL_QUERY_CURVATURE`. Purpose: Macro constant in include/rgsaddle.h.
+- `RGSADDLE_DESC_SOAP`. Purpose: Descriptor family discriminants for `rgsaddle_descriptor_spec_t`.
+- `RGSADDLE_DESC_ACE`. Purpose: Macro constant in include/rgsaddle.h.
+- `RGSADDLE_DESC_MORSE_PAIR`. Purpose: Macro constant in include/rgsaddle.h.
+- `RGSADDLE_DESC_INV_DIST`. Purpose: Macro constant in include/rgsaddle.h.
 - `RGSADDLE_OK`. Purpose: Enumerator of `rgsaddle_status_t`.
 - `RGSADDLE_NULL_SESSION`. Purpose: Enumerator of `rgsaddle_status_t`.
 - `RGSADDLE_NULL_BAND`. Purpose: Enumerator of `rgsaddle_status_t`.

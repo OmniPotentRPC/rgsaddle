@@ -45,7 +45,8 @@ pafi-repro = ["dep:capnp", "dep:rgpot-core"]
 # would turn this feature on. The verify workflow overrides that command
 # and does not pass `--ignore-global-asm`.
 faer = ["dep:faer"]
-descriptor = ["dep:rgdesc-core", "dep:rgdesc-conf"]
+descriptor-core = ["dep:rgdesc-core"]
+descriptor = ["descriptor-core", "dep:rgdesc-conf"]
 [dependencies]
 dlpk = { version = "0.1.5", features = ["ndarray"] }
 # ConFrameWriter::new is RoundTrip and canonical stays off.
@@ -57,6 +58,7 @@ readcon-db = { version = "=0.2.0", optional = true }
 rgmin = "1.0"
 eindir-core = "0.6.0"
 ndarray = "0.17"
+rgsafemath-core = { git = "https://github.com/OmniPotentRPC/rgsafemath", tag = "v0.2.0" }
 faer = { version = "0.24.4", optional = true, default-features = false, features = ["std", "linalg"] }
 rayon = "1.12"
 thiserror = "2"

@@ -17,6 +17,45 @@ use crate::descriptor_band::{
     DescriptorBandSession, DescriptorMetricConfig, DescriptorSpaceOptimizer,
 };
 use crate::error::SaddleError;
+use rgdesc_core::{
+    AceConfig, Aggregation, InverseDistanceConfig, MorsePairConfig, SoapConfig,
+};
+
+/// Descriptor family discriminant for [`RgsaddleDescriptorSpec`].
+pub const RGSADDLE_DESC_SOAP: i32 = 0;
+/// ACE descriptor family discriminant for [`RgsaddleDescriptorSpec`].
+pub const RGSADDLE_DESC_ACE: i32 = 1;
+/// Morse-pair descriptor family discriminant for [`RgsaddleDescriptorSpec`].
+pub const RGSADDLE_DESC_MORSE_PAIR: i32 = 2;
+/// Inverse-distance descriptor family discriminant for [`RgsaddleDescriptorSpec`].
+pub const RGSADDLE_DESC_INV_DIST: i32 = 3;
+
+/// Typed descriptor specification for [`rgsaddle_descriptor_band_create`].
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RgsaddleDescriptorSpec {
+    /// Descriptor family (`RGSADDLE_DESC_SOAP`, `RGSADDLE_DESC_ACE`,
+    /// `RGSADDLE_DESC_MORSE_PAIR`, or `RGSADDLE_DESC_INV_DIST`).
+    pub kind: i32,
+    /// Number of radial basis functions (`SOAP` / `ACE`).
+    pub max_radial: u32,
+    /// Maximum angular momentum `l_max` (`SOAP` / `ACE`).
+    pub max_angular: u32,
+    /// L-BFGS history depth (`0` selects FIRE 2.0; default `10`).
+    pub lbfgs_history: u32,
+    /// Radial cutoff in angstrom (`SOAP` / `ACE`).
+    pub cutoff: f64,
+    /// Gaussian atomic density width in angstrom (`SOAP` / `ACE`).
+    pub gaussian_width: f64,
+    /// Morse exponential range parameter in inverse angstrom (`MORSE_PAIR`).
+    pub morse_alpha: f64,
+    /// Non-zero to enable scale-normalized Tikhonov damping (`1` recommended).
+    pub scale_normalized_damping: u8,
+    /// Non-zero to aggregate SOAP/ACE by per-atom mean instead of per-atom concatenation.
+    pub mean_aggregation: u8,
+    /// Explicit padding bytes (must be zero).
+    pub _pad0: [u8; 6],
+}
 
 /// Wire configuration for [`rgsaddle_descriptor_band_create_from_ini`].
 #[repr(C)]
@@ -133,6 +172,147 @@ impl BandSurface for CCallbackSurface {
     }
 }
 
+fn metric_from_c(c: &RgsaddleDescriptorBandConfig) -> DescriptorMetricConfig {
+    DescriptorMetricConfig {
+        damping: c.damping,
+        manifold_tangent_projection: c.manifold_tangent_projection != 0,
+        energy_weighted_springs: c.energy_weighted_springs != 0,
+        spring_k: c.spring_k,
+        k_min: c.k_min,
+        k_max: c.k_max,
+        climbing_image: c.climbing_image != 0,
+        ci_trigger_force: c.ci_trigger_force,
+        trust_radius: c.trust_radius,
+        max_move: c.max_move,
+        force_tol: c.force_tol,
+        remove_translation: c.remove_translation != 0,
+        step_size: c.step_size,
+    }
+}
+
+/// Create a Riemannian descriptor-space NEB session from a typed descriptor specification
+/// (`SOAP`, `ACE`, `MorsePair`, or `InvDist`) without requiring Cap'n Proto at build time.
+///
+/// # Safety
+///
+/// `cfg`, `spec`, `positions`, and `out_band` must be valid non-null pointers.
+/// `atomic_numbers` (if non-null) must have length `n_atoms`, `cell` (if non-null)
+/// must have length 9, and `fixed_atoms` (if non-null) must have length `n_atoms`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_descriptor_band_create(
+    cfg: *const RgsaddleDescriptorBandConfig,
+    spec: *const RgsaddleDescriptorSpec,
+    n_images: i64,
+    n_atoms: i64,
+    positions: *const f64,
+    atomic_numbers: *const u32,
+    cell: *const f64,
+    fixed_atoms: *const u8,
+    out_band: *mut *mut RgsaddleDescriptorBand,
+) -> RgsaddleStatus {
+    if cfg.is_null() || spec.is_null() || positions.is_null() || out_band.is_null() {
+        return RGSADDLE_INVALID_PARAMETER;
+    }
+    if n_images < 3 || n_atoms < 1 {
+        return RGSADDLE_INVALID_PARAMETER;
+    }
+    let c = unsafe { &*cfg };
+    if c.version.major != RGSADDLE_ABI_MAJOR {
+        return RGSADDLE_ABI_MISMATCH;
+    }
+    let sp = unsafe { &*spec };
+    let metric = metric_from_c(c);
+    let n_img = n_images as usize;
+    let n_at = n_atoms as usize;
+    let n_dof = 3 * n_at;
+    let pos_slice = unsafe { slice::from_raw_parts(positions, n_img * n_dof) };
+    let Ok(pos_arr) = Array2::from_shape_vec((n_img, n_dof), pos_slice.to_vec()) else {
+        return RGSADDLE_INVALID_PARAMETER;
+    };
+    let z = if atomic_numbers.is_null() {
+        None
+    } else {
+        Some(unsafe { slice::from_raw_parts(atomic_numbers, n_at) }.to_vec())
+    };
+    let mut vocab = z.clone().unwrap_or_else(|| vec![1]);
+    vocab.sort_unstable();
+    vocab.dedup();
+    let agg = if sp.mean_aggregation != 0 {
+        Aggregation::SystemMean
+    } else {
+        Aggregation::PerAtom
+    };
+    let cell_opt = if cell.is_null() {
+        None
+    } else {
+        let cs = unsafe { slice::from_raw_parts(cell, 9) };
+        Some(Cell([
+            [cs[0], cs[1], cs[2]],
+            [cs[3], cs[4], cs[5]],
+            [cs[6], cs[7], cs[8]],
+        ]))
+    };
+    let opt = match sp.kind {
+        RGSADDLE_DESC_SOAP => DescriptorSpaceOptimizer::from_soap(
+            SoapConfig {
+                cutoff: sp.cutoff,
+                max_radial: sp.max_radial as usize,
+                max_angular: sp.max_angular as usize,
+                gaussian_width: sp.gaussian_width,
+                species_vocab: vocab,
+                aggregation: agg,
+                ..Default::default()
+            },
+            metric,
+        ),
+        RGSADDLE_DESC_ACE => DescriptorSpaceOptimizer::from_ace(
+            AceConfig {
+                cutoff: sp.cutoff,
+                max_radial: sp.max_radial as usize,
+                max_angular: sp.max_angular as usize,
+                gaussian_width: sp.gaussian_width,
+                species_vocab: vocab,
+                aggregation: agg,
+                ..Default::default()
+            },
+            metric,
+        ),
+        RGSADDLE_DESC_MORSE_PAIR => DescriptorSpaceOptimizer::from_morse_pair(
+            MorsePairConfig {
+                alpha: sp.morse_alpha,
+                ..Default::default()
+            },
+            metric,
+        ),
+        RGSADDLE_DESC_INV_DIST => {
+            DescriptorSpaceOptimizer::from_inv_dist(InverseDistanceConfig::default(), metric)
+        }
+        _ => return RGSADDLE_INVALID_PARAMETER,
+    };
+    let opt = match opt {
+        Ok(o) => o,
+        Err(e) => return status_of(&e),
+    };
+    let mut sess = match opt.build_band(pos_arr, z, cell_opt) {
+        Ok(s) => s
+            .with_lbfgs_history(sp.lbfgs_history as usize)
+            .with_scale_normalized_damping(sp.scale_normalized_damping != 0),
+        Err(e) => return status_of(&e),
+    };
+    if !fixed_atoms.is_null() {
+        let mask_u8 = unsafe { slice::from_raw_parts(fixed_atoms, n_at) };
+        let mask_bool: Vec<bool> = mask_u8.iter().map(|&v| v != 0).collect();
+        sess = match sess.with_frozen_atoms(&mask_bool) {
+            Ok(s) => s,
+            Err(e) => return status_of(&e),
+        };
+    }
+    unsafe {
+        *out_band = Box::into_raw(Box::new(RgsaddleDescriptorBand { inner: sess }));
+    }
+    RGSADDLE_OK
+}
+
 /// Create a Riemannian descriptor-space NEB session from a framed binary Cap'n Proto
 /// `DescriptorPlanConfig` message (`rgdesc.capnp`).
 ///
@@ -140,6 +320,7 @@ impl BandSurface for CCallbackSurface {
 ///
 /// `cfg`, `capnp_bytes`, and `positions` must be valid non-null pointers. `atomic_numbers`
 /// (if non-null) must have length `n_atoms`, and `cell` (if non-null) must have length 9.
+#[cfg(feature = "descriptor")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rgsaddle_descriptor_band_create_from_capnp(
     cfg: *const RgsaddleDescriptorBandConfig,
@@ -283,6 +464,29 @@ pub unsafe extern "C" fn rgsaddle_descriptor_band_positions(
     for (d, s) in dst.iter_mut().zip(pos.iter()) {
         *d = *s;
     }
+    RGSADDLE_OK
+}
+
+/// Copy most recent band energies (`n_images`) into `out_energies`.
+///
+/// # Safety
+///
+/// `band` must be live and `out_energies` must point to at least `len` doubles.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_descriptor_band_energies(
+    band: *const RgsaddleDescriptorBand,
+    out_energies: *mut f64,
+    len: usize,
+) -> RgsaddleStatus {
+    if band.is_null() || out_energies.is_null() {
+        return RGSADDLE_INVALID_PARAMETER;
+    }
+    let ene = unsafe { (*band).inner.energies() };
+    if len != ene.len() {
+        return RGSADDLE_INVALID_PARAMETER;
+    }
+    let dst = unsafe { slice::from_raw_parts_mut(out_energies, len) };
+    dst.copy_from_slice(ene);
     RGSADDLE_OK
 }
 

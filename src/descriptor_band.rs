@@ -16,16 +16,40 @@ use std::sync::{Arc, Mutex};
 
 use minimage::Cell as MinimageCell;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, s};
+#[cfg(feature = "descriptor")]
 use rgdesc_conf::{ResolvedDescriptorConf, build_descriptor, from_capnp_bytes};
 use rgdesc_core::{
-    AceConfig, AceDescriptor, CellSpec, Descriptor, PullbackConfig, PullbackConstraints,
-    SoapConfig, SoapDescriptor, SystemView, regularized_pullback,
+    AceConfig, AceDescriptor, CellSpec, Descriptor, InverseDistanceConfig,
+    InverseDistanceDescriptor, MorsePairConfig, MorsePairDescriptor, PullbackConfig,
+    PullbackConstraints, SoapConfig, SoapDescriptor, SystemView, regularized_pullback,
 };
 use rgmin::{Accept, Control, FireKind, Method, Oracle, RigidMode, RigidRequest, RigidWorkspace, Solver};
+use rgsafemath_core::{Sum2, dot2};
 
 use crate::band::{BandSurface, Cell, lock_guard};
 use crate::error::SaddleError;
 use crate::geodesic::GeodesicChart;
+
+/// Compensated inner product via `rgsafemath_core` (SIMD `dot2` on contiguous
+/// slices, `Sum2` FMA accumulation for strided views).
+#[inline]
+fn safe_dot(a: ArrayView1<'_, f64>, b: ArrayView1<'_, f64>) -> f64 {
+    if let (Some(sa), Some(sb)) = (a.as_slice(), b.as_slice()) {
+        dot2(sa, sb)
+    } else {
+        let mut acc = Sum2::new();
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            acc.add_prod(x, y);
+        }
+        acc.value()
+    }
+}
+
+/// Compensated Euclidean norm via [`safe_dot`].
+#[inline]
+fn safe_norm(a: ArrayView1<'_, f64>) -> f64 {
+    safe_dot(a, a).max(0.0).sqrt()
+}
 
 /// Converts an `rgsaddle::Cell` into an `rgdesc_core::CellSpec`.
 fn cell_to_spec(cell: Option<&Cell>) -> CellSpec {
@@ -355,11 +379,12 @@ impl DescriptorBandState {
         let mut energies = vec![0.0; n_images];
         energies[0] = ep.e_start;
         energies[n_images - 1] = ep.e_end;
-        let mut sum_energy = 0.0;
+        let mut sum_energy_acc = Sum2::new();
         for idx in 0..n_int {
             energies[idx + 1] = int_e[idx];
-            sum_energy += int_e[idx];
+            sum_energy_acc.add(int_e[idx]);
         }
+        let sum_energy = sum_energy_acc.value();
 
         // Evaluate descriptors p_i and analytic Jacobians J_i ONLY on interior images.
         let mut descs: Vec<Array1<f64>> = Vec::with_capacity(n_images);
@@ -409,7 +434,7 @@ impl DescriptorBandState {
         let mut arc_lengths = Vec::with_capacity(n_images - 1);
         for i in 0..(n_images - 1) {
             let diff = &descs[i + 1] - &descs[i];
-            arc_lengths.push(diff.dot(&diff).sqrt());
+            arc_lengths.push(safe_norm(diff.view()));
         }
         let e_max = energies.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let e_ref = energies[0].max(energies[n_images - 1]);
@@ -464,7 +489,7 @@ impl DescriptorBandState {
                     &dp_plus * de_min + &dp_minus * de_max
                 }
             };
-            let tau_p_norm = tau_p.dot(&tau_p).sqrt();
+            let tau_p_norm = safe_norm(tau_p.view());
             if tau_p_norm > 1e-15 {
                 tau_p /= tau_p_norm;
             }
@@ -472,16 +497,16 @@ impl DescriptorBandState {
             // Scale-normalized Tikhonov damping so G_lambda = J^T J + lambda_eff I has
             // descriptor-scale-invariant conditioning across SOAP, ACE, Morse, and InvDist.
             let eff_damping = if self.scale_normalized_damping {
-                let mut frob2 = 0.0;
+                let mut frob2 = Sum2::new();
                 for c in 0..n_dof {
                     if !self.frozen_coordinates[c] {
                         for r in 0..d {
                             let v = j_mat[[r, c]];
-                            frob2 += v * v;
+                            frob2.add_prod(v, v);
                         }
                     }
                 }
-                self.config.damping * (frob2 / n_free).max(1e-12)
+                self.config.damping * (frob2.value().max(0.0) / n_free).max(1e-12)
             } else {
                 self.config.damping
             };
@@ -505,14 +530,14 @@ impl DescriptorBandState {
             // Optional manifold-tangent projection onto col(J_i): tau_p_proj = J_i * dx_tan
             if self.config.manifold_tangent_projection {
                 let proj = j_mat.dot(&pb_tan.step);
-                let proj_norm = proj.dot(&proj).sqrt();
+                let proj_norm = safe_norm(proj.view());
                 if proj_norm > 1e-15 {
                     tau_p = proj / proj_norm;
                 }
             }
 
             let mut tau_r = pb_tan.step;
-            let tau_r_norm = tau_r.dot(&tau_r).sqrt();
+            let tau_r_norm = safe_norm(tau_r.view());
             if tau_r_norm > 1e-15 {
                 tau_r /= tau_r_norm;
             }
@@ -561,7 +586,7 @@ impl DescriptorBandState {
                     rigid_ws.project(slice, &req);
                 }
             }
-            let tau_int_norm = tau_int.dot(&tau_int).sqrt();
+            let tau_int_norm = safe_norm(tau_int.view());
             if tau_int_norm > 1e-15 {
                 tau_int /= tau_int_norm;
             }
@@ -569,10 +594,10 @@ impl DescriptorBandState {
             if tau_r_norm <= 1e-15 {
                 tau_r = tau_int;
             } else if tau_int_norm > 1e-15 {
-                let dp_p_n = dp_plus.dot(&dp_plus).sqrt();
-                let dp_m_n = dp_minus.dot(&dp_minus).sqrt();
+                let dp_p_n = safe_norm(dp_plus.view());
+                let dp_m_n = safe_norm(dp_minus.view());
                 let cos_fold = if dp_p_n > 1e-15 && dp_m_n > 1e-15 {
-                    dp_plus.dot(&dp_minus) / (dp_p_n * dp_m_n)
+                    safe_dot(dp_plus.view(), dp_minus.view()) / (dp_p_n * dp_m_n)
                 } else {
                     -1.0
                 };
@@ -585,13 +610,14 @@ impl DescriptorBandState {
                 //      path chord (|tau_r . tau_int| <= 0.15).
                 // At all regular path points w == 1.0 (100% pure Riemannian pullback).
                 let fold_w = ((cos_fold + 0.5) / 0.5).clamp(0.0, 1.0);
-                let align = tau_r.dot(&tau_int).abs();
+                let dot_align = safe_dot(tau_r.view(), tau_int.view());
+                let align = dot_align.abs();
                 let align_w = ((align - 0.15) / 0.35).clamp(0.0, 1.0);
                 let w = fold_w * align_w;
                 if w < 1.0 {
-                    let sign = if tau_r.dot(&tau_int) < 0.0 { -1.0 } else { 1.0 };
+                    let sign = if dot_align < 0.0 { -1.0 } else { 1.0 };
                     let blended = &tau_r * (sign * w) + &tau_int * (1.0 - w);
-                    let b_norm = blended.dot(&blended).sqrt();
+                    let b_norm = safe_norm(blended.view());
                     if b_norm > 1e-15 {
                         tau_r = blended / b_norm;
                     } else {
@@ -607,7 +633,7 @@ impl DescriptorBandState {
                     f_phys[c] = 0.0;
                 }
             }
-            let f_dot_tau = f_phys.dot(&tau_r);
+            let f_dot_tau = safe_dot(f_phys.view(), tau_r.view());
 
             let f_total = if ci_idx == Some(i) {
                 &f_phys - &(&tau_r * (2.0 * f_dot_tau))
@@ -618,7 +644,7 @@ impl DescriptorBandState {
                 // Exact Riemannian natural-gradient spring along tau_r:
                 //   F_spring = [||J_i tau_r|| / (||J_i tau_r||^2 + lambda_eff)] * (k_+ d_+ - k_- d_-) * tau_r
                 let j_tau = j_mat.dot(&tau_r);
-                let j_tau_sq = j_tau.dot(&j_tau);
+                let j_tau_sq = safe_dot(j_tau.view(), j_tau.view()).max(0.0);
                 let j_tau_norm = j_tau_sq.sqrt();
                 let spring_cart = spring_mag * j_tau_norm / (j_tau_sq + eff_damping);
                 let f_spring_par = &tau_r * spring_cart;
@@ -822,6 +848,12 @@ impl DescriptorBandSession {
     #[must_use]
     pub fn positions(&self) -> ArrayView2<'_, f64> {
         self.positions.view()
+    }
+
+    /// Borrow most recent band energies (`[n_images]`, endpoints included).
+    #[must_use]
+    pub fn energies(&self) -> &[f64] {
+        &self.energies
     }
 
     /// Number of images along the band (including fixed endpoints).
@@ -1035,11 +1067,45 @@ impl DescriptorSpaceOptimizer {
         })
     }
 
+    /// Construct from an explicit [`MorsePairConfig`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaddleError::Invalid`] if the Morse-pair configuration is invalid.
+    pub fn from_morse_pair(
+        cfg: MorsePairConfig,
+        metric: DescriptorMetricConfig,
+    ) -> Result<Self, SaddleError> {
+        let desc =
+            MorsePairDescriptor::new(cfg).map_err(|e| SaddleError::Invalid(e.to_string()))?;
+        Ok(Self {
+            descriptor: Arc::new(desc),
+            metric,
+        })
+    }
+
+    /// Construct from an explicit [`InverseDistanceConfig`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaddleError::Invalid`] if the inverse-distance configuration is invalid.
+    pub fn from_inv_dist(
+        cfg: InverseDistanceConfig,
+        metric: DescriptorMetricConfig,
+    ) -> Result<Self, SaddleError> {
+        let desc = InverseDistanceDescriptor::new(cfg);
+        Ok(Self {
+            descriptor: Arc::new(desc),
+            metric,
+        })
+    }
+
     /// Construct from a framed binary Cap'n Proto `DescriptorPlanConfig` (`rgdesc.capnp`).
     ///
     /// # Errors
     ///
     /// Returns [`SaddleError::Invalid`] if Cap'n Proto decoding or descriptor construction fails.
+    #[cfg(feature = "descriptor")]
     pub fn from_capnp_bytes(
         bytes: &[u8],
         metric: DescriptorMetricConfig,
@@ -1053,6 +1119,7 @@ impl DescriptorSpaceOptimizer {
     /// # Errors
     ///
     /// Returns [`SaddleError::Invalid`] if descriptor construction fails.
+    #[cfg(feature = "descriptor")]
     pub fn from_resolved(
         resolved: ResolvedDescriptorConf,
         metric: DescriptorMetricConfig,
@@ -1154,12 +1221,15 @@ mod tests {
 
     #[test]
     fn descriptor_chart_geodesic_and_riemannian_band_converge_hcn_saddle() {
-        let mut conf = ResolvedDescriptorConf::default();
-        conf.soap.cutoff = 5.0;
-        conf.soap.max_radial = 3;
-        conf.soap.max_angular = 2;
-        conf.soap.gaussian_width = 0.35;
-        let wire = rgdesc_conf::to_capnp_bytes(&conf).unwrap();
+        let soap_cfg = SoapConfig {
+            cutoff: 5.0,
+            max_radial: 3,
+            max_angular: 2,
+            gaussian_width: 0.35,
+            species_vocab: vec![1, 6, 7],
+            aggregation: rgdesc_core::Aggregation::PerAtom,
+            ..Default::default()
+        };
         let metric = DescriptorMetricConfig {
             damping: 1e-3,
             manifold_tangent_projection: true,
@@ -1172,7 +1242,7 @@ mod tests {
             remove_translation: false,
             ..Default::default()
         };
-        let opt = DescriptorSpaceOptimizer::from_capnp_bytes(&wire, metric).unwrap();
+        let opt = DescriptorSpaceOptimizer::from_soap(soap_cfg, metric).unwrap();
         let z = Some(vec![1u32, 6, 7]);
 
         let n_img = 7usize;
