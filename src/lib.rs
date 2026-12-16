@@ -233,7 +233,7 @@ pub use solid_prefactor::{
     JointHessian, JointHessianConfig, JointVineyard, JointVineyardConfig, joint_hessian,
     joint_vineyard_prefactor,
 };
-pub use spring::SpringKind;
+pub use spring::{EnergyReference, SpringKind};
 pub use ssneb::{SolidImage, SolidNeb, joint_coordinate};
 pub use stats::EquilibrationReport;
 pub use stencil::{

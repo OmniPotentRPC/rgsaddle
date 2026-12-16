@@ -31,6 +31,10 @@ use rgsafemath_core::{Sum2, dot2};
 use crate::band::{BandSurface, Cell, lock_guard};
 use crate::error::SaddleError;
 use crate::geodesic::GeodesicChart;
+use crate::projection::dneb_component;
+use crate::reparam::{Spline, SplineEnds};
+use crate::spring::{EnergyReference, energy_weighted_constants_from};
+use crate::tangent::TangentKind;
 
 /// Compensated inner product via `rgsafemath_core` (SIMD `dot2` on contiguous
 /// slices, `Sum2` FMA accumulation for strided views).
@@ -193,10 +197,16 @@ impl GeodesicChart for DescriptorChart {
 pub struct DescriptorMetricConfig {
     /// Positive Tikhonov damping \(\lambda\) in \(G_\lambda = J^T J + \lambda I\).
     pub damping: f64,
+    /// Descriptor-space tangent rule (`Simple`, `Improved`, or `Spline` not-a-knot cubic).
+    pub tangent: TangentKind,
     /// Project descriptor-space tangents onto the realizable manifold subspace \(\operatorname{col}(J_i)\).
     pub manifold_tangent_projection: bool,
     /// Use energy-weighted descriptor-space spring constants between `k_min` and `k_max`.
     pub energy_weighted_springs: bool,
+    /// Endpoint reference for energy-weighted descriptor springs (`HigherEndpoint` or `LowerEndpoint`).
+    pub energy_reference: EnergyReference,
+    /// Add Trygubenko-Wales (2004) doubly-nudged orthogonal descriptor spring force.
+    pub doubly_nudged: bool,
     /// Uniform descriptor-space spring constant (used when `energy_weighted_springs` is `false`).
     pub spring_k: f64,
     /// Minimum spring constant for energy-weighted descriptor springs.
@@ -223,8 +233,11 @@ impl Default for DescriptorMetricConfig {
     fn default() -> Self {
         Self {
             damping: 1e-3,
+            tangent: TangentKind::Improved,
             manifold_tangent_projection: true,
             energy_weighted_springs: true,
+            energy_reference: EnergyReference::HigherEndpoint,
+            doubly_nudged: false,
             spring_k: 5.0,
             k_min: 1.0,
             k_max: 10.0,
@@ -440,23 +453,63 @@ impl DescriptorBandState {
             .collect();
         let has_frozen = self.frozen_coordinates.iter().any(|&f| f);
 
-        // Descriptor-space arc lengths & energy-weighted spring constants.
+        // Descriptor-space arc lengths & modular spring constants (Uniform or EnergyWeighted).
         let mut arc_lengths = Vec::with_capacity(n_images - 1);
         for i in 0..(n_images - 1) {
             let diff = &descs[i + 1] - &descs[i];
             arc_lengths.push(safe_norm(diff.view()));
         }
-        let e_max = energies.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let e_ref = energies[0].max(energies[n_images - 1]);
-        let mut spring_ks = vec![self.config.spring_k; n_images - 1];
-        if self.config.energy_weighted_springs {
-            let denom = (e_max - e_ref).max(1e-12);
-            for i in 0..(n_images - 1) {
-                let e_seg = energies[i].max(energies[i + 1]);
-                let alpha = ((e_max - e_seg) / denom).clamp(0.0, 1.0);
-                spring_ks[i] = self.config.k_max - (self.config.k_max - self.config.k_min) * alpha;
-            }
-        }
+        let spring_ks = if self.config.energy_weighted_springs {
+            let e_arr = Array1::from_vec(energies.clone());
+            energy_weighted_constants_from(
+                e_arr.view(),
+                self.config.k_min,
+                self.config.k_max,
+                self.config.energy_reference,
+            )
+        } else {
+            vec![self.config.spring_k; n_images - 1]
+        };
+
+        // Optional Makri-Ortner-Kermode (2019) not-a-knot cubic spline tangents in descriptor space.
+        let desc_spline_tangents: Option<Vec<Array1<f64>>> =
+            if self.config.tangent == TangentKind::Spline {
+                let mut s_knots = vec![0.0_f64; n_images];
+                let mut acc = 0.0_f64;
+                for i in 1..n_images {
+                    acc += arc_lengths[i - 1];
+                    s_knots[i] = acc;
+                }
+                let mut strictly_inc = false;
+                if acc.is_finite() && acc > 1e-15 {
+                    for v in &mut s_knots {
+                        *v /= acc;
+                    }
+                    strictly_inc = s_knots.windows(2).all(|w| w[1] > w[0]);
+                }
+                if strictly_inc {
+                    let mut p_mat = Array2::<f64>::zeros((n_images, d));
+                    for (i, p) in descs.iter().enumerate() {
+                        p_mat.row_mut(i).assign(p);
+                    }
+                    Spline::new(&s_knots, &p_mat, SplineEnds::NotAKnot)
+                        .ok()
+                        .map(|sp| {
+                            s_knots
+                                .iter()
+                                .map(|&s| {
+                                    sp.sample(s)
+                                        .map(|smp| smp.first)
+                                        .unwrap_or_else(|_| Array1::zeros(d))
+                                })
+                                .collect()
+                        })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
 
         // Highest-energy interior image for optional climbing-image lock.
         let mut peak_idx = 1usize;
@@ -485,18 +538,45 @@ impl DescriptorBandState {
             let e_curr = energies[i];
             let e_next = energies[i + 1];
 
-            // Henkelman-Jónsson improved tangent in descriptor space.
-            let mut tau_p = if e_next > e_curr && e_curr > e_prev {
-                dp_plus.clone()
-            } else if e_prev > e_curr && e_curr > e_next {
-                dp_minus.clone()
-            } else {
-                let de_max = (e_next - e_curr).abs().max((e_prev - e_curr).abs());
-                let de_min = (e_next - e_curr).abs().min((e_prev - e_curr).abs());
-                if e_next > e_prev {
-                    &dp_plus * de_max + &dp_minus * de_min
-                } else {
-                    &dp_plus * de_min + &dp_minus * de_max
+            // Modular descriptor-space tangent: Simple, Improved (Henkelman-Jonsson), or Spline (Makri-Ortner-Kermode).
+            let mut tau_p = match self.config.tangent {
+                TangentKind::Simple => dp_plus.clone(),
+                TangentKind::Spline => {
+                    if let Some(ref sp_tans) = desc_spline_tangents {
+                        let t = sp_tans[i].clone();
+                        if safe_norm(t.view()) > 1e-15 {
+                            t
+                        } else {
+                            dp_plus.clone()
+                        }
+                    } else if e_next > e_curr && e_curr > e_prev {
+                        dp_plus.clone()
+                    } else if e_prev > e_curr && e_curr > e_next {
+                        dp_minus.clone()
+                    } else {
+                        let de_max = (e_next - e_curr).abs().max((e_prev - e_curr).abs());
+                        let de_min = (e_next - e_curr).abs().min((e_prev - e_curr).abs());
+                        if e_next > e_prev {
+                            &dp_plus * de_max + &dp_minus * de_min
+                        } else {
+                            &dp_plus * de_min + &dp_minus * de_max
+                        }
+                    }
+                }
+                TangentKind::Improved => {
+                    if e_next > e_curr && e_curr > e_prev {
+                        dp_plus.clone()
+                    } else if e_prev > e_curr && e_curr > e_next {
+                        dp_minus.clone()
+                    } else {
+                        let de_max = (e_next - e_curr).abs().max((e_prev - e_curr).abs());
+                        let de_min = (e_next - e_curr).abs().min((e_prev - e_curr).abs());
+                        if e_next > e_prev {
+                            &dp_plus * de_max + &dp_minus * de_min
+                        } else {
+                            &dp_plus * de_min + &dp_minus * de_max
+                        }
+                    }
                 }
             };
             let tau_p_norm = safe_norm(tau_p.view());
@@ -658,7 +738,23 @@ impl DescriptorBandState {
                 let j_tau_norm = j_tau_sq.sqrt();
                 let spring_cart = spring_mag * j_tau_norm / (j_tau_sq + eff_damping);
                 let f_spring_par = &tau_r * spring_cart;
-                &f_perp + &f_spring_par
+                if self.config.doubly_nudged {
+                    // Trygubenko-Wales (2004) doubly-nudged orthogonal descriptor spring pulled back via G_lambda^{-1} J_i^T.
+                    let f_spring_desc = &dp_plus * spring_ks[i] - &dp_minus * spring_ks[i - 1];
+                    let dneb_pb = regularized_pullback(
+                        j_mat.view(),
+                        f_spring_desc.view(),
+                        unit_weights.view(),
+                        None,
+                        &constraints,
+                        pb_cfg,
+                    )
+                    .map_err(|e| SaddleError::Invalid(e.to_string()))?;
+                    let f_dneb = dneb_component(dneb_pb.step.view(), tau_r.view(), f_perp.view());
+                    &f_perp + &f_spring_par + &f_dneb
+                } else {
+                    &f_perp + &f_spring_par
+                }
             };
 
             let base = idx * n_dof;
@@ -1292,5 +1388,70 @@ mod tests {
             (peak_e - 1.5).abs() < 2e-2,
             "climbing image missed analytical saddle energy 1.5: got {peak_e}"
         );
+    }
+
+    #[test]
+    fn descriptor_band_supports_modular_tangents_springs_and_dneb() {
+        let soap_cfg = SoapConfig {
+            cutoff: 4.5,
+            max_radial: 3,
+            max_angular: 2,
+            gaussian_width: 0.35,
+            species_vocab: vec![1, 6, 7],
+            aggregation: rgdesc_core::Aggregation::PerAtom,
+            ..Default::default()
+        };
+        let z = Some(vec![1u32, 6, 7]);
+        let n_img = 7usize;
+        let mut init = Array2::<f64>::zeros((n_img, 9));
+        for i in 0..n_img {
+            let theta = std::f64::consts::PI * (1.0 - (i as f64) / ((n_img - 1) as f64));
+            init[[i, 0]] = 0.58 + 1.65 * theta.cos();
+            init[[i, 1]] = 1.65 * theta.sin() + 0.25 * (theta.sin()).powi(2);
+            init[[i, 2]] = 0.0;
+            init[[i, 3]] = 0.0;
+            init[[i, 6]] = 1.16;
+        }
+
+        let variants = [
+            (TangentKind::Simple, EnergyReference::HigherEndpoint, false),
+            (TangentKind::Spline, EnergyReference::HigherEndpoint, false),
+            (TangentKind::Improved, EnergyReference::LowerEndpoint, false),
+            (TangentKind::Improved, EnergyReference::HigherEndpoint, true),
+        ];
+        for (tangent, energy_reference, doubly_nudged) in variants {
+            let metric = DescriptorMetricConfig {
+                damping: 1e-3,
+                tangent,
+                manifold_tangent_projection: true,
+                energy_weighted_springs: true,
+                energy_reference,
+                doubly_nudged,
+                climbing_image: true,
+                ci_trigger_force: 1.0,
+                force_tol: 5e-3,
+                max_move: 0.08,
+                step_size: 0.02,
+                remove_translation: false,
+                ..Default::default()
+            };
+            let opt = DescriptorSpaceOptimizer::from_soap(soap_cfg.clone(), metric).unwrap();
+            let mut sess = opt.build_band(init.clone(), z.clone(), None).unwrap();
+            let rep = sess.run(&HcnIsomerSurface, 800).unwrap();
+            assert!(
+                rep.converged,
+                "variant ({tangent:?}, {energy_reference:?}, dneb={doubly_nudged}) failed: max_f={}",
+                rep.max_force
+            );
+            let peak_e = rep
+                .energies
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert!(
+                (peak_e - 1.5).abs() < 3e-2,
+                "variant ({tangent:?}, {energy_reference:?}, dneb={doubly_nudged}) saddle={peak_e}"
+            );
+        }
     }
 }

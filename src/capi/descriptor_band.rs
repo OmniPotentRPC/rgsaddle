@@ -185,6 +185,7 @@ fn metric_from_c(c: &RgsaddleDescriptorBandConfig) -> DescriptorMetricConfig {
         force_tol: c.force_tol,
         remove_translation: c.remove_translation != 0,
         step_size: c.step_size,
+        ..DescriptorMetricConfig::default()
     }
 }
 
@@ -361,6 +362,7 @@ pub unsafe extern "C" fn rgsaddle_descriptor_band_create_from_capnp(
         force_tol: c.force_tol,
         remove_translation: c.remove_translation != 0,
         step_size: c.step_size,
+        ..DescriptorMetricConfig::default()
     };
     let n_img = n_images as usize;
     let n_at = n_atoms as usize;
