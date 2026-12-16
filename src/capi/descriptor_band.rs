@@ -17,9 +17,7 @@ use crate::descriptor_band::{
     DescriptorBandSession, DescriptorMetricConfig, DescriptorSpaceOptimizer,
 };
 use crate::error::SaddleError;
-use rgdesc_core::{
-    AceConfig, Aggregation, InverseDistanceConfig, MorsePairConfig, SoapConfig,
-};
+use rgdesc_core::{AceConfig, Aggregation, InverseDistanceConfig, MorsePairConfig, SoapConfig};
 
 /// Descriptor family discriminant for [`RgsaddleDescriptorSpec`].
 pub const RGSADDLE_DESC_SOAP: i32 = 0;

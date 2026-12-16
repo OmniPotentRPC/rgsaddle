@@ -23,7 +23,9 @@ use rgdesc_core::{
     InverseDistanceDescriptor, MorsePairConfig, MorsePairDescriptor, PullbackConfig,
     PullbackConstraints, SoapConfig, SoapDescriptor, SystemView, regularized_pullback,
 };
-use rgmin::{Accept, Control, FireKind, Method, Oracle, RigidMode, RigidRequest, RigidWorkspace, Solver};
+use rgmin::{
+    Accept, Control, FireKind, Method, Oracle, RigidMode, RigidRequest, RigidWorkspace, Solver,
+};
 use rgsafemath_core::{Sum2, dot2};
 
 use crate::band::{BandSurface, Cell, lock_guard};
@@ -374,7 +376,11 @@ impl DescriptorBandState {
         // Evaluate surface ONLY on the n_int interior images (endpoints are cached).
         let mut int_e = Array1::<f64>::zeros(n_int);
         let mut int_g = Array2::<f64>::zeros((n_int, n_dof));
-        surface.eval(band_pos.slice(s![1..(n_images - 1), ..]), &mut int_e, &mut int_g)?;
+        surface.eval(
+            band_pos.slice(s![1..(n_images - 1), ..]),
+            &mut int_e,
+            &mut int_g,
+        )?;
 
         let mut energies = vec![0.0; n_images];
         energies[0] = ep.e_start;
@@ -427,7 +433,11 @@ impl DescriptorBandState {
                 periodic
             }
         };
-        let frozen_u8: Vec<u8> = self.frozen_coordinates.iter().map(|&f| u8::from(f)).collect();
+        let frozen_u8: Vec<u8> = self
+            .frozen_coordinates
+            .iter()
+            .map(|&f| u8::from(f))
+            .collect();
         let has_frozen = self.frozen_coordinates.iter().any(|&f| f);
 
         // Descriptor-space arc lengths & energy-weighted spring constants.
@@ -920,12 +930,9 @@ impl DescriptorBandSession {
             && curr.max_force <= self.state.config.ci_trigger_force
         {
             self.climbing_armed = true;
-            curr = self.state.assemble_interior(
-                surface,
-                self.positions.view(),
-                x.view(),
-                true,
-            )?;
+            curr = self
+                .state
+                .assemble_interior(surface, self.positions.view(), x.view(), true)?;
         }
 
         self.energies.clone_from(&curr.energies);
@@ -1263,8 +1270,8 @@ mod tests {
             .with_max_iterations(10)
             .with_max_images(n_img)
             .with_bound_samples(4);
-        let (geo_path, geo_rep) = geodesic_path(init.view(), &chart, &gcfg)
-            .expect("SOAP geodesic_path should succeed");
+        let (geo_path, geo_rep) =
+            geodesic_path(init.view(), &chart, &gcfg).expect("SOAP geodesic_path should succeed");
         assert!(geo_rep.length.is_finite() && geo_rep.length > 0.0);
         assert_eq!(geo_path.ncols(), 9);
 

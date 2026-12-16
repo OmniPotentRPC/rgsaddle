@@ -189,19 +189,32 @@ fn descriptor_band_respects_frozen_atoms_and_scale_invariance() {
 
     // Freeze C (atom 1) and N (atom 2); only H (atom 0) moves.
     let frozen = [false, true, true];
-    let mut s1 = DescriptorBandSession::new(d1, metric.clone(), init.clone(), Some(vec![1, 6, 7]), None)
-        .unwrap()
-        .with_frozen_atoms(&frozen)
-        .unwrap();
-    let mut s100 = DescriptorBandSession::new(d100, metric.clone(), init.clone(), Some(vec![1, 6, 7]), None)
-        .unwrap()
-        .with_frozen_atoms(&frozen)
-        .unwrap();
+    let mut s1 =
+        DescriptorBandSession::new(d1, metric.clone(), init.clone(), Some(vec![1, 6, 7]), None)
+            .unwrap()
+            .with_frozen_atoms(&frozen)
+            .unwrap();
+    let mut s100 = DescriptorBandSession::new(
+        d100,
+        metric.clone(),
+        init.clone(),
+        Some(vec![1, 6, 7]),
+        None,
+    )
+    .unwrap()
+    .with_frozen_atoms(&frozen)
+    .unwrap();
 
     let r1 = s1.run(&HcnIsomerSurface, 400).unwrap();
     let r100 = s100.run(&HcnIsomerSurface, 400).unwrap();
-    assert!(r1.converged && r100.converged, "both scaled bands must converge");
-    assert_eq!(r1.steps, r100.steps, "scale-normalized Riemannian NEB must be strictly scale-invariant");
+    assert!(
+        r1.converged && r100.converged,
+        "both scaled bands must converge"
+    );
+    assert_eq!(
+        r1.steps, r100.steps,
+        "scale-normalized Riemannian NEB must be strictly scale-invariant"
+    );
     for i in 0..n_img {
         for c in 3..9 {
             assert_eq!(s1.positions()[[i, c]], init[[i, c]], "frozen atom moved!");
@@ -215,7 +228,8 @@ fn descriptor_band_respects_frozen_atoms_and_scale_invariance() {
     }
 
     // Verify rgmin FIRE 2.0 also converges through DescriptorBandSession::with_method.
-    let d_fire: Arc<dyn Descriptor> = Arc::new(MorsePairDescriptor::new(MorsePairConfig::default()).unwrap());
+    let d_fire: Arc<dyn Descriptor> =
+        Arc::new(MorsePairDescriptor::new(MorsePairConfig::default()).unwrap());
     let mut s_fire = DescriptorBandSession::new(d_fire, metric, init, Some(vec![1, 6, 7]), None)
         .unwrap()
         .with_frozen_atoms(&frozen)
