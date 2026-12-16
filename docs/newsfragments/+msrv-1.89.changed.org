@@ -1,0 +1,2 @@
+rgsaddle requires Rust 1.89, the ~rust-version~ of ~rgsafemath-core~ 0.2.0.
+The lock pins ~rgsafemath-core~ 0.2.0 by commit, so ~cargo build --locked~ resolves it again.
