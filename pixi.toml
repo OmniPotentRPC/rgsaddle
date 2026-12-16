@@ -6,7 +6,7 @@ platforms = ["linux-64"]
 # cargo, clippy and rustfmt come from the rust package; the compilers are
 # the linker and C toolchain the build scripts call.
 [dependencies]
-rust = ">=1.88"
+rust = ">=1.89"
 c-compiler = "*"
 cxx-compiler = "*"
 
@@ -27,7 +27,7 @@ platforms = ["linux-64"]
 python = ">=3.10,<3.14"
 pytest = "*"
 pytest-timeout = "*"
-rust = ">=1.88"
+rust = ">=1.89"
 
 [feature.python.tasks]
 python-build = "python -m pip install ."

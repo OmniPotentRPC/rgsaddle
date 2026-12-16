@@ -27,7 +27,7 @@ The [contributing page][contributing] lists prerequisites, contact and acknowled
 cargo add rgsaddle
 ```
 
-The crate requires Rust 1.88 or newer.
+The crate requires Rust 1.89 or newer.
 The [Python](#python) section below installs the Python package.
 The [C interface guide](https://rgsaddle.rgoswami.me/howto/c-abi.html) covers the C library.
 A meson project takes the C and C++ headers from the top-level `meson.build`, as a wrap subproject or through `rgsaddle-headers.pc`; the [meson guide](https://rgsaddle.rgoswami.me/howto/meson.html) has the wrap file.

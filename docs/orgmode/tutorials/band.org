@@ -8,7 +8,7 @@ This tutorial finds the saddle between minima A and B of the Mueller-Brown surfa
 #+end_export
 
 * What you need
-A checkout of this repository and Rust 1.88 or newer. The figures also need [[https://docs.astral.sh/uv/][uv]].
+A checkout of this repository and Rust 1.89 or newer. The figures also need [[https://docs.astral.sh/uv/][uv]].
 
 * Run it
 #+begin_src console

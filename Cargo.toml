@@ -2,7 +2,7 @@
 name = "rgsaddle"
 version = "1.1.1"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "MIT"
 exclude = ["/*.md", "!/README.md", "!/CHANGELOG.md"]
 description = "Band, minimum-mode, and index-1 Newton saddle mechanics."
