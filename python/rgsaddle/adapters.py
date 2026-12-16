@@ -120,7 +120,7 @@ class BandFrames:
                 pbc=pbc,
             )
             if fixed_idx:
-                atoms.set_constraint(FixAtoms(indices=fixed_idx))
+                atoms.set_constraint(FixAtoms(indices=fixed_idx))  # type: ignore[no-untyped-call]
             if calculator is not None:
                 atoms.calc = calculator() if callable(calculator) else calculator
             images.append(atoms)
@@ -244,7 +244,7 @@ def from_ase(images: list[Any]) -> BandFrames:
 def from_readcon(path: str | Path) -> BandFrames:
     """Read a single- or multi-frame ``.con`` trajectory via ``readcon``."""
     try:
-        import readcon  # type: ignore[import-not-found]
+        import readcon  # pyright: ignore[reportMissingImports]
     except ImportError as exc:
         raise ImportError(
             "readcon is required for from_readcon (pip install readcon)"
@@ -316,7 +316,7 @@ def from_readcon(path: str | Path) -> BandFrames:
 def from_chemfiles(path: str | Path) -> BandFrames:
     """Read any multi-frame trajectory supported by ``chemfiles``."""
     try:
-        import chemfiles  # type: ignore[import-not-found]
+        import chemfiles  # pyright: ignore[reportMissingImports]
     except ImportError as exc:
         raise ImportError(
             "chemfiles is required for from_chemfiles (pip install chemfiles)"
