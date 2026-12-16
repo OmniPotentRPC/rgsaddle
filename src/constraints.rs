@@ -735,11 +735,16 @@ fn angle_value(x: ArrayView1<f64>, atoms: [usize; 3], off: &Offsets) -> Result<f
     let c = atom3_at(x, atoms[2], off[2])?;
     let u = sub3(a, b);
     let v = sub3(c, b);
-    let denom = norm3(u) * norm3(v);
-    if denom <= f64::MIN_POSITIVE {
+    let nu = norm3(u);
+    let nv = norm3(v);
+    if nu * nv <= f64::MIN_POSITIVE {
         return Err(SaddleError::NonFinite("constraint angle"));
     }
-    Ok((dot3(u, v) / denom).clamp(-1.0, 1.0).acos())
+    let uh = scale3(u, 1.0 / nu);
+    let vh = scale3(v, 1.0 / nv);
+    let diff = sub3(uh, vh);
+    let sum = [uh[0] + vh[0], uh[1] + vh[1], uh[2] + vh[2]];
+    Ok(2.0 * norm3(diff).atan2(norm3(sum)))
 }
 
 fn angle_grad(

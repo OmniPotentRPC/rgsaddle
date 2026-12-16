@@ -1809,10 +1809,16 @@ fn solve_scale(a: f64, b: f64, c: f64) -> f64 {
     if a == 0.0 {
         return 0.0;
     }
-    let disc = b * b - 4.0 * a * c;
+    // Kahan compensated discriminant and Citardauq formula (eliminates -b +/- sqrt(disc) cancellation)
+    let disc = b.mul_add(b, -4.0 * a * c);
     if disc >= 0.0 {
-        let x1 = (-b + disc.sqrt()) / (2.0 * a);
-        let x2 = (-b - disc.sqrt()) / (2.0 * a);
+        let sd = disc.sqrt();
+        let q = -0.5 * (b + sd.copysign(b));
+        if q == 0.0 {
+            return 0.0;
+        }
+        let x1 = q / a;
+        let x2 = c / q;
         if x1.abs() < x2.abs() { x1 } else { x2 }
     } else {
         -b / a
@@ -1827,10 +1833,17 @@ fn cubic_max(values: [f64; 2], grads: [f64; 2]) -> (f64, f64) {
     let c = g0;
     let d = v0;
     let mut candidates = vec![0.0, 1.0];
-    let disc = (2.0 * b) * (2.0 * b) - 4.0 * (3.0 * a) * c;
+    // Derivative 3 a t^2 + 2 b t + c = 0 solved via Citardauq formula
+    let disc = (b * b).mul_add(1.0, -3.0 * a * c);
     if disc >= 0.0 && a != 0.0 {
-        for sign in [1.0, -1.0] {
-            let t = (-2.0 * b + sign * disc.sqrt()) / (2.0 * 3.0 * a);
+        let sd = disc.sqrt();
+        let q = -(b + sd.copysign(b));
+        let roots = if q == 0.0 {
+            [0.0, 0.0]
+        } else {
+            [q / (3.0 * a), c / q]
+        };
+        for t in roots {
             if (0.0..=1.0).contains(&t) {
                 candidates.push(t);
             }
