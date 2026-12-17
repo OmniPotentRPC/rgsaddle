@@ -66,6 +66,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 - rgsaddle requires rgmin 1.0, so a build that also depends on rgmin 1.0 shares one copy of its types.
 
+## [0.9.0] - 2026-12-03
+
 ### Breaking
 
 Fixed-energy tunneling paths and harmonic quantum rates move to `rginstanton`. Saddle clients rebuild against C ABI 2.75.
