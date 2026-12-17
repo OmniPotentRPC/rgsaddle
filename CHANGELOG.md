@@ -9,7 +9,7 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Added
 
-- `mode_is_refreshed_after_set_position` checks the mode refresh after `set_position`.
+- `zero_rotation_does_not_keep_the_mode_across_a_move` checks the mode refresh after `set_position`.
 
 ### Fixed
 
