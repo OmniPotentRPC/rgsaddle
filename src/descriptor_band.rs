@@ -31,6 +31,7 @@ use rgsafemath_core::{Sum2, dot2};
 use crate::band::{BandSurface, Cell, lock_guard};
 use crate::error::SaddleError;
 use crate::geodesic::GeodesicChart;
+use crate::kabsch::kabsch_rotation;
 use crate::projection::dneb_component;
 use crate::reparam::{Spline, SplineEnds};
 use crate::spring::{EnergyReference, energy_weighted_constants_from};
@@ -55,6 +56,137 @@ fn safe_dot(a: ArrayView1<'_, f64>, b: ArrayView1<'_, f64>) -> f64 {
 #[inline]
 fn safe_norm(a: ArrayView1<'_, f64>) -> f64 {
     safe_dot(a, a).max(0.0).sqrt()
+}
+
+/// Closed-form Oracle Approximating Shrinkage (OAS) coefficient
+/// \(\rho_{\mathrm{OAS}} \in [\varepsilon_{\mathrm{mach}}, 1]\)
+/// (Chen, Wiesel, Eldar, and Hero, *IEEE Trans. Signal Process.* 58(10),
+/// 5016--5029, 2010, Eq. (23)).
+fn oas_shrinkage(tr_a: f64, tr_a2: f64, k: usize, active_rows: usize) -> f64 {
+    if k <= 1 || !(tr_a.is_finite() && tr_a > f64::EPSILON) || !tr_a2.is_finite() {
+        return 1.0;
+    }
+    let kf = k as f64;
+    let nf = (active_rows.max(1)) as f64;
+    let iso = (tr_a * tr_a) / kf;
+    let excess = tr_a2 - iso;
+    if !(excess.is_finite() && excess > f64::EPSILON * iso) {
+        return 1.0;
+    }
+    let num = (1.0 - 2.0 / kf) * tr_a2 + tr_a * tr_a;
+    let den = (nf + 1.0 - 2.0 / kf) * excess;
+    if !(den.is_finite() && den > 0.0) {
+        return 1.0;
+    }
+    (num / den).clamp(f64::EPSILON, 1.0)
+}
+
+/// Center a flat `3*n_atoms` coordinate vector at its geometric centroid.
+fn center_cloud(pos: ArrayView1<'_, f64>) -> Vec<f64> {
+    let n_atoms = pos.len() / 3;
+    let mut out = vec![0.0_f64; pos.len()];
+    if n_atoms == 0 {
+        return out;
+    }
+    let mut mean = [0.0_f64; 3];
+    for a in 0..n_atoms {
+        mean[0] += pos[3 * a];
+        mean[1] += pos[3 * a + 1];
+        mean[2] += pos[3 * a + 2];
+    }
+    let inv = 1.0 / (n_atoms as f64);
+    for a in 0..n_atoms {
+        out[3 * a] = pos[3 * a] - mean[0] * inv;
+        out[3 * a + 1] = pos[3 * a + 1] - mean[1] * inv;
+        out[3 * a + 2] = pos[3 * a + 2] - mean[2] * inv;
+    }
+    out
+}
+
+/// Exact horizontal dimension (free Cartesian DOFs minus rigid-body modes)
+/// for a molecular or periodic configuration.
+fn horizontal_dof_count(
+    pos: ArrayView1<'_, f64>,
+    has_cell: bool,
+    has_frozen: bool,
+    n_free: usize,
+) -> usize {
+    if has_frozen || n_free == 0 {
+        return n_free.max(1);
+    }
+    if has_cell {
+        return n_free.saturating_sub(3).max(1);
+    }
+    let n_atoms = pos.len() / 3;
+    if n_atoms <= 1 {
+        return n_free.saturating_sub(3).max(1);
+    }
+    let inv_n = 1.0 / (n_atoms as f64);
+    let mut cx = 0.0_f64;
+    let mut cy = 0.0_f64;
+    let mut cz = 0.0_f64;
+    for a in 0..n_atoms {
+        cx += pos[3 * a];
+        cy += pos[3 * a + 1];
+        cz += pos[3 * a + 2];
+    }
+    cx *= inv_n;
+    cy *= inv_n;
+    cz *= inv_n;
+    // 3x3 position covariance C = sum_a (r_a - c)(r_a - c)^T determines exact
+    // rotational rank (rank 0: coincident, rank 1: linear molecule with 2
+    // rotational modes, rank >= 2: 3 rotational modes).
+    let mut c = [[0.0_f64; 3]; 3];
+    for a in 0..n_atoms {
+        let d = [pos[3 * a] - cx, pos[3 * a + 1] - cy, pos[3 * a + 2] - cz];
+        for r in 0..3 {
+            for col in 0..3 {
+                c[r][col] += d[r] * d[col];
+            }
+        }
+    }
+    let tr = c[0][0] + c[1][1] + c[2][2];
+    if tr <= f64::EPSILON {
+        return n_free.saturating_sub(3).max(1);
+    }
+    // Sum of 2x2 principal minors equals lambda1*lambda2 + lambda2*lambda3 + lambda3*lambda1.
+    // It vanishes if and only if rank(C) <= 1 (linear molecule, 5 rigid modes).
+    let minor_sum = (c[0][0] * c[1][1] - c[0][1] * c[1][0])
+        + (c[1][1] * c[2][2] - c[1][2] * c[2][1])
+        + (c[2][2] * c[0][0] - c[2][0] * c[0][2]);
+    let n_rigid = if minor_sum <= f64::EPSILON * tr * tr {
+        5
+    } else {
+        6
+    };
+    n_free.saturating_sub(n_rigid).max(1)
+}
+
+/// E(3)-invariant Kabsch-aligned chord `R(neighbor -> curr) * neighbor_c - curr_c`
+/// for isolated molecules (`Cell::None` with no frozen coordinates).
+///
+/// Guarantees that any rigid translation or proper rotation applied independently
+/// to neighboring images leaves the configuration-space chord invariant.
+fn kabsch_aligned_delta(curr: ArrayView1<'_, f64>, neighbor: ArrayView1<'_, f64>) -> Array1<f64> {
+    let n_dof = curr.len();
+    let n_atoms = n_dof / 3;
+    if n_atoms < 2 {
+        return &neighbor - &curr;
+    }
+    let curr_c = center_cloud(curr);
+    let neigh_c = center_cloud(neighbor);
+    let Ok(rot) = kabsch_rotation(&neigh_c, &curr_c, n_atoms) else {
+        return &neighbor - &curr;
+    };
+    let mut delta = Array1::<f64>::zeros(n_dof);
+    for a in 0..n_atoms {
+        let p = [neigh_c[3 * a], neigh_c[3 * a + 1], neigh_c[3 * a + 2]];
+        for r in 0..3 {
+            let rotated = rot[r][0] * p[0] + rot[r][1] * p[1] + rot[r][2] * p[2];
+            delta[3 * a + r] = rotated - curr_c[3 * a + r];
+        }
+    }
+    delta
 }
 
 /// Converts an `rgsaddle::Cell` into an `rgdesc_core::CellSpec`.
@@ -195,7 +327,9 @@ impl GeodesicChart for DescriptorChart {
 /// Configuration for Riemannian descriptor-space NEB ([`DescriptorBandSession`]).
 #[derive(Clone, Debug)]
 pub struct DescriptorMetricConfig {
-    /// Positive Tikhonov damping \(\lambda\) in \(G_\lambda = J^T J + \lambda I\).
+    /// Tikhonov damping \(\lambda\) in \(G_\lambda = J^T J + \lambda I\).
+    /// Setting `0.0` (default) selects closed-form parameter-free Oracle
+    /// Approximating Shrinkage (OAS; Chen-Wiesel-Eldar-Hero 2010, Eq. 23).
     pub damping: f64,
     /// Descriptor-space tangent rule (`Simple`, `Improved`, or `Spline` not-a-knot cubic).
     pub tangent: TangentKind,
@@ -232,7 +366,7 @@ pub struct DescriptorMetricConfig {
 impl Default for DescriptorMetricConfig {
     fn default() -> Self {
         Self {
-            damping: 1e-3,
+            damping: 0.0,
             tangent: TangentKind::Improved,
             manifold_tangent_projection: true,
             energy_weighted_springs: true,
@@ -580,13 +714,56 @@ impl DescriptorBandState {
                 }
             };
             let tau_p_norm = safe_norm(tau_p.view());
-            if tau_p_norm > 1e-15 {
+            if tau_p_norm > f64::EPSILON {
                 tau_p /= tau_p_norm;
             }
 
             // Scale-normalized Tikhonov damping so G_lambda = J^T J + lambda_eff I has
             // descriptor-scale-invariant conditioning across SOAP, ACE, Morse, and InvDist.
-            let eff_damping = if self.scale_normalized_damping {
+            // `config.damping == 0.0` selects closed-form parameter-free OAS shrinkage
+            // (Chen-Wiesel-Eldar-Hero 2010, Eq. 23) over the horizontal internal subspace.
+            let eff_damping = if self.config.damping == 0.0 {
+                let free_cols: Vec<Vec<f64>> = (0..n_dof)
+                    .filter(|&c| !self.frozen_coordinates[c])
+                    .map(|c| j_mat.column(c).iter().copied().collect())
+                    .collect();
+                let k_col = free_cols.len();
+                let k_horiz =
+                    horizontal_dof_count(band_pos.row(i), self.cell.is_some(), has_frozen, k_col);
+                let mut tr_a = 0.0_f64;
+                let mut tr_a2 = 0.0_f64;
+                for ci in 0..k_col {
+                    let diag = dot2(&free_cols[ci], &free_cols[ci]).max(0.0);
+                    tr_a += diag;
+                    tr_a2 += diag * diag;
+                    for cj in (ci + 1)..k_col {
+                        let v = dot2(&free_cols[ci], &free_cols[cj]);
+                        tr_a2 += 2.0 * v * v;
+                    }
+                }
+                let mean_sv2 = (tr_a / (k_horiz as f64)).max(f64::EPSILON);
+                let row_thresh = f64::EPSILON * mean_sv2;
+                let mut active_rows = 0usize;
+                for r in 0..d {
+                    let mut rn2 = 0.0_f64;
+                    for c in 0..n_dof {
+                        if !self.frozen_coordinates[c] {
+                            let v = j_mat[[r, c]];
+                            rn2 += v * v;
+                        }
+                    }
+                    if rn2 > row_thresh {
+                        active_rows += 1;
+                    }
+                }
+                let rho = oas_shrinkage(tr_a, tr_a2, k_horiz, active_rows);
+                let ratio = if rho >= 1.0 - f64::EPSILON {
+                    1.0
+                } else {
+                    rho / (1.0 - rho)
+                };
+                ratio * mean_sv2
+            } else if self.scale_normalized_damping {
                 let mut frob2 = Sum2::new();
                 for c in 0..n_dof {
                     if !self.frozen_coordinates[c] {
@@ -596,13 +773,13 @@ impl DescriptorBandState {
                         }
                     }
                 }
-                self.config.damping * (frob2.value().max(0.0) / n_free).max(1e-12)
+                self.config.damping * (frob2.value().max(0.0) / n_free).max(f64::EPSILON)
             } else {
                 self.config.damping
             };
             let pb_cfg = PullbackConfig {
                 damping: eff_damping,
-                trust_radius: 1e6,
+                trust_radius: f64::MAX,
                 length_scale: 1.0,
             };
 
@@ -621,25 +798,37 @@ impl DescriptorBandState {
             if self.config.manifold_tangent_projection {
                 let proj = j_mat.dot(&pb_tan.step);
                 let proj_norm = safe_norm(proj.view());
-                if proj_norm > 1e-15 {
+                if proj_norm > f64::EPSILON {
                     tau_p = proj / proj_norm;
                 }
             }
 
             let mut tau_r = pb_tan.step;
             let tau_r_norm = safe_norm(tau_r.view());
-            if tau_r_norm > 1e-15 {
+            if tau_r_norm > f64::EPSILON {
                 tau_r /= tau_r_norm;
             }
 
-            // Rigid-mode-free minimum-image configuration-space Henkelman-Jónsson tangent `tau_int`
-            // (via `Cell::minimum_image` + `rgmin::RigidWorkspace`) as a chart-fold safeguard.
-            let mut dr_plus = &band_pos.row(i + 1) - &band_pos.row(i);
-            let mut dr_minus = &band_pos.row(i) - &band_pos.row(i - 1);
-            if let Some(ref c) = self.cell {
-                c.minimum_image(&mut dr_plus);
-                c.minimum_image(&mut dr_minus);
-            }
+            // Rigid-mode-free configuration-space Henkelman-Jónsson tangent `tau_int`
+            // (E(3)-invariant Kabsch-aligned when `remove_translation` is enabled for
+            // isolated molecules, `Cell::minimum_image` for periodic cells, or lab-frame
+            // chords when rigid modes are not gauge symmetries) as a parameter-free
+            // chart-fold safeguard.
+            let (mut dr_plus, mut dr_minus) =
+                if self.config.remove_translation && self.cell.is_none() && !has_frozen {
+                    (
+                        kabsch_aligned_delta(band_pos.row(i), band_pos.row(i + 1)),
+                        -&kabsch_aligned_delta(band_pos.row(i), band_pos.row(i - 1)),
+                    )
+                } else {
+                    let mut dp = &band_pos.row(i + 1) - &band_pos.row(i);
+                    let mut dm = &band_pos.row(i) - &band_pos.row(i - 1);
+                    if let Some(ref c) = self.cell {
+                        c.minimum_image(&mut dp);
+                        c.minimum_image(&mut dm);
+                    }
+                    (dp, dm)
+                };
             for c in 0..n_dof {
                 if self.frozen_coordinates[c] {
                     dr_plus[c] = 0.0;
@@ -677,38 +866,59 @@ impl DescriptorBandState {
                 }
             }
             let tau_int_norm = safe_norm(tau_int.view());
-            if tau_int_norm > 1e-15 {
+            if tau_int_norm > f64::EPSILON {
                 tau_int /= tau_int_norm;
             }
 
-            if tau_r_norm <= 1e-15 {
+            if tau_r_norm <= f64::EPSILON {
                 tau_r = tau_int;
-            } else if tau_int_norm > 1e-15 {
+            } else if tau_int_norm > f64::EPSILON {
                 let dp_p_n = safe_norm(dp_plus.view());
                 let dp_m_n = safe_norm(dp_minus.view());
-                let cos_fold = if dp_p_n > 1e-15 && dp_m_n > 1e-15 {
+                let cos_fold = if dp_p_n > f64::EPSILON && dp_m_n > f64::EPSILON {
                     safe_dot(dp_plus.view(), dp_minus.view()) / (dp_p_n * dp_m_n)
                 } else {
                     -1.0
                 };
-                // Smooth chart-regularity weight combining:
-                //   1. Hairpin-fold guard: fold_w = 1.0 whenever cos_fold >= 0.0,
-                //      vanishing at 180-deg symmetry folds (cos_fold <= -0.5).
-                //   2. Transverse wall-climb guard: align_w = 1.0 whenever
-                //      |tau_r . tau_int| >= 0.50, vanishing only when the pulled-back
-                //      vector collapses nearly orthogonal to the configuration-space
-                //      path chord (|tau_r . tau_int| <= 0.15).
-                // At all regular path points w == 1.0 (100% pure Riemannian pullback).
-                let fold_w = ((cos_fold + 0.5) / 0.5).clamp(0.0, 1.0);
+                // Parameter-free chart-regularity weight combining three exact
+                // geometric/spectral equipartition tests (zero tunable constants):
+                //   1. Acute/obtuse descriptor chord fold guard: `fold_w = 1.0` for all
+                //      smooth bends (`cos_fold >= 0`, angle <= pi/2), falling linearly
+                //      as `1 + cos_fold` to `0.0` at a 180-deg hairpin symmetry fold.
+                //   2. Tikhonov half-power crossover along `tau_r`:
+                //      `phi = ||J_i tau_r||^2 / (||J_i tau_r||^2 + eff_damping)`.
+                //      `reg_w = 1.0` whenever the descriptor Jacobian dominates
+                //      regularization (`phi >= 1/2`), falling as `2 * phi` in the
+                //      regularization-dominated chart nullspace.
+                //   3. Rayleigh parallel-energy equipartition against the path chord:
+                //      `psi = (tau_r . tau_int)^2 = cos^2(theta)`.
+                //      `align_w = 1.0` whenever the parallel projection dominates the
+                //      transverse projection (`psi >= 1/2`, i.e., `theta <= pi/4`),
+                //      falling as `2 * psi` as `tau_r` rotates orthogonal to the band
+                //      (preventing CI-NEB force reflection up a confining valley wall).
+                // At all regular path points `w == 1.0` (100% pure Riemannian pullback).
+                let fold_w = if cos_fold >= 0.0 {
+                    1.0
+                } else {
+                    (1.0 + cos_fold).clamp(0.0, 1.0)
+                };
+                let j_tr = j_mat.dot(&tau_r);
+                let j_tr_sq = safe_dot(j_tr.view(), j_tr.view()).max(0.0);
+                let phi_tik = if j_tr_sq + eff_damping > 0.0 {
+                    j_tr_sq / (j_tr_sq + eff_damping)
+                } else {
+                    0.0
+                };
+                let reg_w = (2.0 * phi_tik).clamp(0.0, 1.0);
                 let dot_align = safe_dot(tau_r.view(), tau_int.view());
-                let align = dot_align.abs();
-                let align_w = ((align - 0.15) / 0.35).clamp(0.0, 1.0);
-                let w = fold_w * align_w;
+                let psi_align = dot_align * dot_align;
+                let align_w = (2.0 * psi_align).clamp(0.0, 1.0);
+                let w = fold_w * reg_w * align_w;
                 if w < 1.0 {
                     let sign = if dot_align < 0.0 { -1.0 } else { 1.0 };
                     let blended = &tau_r * (sign * w) + &tau_int * (1.0 - w);
                     let b_norm = safe_norm(blended.view());
-                    if b_norm > 1e-15 {
+                    if b_norm > f64::EPSILON {
                         tau_r = blended / b_norm;
                     } else {
                         tau_r = tau_int;
@@ -731,7 +941,7 @@ impl DescriptorBandState {
                 let f_perp = &f_phys - &(&tau_r * f_dot_tau);
                 let spring_mag =
                     spring_ks[i] * arc_lengths[i] - spring_ks[i - 1] * arc_lengths[i - 1];
-                // Exact Riemannian natural-gradient spring along tau_r:
+                // Tangent-restricted metric-scaled parallel spring along tau_r:
                 //   F_spring = [||J_i tau_r|| / (||J_i tau_r||^2 + lambda_eff)] * (k_+ d_+ - k_- d_-) * tau_r
                 let j_tau = j_mat.dot(&tau_r);
                 let j_tau_sq = safe_dot(j_tau.view(), j_tau.view()).max(0.0);
@@ -833,14 +1043,14 @@ impl DescriptorBandSession {
             ));
         }
         if !config.damping.is_finite()
-            || config.damping <= 0.0
+            || config.damping < 0.0
             || !config.max_move.is_finite()
             || config.max_move <= 0.0
             || !config.force_tol.is_finite()
             || config.force_tol <= 0.0
         {
             return Err(SaddleError::Invalid(
-                "DescriptorMetricConfig damping, max_move, and force_tol must be finite and positive".into(),
+                "DescriptorMetricConfig damping must be finite and non-negative; max_move and force_tol must be finite and positive".into(),
             ));
         }
         let interior_dof = (n_images - 2) * n_dof;
@@ -1451,6 +1661,114 @@ mod tests {
             assert!(
                 (peak_e - 1.5).abs() < 3e-2,
                 "variant ({tangent:?}, {energy_reference:?}, dneb={doubly_nudged}) saddle={peak_e}"
+            );
+        }
+    }
+
+    #[test]
+    fn descriptor_band_oas_and_rotation_invariance_0_to_180_deg() {
+        let soap_cfg = SoapConfig {
+            cutoff: 5.0,
+            max_radial: 3,
+            max_angular: 2,
+            gaussian_width: 0.35,
+            species_vocab: vec![1, 6, 7],
+            aggregation: rgdesc_core::Aggregation::PerAtom,
+            ..Default::default()
+        };
+        let metric = DescriptorMetricConfig {
+            damping: 0.0, // Parameter-free OAS shrinkage
+            manifold_tangent_projection: true,
+            energy_weighted_springs: true,
+            climbing_image: true,
+            ci_trigger_force: 1.0,
+            force_tol: 5e-3,
+            max_move: 0.08,
+            step_size: 0.02,
+            remove_translation: true,
+            ..Default::default()
+        };
+        let opt = DescriptorSpaceOptimizer::from_soap(soap_cfg, metric).unwrap();
+        let z = Some(vec![1u32, 6, 7]);
+        let n_img = 5usize;
+        let mut base = Array2::<f64>::zeros((n_img, 9));
+        for i in 0..n_img {
+            let theta = std::f64::consts::PI * (1.0 - (i as f64) / ((n_img - 1) as f64));
+            base[[i, 0]] = 0.58 + 1.65 * theta.cos();
+            base[[i, 1]] = 1.65 * theta.sin() + 0.25 * (theta.sin()).powi(2);
+            base[[i, 2]] = 0.1 * theta.sin();
+            base[[i, 3]] = 0.0;
+            base[[i, 6]] = 1.16;
+        }
+
+        // Assemble reference forces on unrotated band using an E(3)-invariant Morse pair surface.
+        struct MorseSurface;
+        impl BandSurface for MorseSurface {
+            fn eval(
+                &self,
+                positions: ArrayView2<'_, f64>,
+                energies: &mut Array1<f64>,
+                gradients: &mut Array2<f64>,
+            ) -> Result<(), SaddleError> {
+                let r0 = [1.07, 2.23, 1.16];
+                let pairs = [(0usize, 1usize, r0[0]), (0, 2, r0[1]), (1, 2, r0[2])];
+                gradients.fill(0.0);
+                for img in 0..positions.nrows() {
+                    let mut e = 0.0;
+                    for &(a, b, re) in &pairs {
+                        let dx = positions[[img, 3 * a]] - positions[[img, 3 * b]];
+                        let dy = positions[[img, 3 * a + 1]] - positions[[img, 3 * b + 1]];
+                        let dz = positions[[img, 3 * a + 2]] - positions[[img, 3 * b + 2]];
+                        let r = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-9);
+                        let ex = (-1.6 * (r - re)).exp();
+                        e += (1.0 - ex).powi(2);
+                        let de_dr = 3.2 * (1.0 - ex) * ex;
+                        for (k, d) in [dx, dy, dz].into_iter().enumerate() {
+                            gradients[[img, 3 * a + k]] += de_dr * d / r;
+                            gradients[[img, 3 * b + k]] -= de_dr * d / r;
+                        }
+                    }
+                    energies[img] = e;
+                }
+                Ok(())
+            }
+        }
+
+        let base_sess = opt.build_band(base.clone(), z.clone(), None).unwrap();
+        let x_int = base_sess.interior_flat();
+        let ref_eval = base_sess
+            .state
+            .assemble_interior(&MorseSurface, base.view(), x_int.view(), false)
+            .unwrap();
+
+        // Rotate endpoint B by 30, 60, 90, 120, 180 deg around z and translate by (3, -2, 5).
+        for deg in [30.0_f64, 60.0, 90.0, 120.0, 180.0] {
+            let rad = deg.to_radians();
+            let (c, s) = (rad.cos(), rad.sin());
+            let mut rot = base.clone();
+            let last = n_img - 1;
+            for a in 0..3 {
+                let x = base[[last, 3 * a]];
+                let y = base[[last, 3 * a + 1]];
+                let zc = base[[last, 3 * a + 2]];
+                rot[[last, 3 * a]] = c * x - s * y + 3.0;
+                rot[[last, 3 * a + 1]] = s * x + c * y - 2.0;
+                rot[[last, 3 * a + 2]] = zc + 5.0;
+            }
+            let rot_sess = opt.build_band(rot.clone(), z.clone(), None).unwrap();
+            let rot_eval = rot_sess
+                .state
+                .assemble_interior(&MorseSurface, rot.view(), x_int.view(), false)
+                .unwrap();
+            let max_diff = ref_eval
+                .forces
+                .iter()
+                .zip(rot_eval.forces.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f64, f64::max);
+            assert!(
+                max_diff < 1e-10,
+                "rotation invariance broken at {deg} deg: max force diff = {max_diff:.3e}"
             );
         }
     }
