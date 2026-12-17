@@ -1,0 +1,2 @@
+The 0.3.0 notes no longer contain the conflict marker that Org read as a one-row table.
+That line exported as a table directive with no body.
