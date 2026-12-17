@@ -1,4 +1,4 @@
-;;; Export every org page under docs/orgmode to reStructuredText under docs/source.
+;;; -*- lexical-binding: t; -*- Export every org page under docs/orgmode to reStructuredText under docs/source.
 ;;; ox-rst calls org-element-type-p, which Org 9.7 added. Ubuntu's Emacs 29
 ;;; ships Org 9.6, so install the current GNU ELPA Org release first.
 (require 'package)
