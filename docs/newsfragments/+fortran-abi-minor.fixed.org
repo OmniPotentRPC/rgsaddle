@@ -1,3 +1,0 @@
-The Fortran module ~RGSADDLE_ABI_MINOR~ is 76, matching ~include/rgsaddle.h~.
-The module still binds the band, minimum-mode, PAFI, and OH-TST sessions.
-Descriptor-space NEB stays on the C header, and its symbols are built with the ~descriptor~ feature.
