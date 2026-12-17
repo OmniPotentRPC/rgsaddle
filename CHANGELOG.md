@@ -68,6 +68,10 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [0.9.0] - 2026-12-03
 
+### Added
+
+- The Rust mass metric supports row-wise coordinate and force conversions. `lanczos_spectrum` computes a spectrum from a symmetric operator.
+
 ### Breaking
 
 Fixed-energy tunneling paths and harmonic quantum rates move to `rginstanton`. Saddle clients rebuild against C ABI 2.75.
