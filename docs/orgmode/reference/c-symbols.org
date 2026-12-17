@@ -34,6 +34,8 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_band_project=. Purpose: Project an already evaluated band. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_band_project_fixed=. Purpose: rgsaddle_band_project with a per-atom fixed mask, ABI minor 39. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_minmode_create=. Purpose: Create a minimum-mode session at one geometry with an initial mode estimate; both are 3 * n_atoms doubles, copied in. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_band_config_apply_capnp=. Purpose: Overlay one framed rgconf BandPatch onto `config`. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_minmode_config_apply_capnp=. Purpose: Overlay one framed rgconf SaddleSearchPatch onto `config`. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_minmode_step=. Purpose: Refresh the lowest mode, invert along it, take one step. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_minmode_estimate=. Purpose: Refresh the lowest mode without translating. Parameters: the declaration. Units: the caller's.
 - =xts_minmode_estimate=. Purpose: xtsci name of rgsaddle_minmode_estimate. Parameters: the declaration. Units: the caller's.

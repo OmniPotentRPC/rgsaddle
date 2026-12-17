@@ -2050,13 +2050,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "rgconf"
+version = "0.4.0"
+source = "git+https://github.com/OmniPotentRPC/rgconf?rev=35b72927f5ffda8fdc90ad38f48e8eed983a2675#35b72927f5ffda8fdc90ad38f48e8eed983a2675"
+dependencies = [
+ "capnp",
+ "capnpc",
+ "ed25519-dalek",
+ "rfc9162",
+ "rfc9162-log",
+ "rfc9162-tiles",
+ "serde_json",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "rgdesc-conf"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c72188b071d568ce7340727870ba61ad4bfb7ee19e54f2e137a116f56a555b46"
 dependencies = [
  "capnp",
- "rgconf",
+ "rgconf 0.3.0",
  "rgdesc-core",
  "thiserror 2.0.21",
 ]
@@ -2138,6 +2153,7 @@ dependencies = [
  "rayon",
  "readcon-core",
  "readcon-db",
+ "rgconf 0.4.0",
  "rgdesc-conf",
  "rgdesc-core",
  "rgmin",

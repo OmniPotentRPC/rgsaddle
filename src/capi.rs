@@ -15,7 +15,9 @@ use std::slice;
 use ndarray::{Array1, Array2, ArrayView2};
 use rgmin::{FireKind, Method};
 
-use crate::band::{BandConfig, BandSession, BandStatus, BandSurface, Cell, CiConfig, SolidState};
+use crate::band::{
+    BandConfig, BandSession, BandStatus, BandSurface, Cell, CiConfig, MinModeRefine, SolidState,
+};
 use crate::connect::{ConnectConfig, connect};
 use crate::error::SaddleError;
 use crate::geom::{TrustSchedule, trust_update};
@@ -2869,6 +2871,479 @@ pub unsafe extern "C" fn rgsaddle_trics_path(
         }
     }))
     .unwrap_or(RGSADDLE_SOLVER)
+}
+
+#[cfg(all(feature = "capi", feature = "conf"))]
+mod capnp_conf {
+    use super::{
+        BandConfig, CiConfig, FiniteDifference, FireKind, Method, MinModeConfig, MinModeKind,
+        MinModeRefine, ProjectionKind, RGSADDLE_ABI_MAJOR, RGSADDLE_BAND_CI_AFTER,
+        RGSADDLE_BAND_KEEP_TRANSLATION, RGSADDLE_BAND_NO_MIN_MODE, RGSADDLE_INVALID_PARAMETER,
+        RGSADDLE_MINMODE_EXPLICIT_ROTATION_ANGLE_TOL, RGSADDLE_OK, RgsaddleBandConfig,
+        RgsaddleMinModeConfig, SPLINE_TANGENT_MINOR, SpringKind, TangentKind, method_of,
+        minmode_config_from,
+    };
+
+    fn same_f64(left: f64, right: f64) -> bool {
+        left.to_bits() == right.to_bits()
+    }
+
+    fn set_bit(flags: &mut u64, bit: u64, on: bool) {
+        if on {
+            *flags |= bit;
+        } else {
+            *flags &= !bit;
+        }
+    }
+
+    fn band_from_c(cfg: &RgsaddleBandConfig) -> BandConfig {
+        let climbing_on = cfg.ci_trigger_factor > 0.0 || cfg.flags & RGSADDLE_BAND_CI_AFTER != 0;
+        BandConfig {
+            tangent: match cfg.tangent {
+                0 => TangentKind::Simple,
+                2 if cfg.version.minor >= SPLINE_TANGENT_MINOR => TangentKind::Spline,
+                _ => TangentKind::Improved,
+            },
+            projection: match cfg.projection {
+                0 => ProjectionKind::PlainElasticBand,
+                2 => ProjectionKind::DoublyNudged,
+                _ => ProjectionKind::Neb,
+            },
+            spring: match cfg.spring {
+                2 => SpringKind::OnsagerMachlupLive { k: cfg.spring_k },
+                _ => SpringKind::Uniform { k: cfg.spring_k },
+            },
+            climbing: climbing_on.then_some(CiConfig {
+                trigger_factor: cfg.ci_trigger_factor,
+                trigger_force: cfg.ci_trigger_force,
+            }),
+            force_tol: cfg.force_tol,
+            max_move: cfg.max_move,
+            remove_translation: cfg.flags & RGSADDLE_BAND_KEEP_TRANSLATION == 0,
+            quickmin: cfg.method == 3,
+            method: if cfg.method == 3 {
+                Method::QuickMin
+            } else {
+                method_of(cfg.method, cfg.memory)
+            },
+            min_mode: (cfg.flags & RGSADDLE_BAND_NO_MIN_MODE == 0).then(MinModeRefine::default),
+            ..BandConfig::default()
+        }
+    }
+
+    fn springs_equal(left: &SpringKind, right: &SpringKind) -> bool {
+        match (left, right) {
+            (SpringKind::Uniform { k: left }, SpringKind::Uniform { k: right })
+            | (
+                SpringKind::OnsagerMachlupLive { k: left },
+                SpringKind::OnsagerMachlupLive { k: right },
+            ) => same_f64(*left, *right),
+            (
+                SpringKind::EnergyWeighted {
+                    k_min,
+                    k_max,
+                    reference,
+                },
+                SpringKind::EnergyWeighted {
+                    k_min: other_min,
+                    k_max: other_max,
+                    reference: other_ref,
+                },
+            ) => {
+                same_f64(*k_min, *other_min)
+                    && same_f64(*k_max, *other_max)
+                    && reference == other_ref
+            }
+            (SpringKind::Weighted { ks }, SpringKind::Weighted { ks: other }) => ks == other,
+            _ => false,
+        }
+    }
+
+    fn min_mode_equal(left: &MinModeRefine, right: &MinModeRefine) -> bool {
+        same_f64(left.trigger_factor, right.trigger_factor)
+            && same_f64(left.trigger_force, right.trigger_force)
+            && same_f64(left.alignment_tol, right.alignment_tol)
+            && left.climb_alignment == right.climb_alignment
+            && match (left.retry_factor, right.retry_factor) {
+                (None, None) => true,
+                (Some(left), Some(right)) => same_f64(left, right),
+                _ => false,
+            }
+            && left.stable_steps == right.stable_steps
+            && left.max_steps == right.max_steps
+            && left.restore_unhelpful == right.restore_unhelpful
+            && left.kind == right.kind
+            && left.krylov_dim == right.krylov_dim
+            && same_f64(left.lanczos_rel_tol, right.lanczos_rel_tol)
+            && same_f64(left.dr, right.dr)
+            && left.difference == right.difference
+            && same_f64(left.rotation_tol, right.rotation_tol)
+            && same_f64(left.rotation_angle_tol, right.rotation_angle_tol)
+            && left.max_rotations == right.max_rotations
+            && same_f64(left.curvature_retained, right.curvature_retained)
+            && same_f64(left.min_overlap, right.min_overlap)
+            && left.refresh_interval == right.refresh_interval
+    }
+
+    fn min_mode_presence_ok(before: &Option<MinModeRefine>, after: &Option<MinModeRefine>) -> bool {
+        match (before, after) {
+            (None, None) => true,
+            (Some(left), Some(right)) => min_mode_equal(left, right),
+            (Some(left), None) => min_mode_equal(left, &MinModeRefine::default()),
+            (None, Some(right)) => min_mode_equal(right, &MinModeRefine::default()),
+        }
+    }
+
+    fn stayed_none<T>(before: &Option<T>, after: &Option<T>) -> bool {
+        before.is_none() && after.is_none()
+    }
+
+    fn encode_method(method: &Method, quickmin: bool) -> Result<i32, ()> {
+        match method {
+            Method::QuickMin => Ok(3),
+            Method::Fire {
+                kind: FireKind::V2, ..
+            } if !quickmin => Ok(0),
+            Method::Lbfgs { .. } if !quickmin => Ok(1),
+            Method::Ode12r if !quickmin => Ok(4),
+            _ => Err(()),
+        }
+    }
+
+    fn commit_band(
+        cfg: &mut RgsaddleBandConfig,
+        before: &BandConfig,
+        after: &BandConfig,
+        method_explicit: bool,
+    ) -> Result<(), ()> {
+        if !same_f64(before.time_step, after.time_step)
+            || before.remove_rotation_and_translation != after.remove_rotation_and_translation
+            || !stayed_none(&before.cell, &after.cell)
+            || !stayed_none(&before.refine, &after.refine)
+            || !stayed_none(&before.solid, &after.solid)
+            || !stayed_none(&before.autoneb, &after.autoneb)
+            || !stayed_none(&before.exp_precon, &after.exp_precon)
+            || !stayed_none(&before.zoom, &after.zoom)
+            || !stayed_none(&before.string, &after.string)
+            || !stayed_none(&before.free_end, &after.free_end)
+            || !stayed_none(&before.dynamic, &after.dynamic)
+            || before.fixed_atoms != after.fixed_atoms
+            || before.saddle_check != after.saddle_check
+            || before.quickmin_options != after.quickmin_options
+            || !min_mode_presence_ok(&before.min_mode, &after.min_mode)
+        {
+            return Err(());
+        }
+        if matches!(after.tangent, TangentKind::Spline) && cfg.version.minor < SPLINE_TANGENT_MINOR
+        {
+            return Err(());
+        }
+        let spring_changed = !springs_equal(&before.spring, &after.spring);
+        let spring_code = if spring_changed {
+            Some(match &after.spring {
+                SpringKind::Uniform { k } => (0, *k),
+                SpringKind::OnsagerMachlupLive { k } => (2, *k),
+                _ => return Err(()),
+            })
+        } else {
+            None
+        };
+        let method_changed = after.method != before.method || after.quickmin != before.quickmin;
+        let method_code = if method_explicit || method_changed {
+            Some(encode_method(&after.method, after.quickmin)?)
+        } else {
+            None
+        };
+        let memory = if let Method::Lbfgs { memory, .. } = &after.method {
+            if method_code.is_some()
+                || !matches!(
+                    (&before.method, &after.method),
+                    (
+                        Method::Lbfgs {
+                            memory: before_memory,
+                            ..
+                        },
+                        Method::Lbfgs { memory: after_memory, .. }
+                    ) if before_memory == after_memory
+                )
+            {
+                Some(i64::try_from(*memory).map_err(|_| ())?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if before.tangent != after.tangent {
+            cfg.tangent = match after.tangent {
+                TangentKind::Simple => 0,
+                TangentKind::Improved => 1,
+                TangentKind::Spline => 2,
+            };
+        }
+        if before.projection != after.projection {
+            cfg.projection = match after.projection {
+                ProjectionKind::PlainElasticBand => 0,
+                ProjectionKind::Neb => 1,
+                ProjectionKind::DoublyNudged => 2,
+            };
+        }
+        if let Some((code, k)) = spring_code {
+            cfg.spring = code;
+            cfg.spring_k = k;
+        }
+        if climbing_changed(&before.climbing, &after.climbing) {
+            match &after.climbing {
+                None => {
+                    cfg.ci_trigger_factor = 0.0;
+                    set_bit(&mut cfg.flags, RGSADDLE_BAND_CI_AFTER, false);
+                }
+                Some(ci) => {
+                    cfg.ci_trigger_factor = ci.trigger_factor;
+                    cfg.ci_trigger_force = ci.trigger_force;
+                    if ci.trigger_factor <= 0.0 {
+                        set_bit(&mut cfg.flags, RGSADDLE_BAND_CI_AFTER, true);
+                    }
+                }
+            }
+        }
+        if !same_f64(before.force_tol, after.force_tol) {
+            cfg.force_tol = after.force_tol;
+        }
+        if !same_f64(before.max_move, after.max_move) {
+            cfg.max_move = after.max_move;
+        }
+        if before.remove_translation != after.remove_translation {
+            set_bit(
+                &mut cfg.flags,
+                RGSADDLE_BAND_KEEP_TRANSLATION,
+                !after.remove_translation,
+            );
+        }
+        if before.min_mode.is_some() != after.min_mode.is_some() {
+            set_bit(
+                &mut cfg.flags,
+                RGSADDLE_BAND_NO_MIN_MODE,
+                after.min_mode.is_none(),
+            );
+        }
+        if let Some(code) = method_code {
+            cfg.method = code;
+        }
+        if let Some(memory) = memory {
+            cfg.memory = memory;
+        }
+        Ok(())
+    }
+
+    fn climbing_changed(before: &Option<CiConfig>, after: &Option<CiConfig>) -> bool {
+        match (before, after) {
+            (None, None) => false,
+            (Some(left), Some(right)) => {
+                !same_f64(left.trigger_factor, right.trigger_factor)
+                    || !same_f64(left.trigger_force, right.trigger_force)
+            }
+            _ => true,
+        }
+    }
+
+    fn commit_minmode(
+        cfg: &mut RgsaddleMinModeConfig,
+        before: &MinModeConfig,
+        after: &MinModeConfig,
+        method_explicit: bool,
+    ) -> Result<(), ()> {
+        if !same_f64(before.time_step, after.time_step)
+            || before.seed_curvature != after.seed_curvature
+            || before.saddle_check != after.saddle_check
+            || before.artn.is_some()
+            || after.artn.is_some()
+        {
+            return Err(());
+        }
+        if let Method::Lbfgs { memory, .. } = &after.method
+            && *memory != 20
+        {
+            return Err(());
+        }
+        let method_changed = after.method != before.method;
+        let method_code = if method_explicit || method_changed {
+            Some(encode_method(&after.method, false)?)
+        } else {
+            None
+        };
+
+        if before.kind != after.kind {
+            cfg.kind = match after.kind {
+                MinModeKind::Dimer => 0,
+                MinModeKind::Lanczos => 1,
+            };
+        }
+        if !same_f64(before.dr, after.dr) {
+            cfg.dr = after.dr;
+        }
+        if before.difference != after.difference {
+            cfg.difference = match after.difference {
+                FiniteDifference::Forward => 0,
+                FiniteDifference::Central => 1,
+            };
+        }
+        if !same_f64(before.rotation_tol, after.rotation_tol) {
+            cfg.rotation_tol = after.rotation_tol;
+        }
+        if !same_f64(before.rotation_angle_tol, after.rotation_angle_tol) {
+            cfg.rotation_angle_tol = after.rotation_angle_tol;
+            set_bit(
+                &mut cfg.flags,
+                RGSADDLE_MINMODE_EXPLICIT_ROTATION_ANGLE_TOL,
+                true,
+            );
+        }
+        if before.max_rotations != after.max_rotations {
+            cfg.max_rotations = i64::try_from(after.max_rotations).map_err(|_| ())?;
+        }
+        if before.krylov_dim != after.krylov_dim {
+            cfg.krylov_dim = i64::try_from(after.krylov_dim).map_err(|_| ())?;
+        }
+        if !same_f64(before.force_tol, after.force_tol) {
+            cfg.force_tol = after.force_tol;
+        }
+        if !same_f64(before.max_move, after.max_move) {
+            cfg.max_move = after.max_move;
+        }
+        if let Some(code) = method_code {
+            cfg.method = code;
+        }
+        Ok(())
+    }
+
+    pub unsafe fn apply_band(config: *mut RgsaddleBandConfig, bytes: *const u8, len: usize) -> i32 {
+        if config.is_null() || bytes.is_null() || len == 0 {
+            return RGSADDLE_INVALID_PARAMETER;
+        }
+        let cfg = unsafe { &mut *config };
+        if cfg.version.major != RGSADDLE_ABI_MAJOR {
+            return super::RGSADDLE_ABI_MISMATCH;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
+        let message = match crate::conf::read_framed(bytes) {
+            Ok(message) => message,
+            Err(_) => return RGSADDLE_INVALID_PARAMETER,
+        };
+        let patch = match message.get_root::<crate::conf::band_capnp::band_patch::Reader<'_>>() {
+            Ok(patch) => patch,
+            Err(_) => return RGSADDLE_INVALID_PARAMETER,
+        };
+        let method_explicit = match crate::conf::band_patch_method_is_set(patch) {
+            Ok(set) => set,
+            Err(_) => return RGSADDLE_INVALID_PARAMETER,
+        };
+        let mut rust = band_from_c(cfg);
+        let before = rust.clone();
+        if crate::conf::apply_band_patch(&mut rust, patch).is_err() {
+            return RGSADDLE_INVALID_PARAMETER;
+        }
+        if commit_band(cfg, &before, &rust, method_explicit).is_err() {
+            return RGSADDLE_INVALID_PARAMETER;
+        }
+        RGSADDLE_OK
+    }
+
+    pub unsafe fn apply_minmode(
+        config: *mut RgsaddleMinModeConfig,
+        bytes: *const u8,
+        len: usize,
+    ) -> i32 {
+        if config.is_null() || bytes.is_null() || len == 0 {
+            return RGSADDLE_INVALID_PARAMETER;
+        }
+        let cfg = unsafe { &mut *config };
+        if cfg.version.major != RGSADDLE_ABI_MAJOR {
+            return super::RGSADDLE_ABI_MISMATCH;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
+        let message = match crate::conf::read_framed(bytes) {
+            Ok(message) => message,
+            Err(_) => return RGSADDLE_INVALID_PARAMETER,
+        };
+        let patch = match message
+            .get_root::<crate::conf::minmode_capnp::saddle_search_patch::Reader<'_>>()
+        {
+            Ok(patch) => patch,
+            Err(_) => return RGSADDLE_INVALID_PARAMETER,
+        };
+        let method_explicit = match crate::conf::saddle_patch_method_is_set(patch) {
+            Ok(set) => set,
+            Err(_) => return RGSADDLE_INVALID_PARAMETER,
+        };
+        let Some(mut rust) = minmode_config_from(cfg) else {
+            return RGSADDLE_INVALID_PARAMETER;
+        };
+        let before = rust.clone();
+        if crate::conf::apply_minmode_patch(&mut rust, patch).is_err() {
+            return RGSADDLE_INVALID_PARAMETER;
+        }
+        if commit_minmode(cfg, &before, &rust, method_explicit).is_err() {
+            return RGSADDLE_INVALID_PARAMETER;
+        }
+        RGSADDLE_OK
+    }
+}
+
+/// Overlay a framed `rgconf` `BandPatch` onto a flat band config.
+///
+/// Fields the patch leaves unset stay as they are. A set field the flat
+/// struct cannot store leaves `config` unchanged and returns
+/// [`RGSADDLE_INVALID_PARAMETER`].
+///
+/// # Safety
+///
+/// `config` must point at a writable [`RgsaddleBandConfig`]. `bytes` must
+/// point at `len` initialized bytes, one framed Cap'n Proto message.
+///
+/// # Errors
+///
+/// Returns [`RGSADDLE_INVALID_PARAMETER`] for a null pointer, an empty
+/// buffer, or a patch that does not fit the flat struct, and
+/// [`RGSADDLE_ABI_MISMATCH`] when `config.version.major` is not
+/// [`RGSADDLE_ABI_MAJOR`].
+#[cfg(all(feature = "capi", feature = "conf"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_band_config_apply_capnp(
+    config: *mut RgsaddleBandConfig,
+    bytes: *const u8,
+    len: usize,
+) -> i32 {
+    unsafe { capnp_conf::apply_band(config, bytes, len) }
+}
+
+/// Overlay a framed `rgconf` `SaddleSearchPatch` onto a flat min-mode config.
+///
+/// Fields the patch leaves unset stay as they are. A set field the flat
+/// struct cannot store leaves `config` unchanged and returns
+/// [`RGSADDLE_INVALID_PARAMETER`]. L-BFGS memory other than 20 does not fit
+/// this struct.
+///
+/// # Safety
+///
+/// `config` must point at a writable [`RgsaddleMinModeConfig`]. `bytes`
+/// must point at `len` initialized bytes, one framed Cap'n Proto message.
+///
+/// # Errors
+///
+/// Returns [`RGSADDLE_INVALID_PARAMETER`] for a null pointer, an empty
+/// buffer, or a patch that does not fit the flat struct, and
+/// [`RGSADDLE_ABI_MISMATCH`] when `config.version.major` is not
+/// [`RGSADDLE_ABI_MAJOR`].
+#[cfg(all(feature = "capi", feature = "conf"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_minmode_config_apply_capnp(
+    config: *mut RgsaddleMinModeConfig,
+    bytes: *const u8,
+    len: usize,
+) -> i32 {
+    unsafe { capnp_conf::apply_minmode(config, bytes, len) }
 }
 
 mod path_seed;
