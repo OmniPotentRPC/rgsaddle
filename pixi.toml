@@ -52,4 +52,4 @@ sphinx-rustdoc-postprocess = ">=0.1.0, <0.2"
 
 [feature.docs.tasks]
 docs-export = "emacs --batch -l docs/export.el"
-docs-build = { cmd = "sphinx-build -W --keep-going -b html docs/source docs/build/html", depends-on = ["docs-export"] }
+docs-build = { cmd = "sphinx-build -n -W --keep-going -b html docs/source docs/build/html", depends-on = ["docs-export"] }
