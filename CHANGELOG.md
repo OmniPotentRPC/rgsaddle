@@ -5,6 +5,14 @@ All notable changes to rgsaddle since 0.3.2 are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.3] - 2026-12-17
+
+### Changed
+
+- `zero_rotation_does_not_keep_the_mode_across_a_move` is renamed `mode_is_refreshed_after_set_position`. The assertions are unchanged.
+- The docs build pins Rust, drops unused docs packages, and sets lexical-binding on the Org exporter.
+- Changelog notes for 0.3.0 and 0.9.0 no longer carry a conflict marker or a stranded unreleased heading. A one-row Org table exports as a grid the strict docs build accepts.
+
 ## [1.2.2] - 2026-12-17
 
 ### Added

@@ -1,2 +1,0 @@
-The test ~zero_rotation_does_not_keep_the_mode_across_a_move~ is renamed ~mode_is_refreshed_after_set_position~.
-Its assertions are unchanged.
