@@ -40,6 +40,7 @@ platforms = ["linux-64"]
 sphinx = ">=8.0,<8.1"
 emacs = ">=30.2,<31"
 pandoc = ">=3.1,<4"
+rust = ">=1.89"
 
 [feature.docs.pypi-dependencies]
 sphinx-sitemap = ">=2.9.0, <3"
