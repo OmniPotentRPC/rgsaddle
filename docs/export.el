@@ -20,6 +20,31 @@
     (package-refresh-contents))
   (package-install 'ox-rst))
 (require 'ox-rst)
+(require 'cl-lib)
+
+(defun rgsaddle-rst-table-row (orig table-row contents info)
+  "Write a one-row Org table into the reStructuredText grid.
+
+`org-rst-table-row' drops a row when `org-export-table-cell-borders'
+reports both top and bottom. A rule has no cell, and that report on
+nil is both borders, so the drop keeps a rule out of the grid. A
+table with one data row reports the same pair, and the drop leaves
+the table directive with no body. Keep the drop for a rule. For a
+data row, omit the bottom border so the grid line is written."
+  (if (not (eq (org-element-property :type table-row) 'standard))
+      (funcall orig table-row contents info)
+    (let ((borders (symbol-function 'org-export-table-cell-borders)))
+      (cl-letf (((symbol-function 'org-export-table-cell-borders)
+                 (lambda (cell info)
+                   (let ((reported (funcall borders cell info)))
+                     (if (and (memq 'top reported)
+                              (memq 'bottom reported))
+                         (remq 'bottom reported)
+                       reported)))))
+        (funcall orig table-row contents info)))))
+
+(advice-add 'org-rst-table-row :around #'rgsaddle-rst-table-row)
+
 (unless (fboundp 'org-element-type-p)
   (error "org-element-type-p is missing from Org %s (%s)"
          (org-version)

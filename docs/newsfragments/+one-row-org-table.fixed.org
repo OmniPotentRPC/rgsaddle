@@ -1,0 +1,3 @@
+A one-row Org table exports as a grid under the reStructuredText table directive.
+The only row of a table carries both the top and the bottom border, and that row used to be dropped, leaving the directive with no body.
+The strict documentation build accepts the grid.
