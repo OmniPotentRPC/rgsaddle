@@ -4114,7 +4114,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_rotation_does_not_keep_the_mode_across_a_move() {
+    fn mode_is_refreshed_after_set_position() {
         let config = MinModeConfig {
             method: Method::lbfgs_with_memory(10),
             force_tol: 1e-8,
