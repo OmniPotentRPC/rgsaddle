@@ -58,7 +58,7 @@ readcon-db = { version = "=0.2.0", optional = true }
 rgmin = "1.0"
 eindir-core = "0.6.0"
 ndarray = "0.17"
-rgsafemath-core = { version = "=0.2.0", git = "https://github.com/OmniPotentRPC/rgsafemath", rev = "b802d5faa0fb21e4601ab55af861578a2f262695" }
+rgsafemath-core = "=0.6.0"
 faer = { version = "0.24.4", optional = true, default-features = false, features = ["std", "linalg"] }
 rayon = "1.12"
 thiserror = "2"

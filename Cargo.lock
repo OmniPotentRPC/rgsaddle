@@ -2152,8 +2152,9 @@ dependencies = [
 
 [[package]]
 name = "rgsafemath-core"
-version = "0.2.0"
-source = "git+https://github.com/OmniPotentRPC/rgsafemath?rev=b802d5faa0fb21e4601ab55af861578a2f262695#b802d5faa0fb21e4601ab55af861578a2f262695"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "211033e69f9db0b923ecbaece998e45d74c61405461b1f45ec2f546c7b709814"
 
 [[package]]
 name = "rug"
