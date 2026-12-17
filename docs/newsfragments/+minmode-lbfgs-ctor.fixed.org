@@ -1,0 +1,2 @@
+Minimum-mode L-BFGS is built with ~Method::lbfgs_with_memory~.
+A new field on that method does not break the constructor.
