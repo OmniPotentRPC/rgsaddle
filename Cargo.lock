@@ -2152,8 +2152,8 @@ dependencies = [
 
 [[package]]
 name = "rgsafemath-core"
-version = "0.1.0"
-source = "git+https://github.com/OmniPotentRPC/rgsafemath?tag=v0.1.0#871333334a0d50a676596a2f13650a99add7a2df"
+version = "0.2.0"
+source = "git+https://github.com/OmniPotentRPC/rgsafemath?rev=b802d5faa0fb21e4601ab55af861578a2f262695#b802d5faa0fb21e4601ab55af861578a2f262695"
 
 [[package]]
 name = "rug"

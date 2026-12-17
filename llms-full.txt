@@ -802,7 +802,7 @@ This crate is saddle mechanics, not a memory habitat. The seat that sits on a ti
 This tutorial finds the saddle between minima A and B of the Mueller-Brown surface, a two-dimensional model with three minima, with a nudged elastic band (NEB). It runs the search twice from the same start: once as a climbing-image NEB (CI-NEB), and once with this crate's default, which also refines the climbing image along the lowest curvature mode. That refinement is the off-path climbing image NEB (OCI-NEB) of Goswami, Gunde, and Jonsson, Front. Chem. 14 (2026), doi:10.3389/fchem.2026.1807063. The climbing image itself is Henkelman, Uberuaga, and Jonsson, J. Chem. Phys. 113, 9901 (2000). At the end you have the converged path, the saddle, and the force calls each method spent.
 
 ## What you need
-A checkout of this repository and Rust 1.88 or newer. The figures also need [uv](https://docs.astral.sh/uv/).
+A checkout of this repository and Rust 1.89 or newer. The figures also need [uv](https://docs.astral.sh/uv/).
 
 ## Run it
 ```console
@@ -6111,7 +6111,7 @@ cargo check --manifest-path ci/consumer/Cargo.toml --target-dir target
 ```
 
 ## Minimum supported Rust version
-The minimum supported Rust version (MSRV) is `1.88`, the `rust-version` in `Cargo.toml`.
+The minimum supported Rust version (MSRV) is `1.89`, the `rust-version` in `Cargo.toml`.
 A change must not need a newer compiler, and must pass the MSRV checks below as well as the stable ones.
 Clippy adds and revises lints between releases, so code that stable's clippy accepts can fail the MSRV's, and the reverse.
 The `msrv` job of the CI workflow reads `rust-version` with `cargo metadata` and installs that toolchain.

@@ -483,11 +483,11 @@ fn center_rows(pos: &mut Array2<f64>) {
     }
 }
 
-/// Sella `asinc`: `arccos(x) / sqrt(1-x^2)`, Taylor near `x = 1`.
+/// Sella `asinc`: `arccos(x) / sqrt((1-x)(1+x))`, Taylor near `x = 1`.
 fn asinc(x: f64) -> f64 {
     if x < 0.97 {
         let c = x.clamp(-1.0, 0.97);
-        c.acos() / (1.0 - c * c).sqrt()
+        c.acos() / ((1.0 - c) * (1.0 + c)).sqrt()
     } else {
         asinc_taylor(x)
     }
@@ -503,9 +503,24 @@ fn asinc_taylor(x: f64) -> f64 {
         - 128.0 * y.powi(9) / 230945.0
 }
 
+/// Exact analytic derivative of `asinc(x) = arccos(x) / sqrt(1 - x^2)`:
+/// `(x * asinc(x) - 1) / ((1 - x)(1 + x))` for `x < 0.97`, exact Taylor
+/// derivative for `x >= 0.97` (replaces noisy `h = 1e-6` finite difference).
 fn asinc_deriv(x: f64) -> f64 {
-    let h = 1e-6;
-    (asinc(x + h) - asinc(x - h)) / (2.0 * h)
+    if x < 0.97 {
+        let c = x.clamp(-1.0, 0.97);
+        (c * asinc(c) - 1.0) / ((1.0 - c) * (1.0 + c))
+    } else {
+        let y = x - 1.0;
+        -1.0 / 3.0
+            + y * (4.0 / 15.0
+                + y * (-6.0 / 35.0
+                    + y * (32.0 / 315.0
+                        + y * (-40.0 / 693.0
+                            + y * (96.0 / 3003.0
+                                + y * (-112.0 / 6435.0
+                                    + y * (1024.0 / 109395.0 - y * (1152.0 / 230945.0))))))))
+    }
 }
 
 /// Gap under which two eigenvalues of the Kabsch F-matrix count as equal.

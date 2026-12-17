@@ -2476,7 +2476,10 @@ impl MinModeSession {
         let mode = checked_mode(mode)?;
         // The solver's cached force at this point was inverted along the
         // old mode; a turn past the Householder cone also retires the pairs.
-        let turned = self.mode.dot(&mode).abs().min(1.0).acos();
+        let turned = crate::vec3::acute_unit_angle_slice(
+            self.mode.as_slice().unwrap(),
+            mode.as_slice().unwrap(),
+        );
         self.retire_translation_memory(turned);
         self.dimer_rotation.clear();
         self.curvature = f64::NAN;
@@ -2856,7 +2859,10 @@ impl MinModeSession {
         };
         let old = self.mode.clone();
         let (curvature, rotations) = self.refresh_mode(&counted, g0.view())?;
-        self.pending_turn = old.dot(&self.mode).abs().min(1.0).acos();
+        self.pending_turn = crate::vec3::acute_unit_angle_slice(
+            old.as_slice().unwrap(),
+            self.mode.as_slice().unwrap(),
+        );
         self.mode_fresh = true;
         Ok(ModeEstimate {
             mode: self.mode.clone(),
@@ -3712,7 +3718,10 @@ impl MinModeSession {
             // The solver cached the inverted force at this point under the
             // previous mode; the step must see the latest one. The mode's
             // sign is arbitrary, so the angle reads |cos|.
-            let turned = previous_mode.dot(&self.mode).abs().min(1.0).acos();
+            let turned = crate::vec3::acute_unit_angle_slice(
+                previous_mode.as_slice().unwrap(),
+                self.mode.as_slice().unwrap(),
+            );
             self.retire_translation_memory(turned);
             refreshed
         };
@@ -3740,7 +3749,10 @@ impl MinModeSession {
                 });
                 let previous_mode = self.mode.clone();
                 let (arrived, arrived_rotations) = self.refresh_mode(&counted, gradient.view())?;
-                let turned = previous_mode.dot(&self.mode).abs().min(1.0).acos();
+                let turned = crate::vec3::acute_unit_angle_slice(
+                    previous_mode.as_slice().unwrap(),
+                    self.mode.as_slice().unwrap(),
+                );
                 self.retire_translation_memory(turned);
                 curvature = arrived;
                 rotations += arrived_rotations;
@@ -3874,7 +3886,10 @@ impl MinModeSession {
             // confirmation pays only for the required Hessian actions.
             let (mode, accepted_curvature, accepted_rotations, ready) =
                 self.mode_into_krylov(&counted, x.view(), centre.gradient.view())?;
-            let turned = self.mode.dot(&mode).abs().min(1.0).acos();
+            let turned = crate::vec3::acute_unit_angle_slice(
+                self.mode.as_slice().unwrap(),
+                mode.as_slice().unwrap(),
+            );
             self.retire_translation_memory(turned);
             self.mode = mode;
             self.curvature = accepted_curvature;

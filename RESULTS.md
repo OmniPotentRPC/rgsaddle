@@ -66,7 +66,7 @@ can choose a physically appropriate mapping.
 The focused Cu benchmark is:
 
 ```text
-cargo +1.88 test --release --test ssneb_validate_cu -- --ignored --nocapture
+cargo +1.89 test --release --test ssneb_validate_cu -- --ignored --nocapture
 ```
 
 The stored CSV marks each of those ten rows passed. This file is the

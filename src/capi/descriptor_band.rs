@@ -17,9 +17,7 @@ use crate::descriptor_band::{
     DescriptorBandSession, DescriptorMetricConfig, DescriptorSpaceOptimizer,
 };
 use crate::error::SaddleError;
-use rgdesc_core::{
-    AceConfig, Aggregation, InverseDistanceConfig, MorsePairConfig, SoapConfig,
-};
+use rgdesc_core::{AceConfig, Aggregation, InverseDistanceConfig, MorsePairConfig, SoapConfig};
 
 /// Descriptor family discriminant for [`RgsaddleDescriptorSpec`].
 pub const RGSADDLE_DESC_SOAP: i32 = 0;
@@ -187,6 +185,7 @@ fn metric_from_c(c: &RgsaddleDescriptorBandConfig) -> DescriptorMetricConfig {
         force_tol: c.force_tol,
         remove_translation: c.remove_translation != 0,
         step_size: c.step_size,
+        ..DescriptorMetricConfig::default()
     }
 }
 
@@ -363,6 +362,7 @@ pub unsafe extern "C" fn rgsaddle_descriptor_band_create_from_capnp(
         force_tol: c.force_tol,
         remove_translation: c.remove_translation != 0,
         step_size: c.step_size,
+        ..DescriptorMetricConfig::default()
     };
     let n_img = n_images as usize;
     let n_at = n_atoms as usize;

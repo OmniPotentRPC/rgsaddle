@@ -50,7 +50,7 @@ cargo check --manifest-path ci/consumer/Cargo.toml --target-dir target
 #+end_src
 
 * Minimum supported Rust version
-The minimum supported Rust version (MSRV) is ~1.88~, the ~rust-version~ in ~Cargo.toml~.
+The minimum supported Rust version (MSRV) is ~1.89~, the ~rust-version~ in ~Cargo.toml~.
 A change must not need a newer compiler, and must pass the MSRV checks below as well as the stable ones.
 Clippy adds and revises lints between releases, so code that stable's clippy accepts can fail the MSRV's, and the reverse.
 The ~msrv~ job of the CI workflow reads ~rust-version~ with ~cargo metadata~ and installs that toolchain.

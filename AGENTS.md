@@ -39,7 +39,7 @@ cargo clippy --locked --features capi -- -D warnings
 cargo fmt --check
 ```
 
-Check optional feature sets and MSRV (`rust-version` in `Cargo.toml`, currently `1.88`):
+Check optional feature sets and MSRV (`rust-version` in `Cargo.toml`, currently `1.89`):
 
 ```sh
 cargo test --locked --features capi,ohtst

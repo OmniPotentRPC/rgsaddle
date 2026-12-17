@@ -1454,23 +1454,12 @@ fn normal_pdf(z: f64) -> f64 {
     (-0.5 * z * z).exp() / (2.0 * PI).sqrt()
 }
 
-/// Standard normal distribution function through the complementary
-/// error function of Numerical Recipes, `erfcc`, fractional error under
-/// 1.2e-7.
+/// Standard normal distribution function through `rgsafemath_core::erfc_certified`
+/// (subnormal-exact `< 0.62 ULP`, replacing Numerical Recipes `erfcc`).
+#[inline]
 fn normal_cdf(z: f64) -> f64 {
     let x = -z / std::f64::consts::SQRT_2;
-    let t = 1.0 / (1.0 + 0.5 * x.abs());
-    let poly = -x * x - 1.265_512_23
-        + t * (1.000_023_68
-            + t * (0.374_091_96
-                + t * (0.096_784_18
-                    + t * (-0.186_288_06
-                        + t * (0.278_868_07
-                            + t * (-1.135_203_98
-                                + t * (1.488_515_87 + t * (-0.822_152_23 + t * 0.170_872_77))))))));
-    let erfc = t * poly.exp();
-    let erfc = if x >= 0.0 { erfc } else { 2.0 - erfc };
-    0.5 * erfc
+    0.5 * rgsafemath_core::erfc_certified(x)
 }
 
 /// Surface counting the evaluations of one arm.

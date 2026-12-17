@@ -3,8 +3,10 @@
 Command:
 
 ```sh
-cargo +1.88.0 test --release --test direction_cover quick_direction_cover_sanity -- --ignored --nocapture
+cargo +1.89.0 test --release --test direction_cover quick_direction_cover_sanity -- --ignored --nocapture
 ```
+
+The table below was measured with rustc 1.88.0, before the minimum supported Rust version moved to 1.89.
 
 The test uses 12 arms on a linear-cost analytic independent-well surface. “Leaving start” counts connected arms with a product; repeated hits on the same saddle count as one saddle. The soft-mode baseline displaces by the same 0.8 length and quenches.
 
