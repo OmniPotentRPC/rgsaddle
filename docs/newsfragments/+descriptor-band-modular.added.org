@@ -1,2 +1,0 @@
-Descriptor-space NEB accepts simple, improved, and spline tangents, energy-weighted springs, doubly-nudged (DNEB) springs, and a climbing-image saddle lock.
-Interior products use compensated ~dot2~ and ~Sum2~.

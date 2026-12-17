@@ -1,1 +1,0 @@
-OH-TST inner products use compensated ~dot2~, the normal CDF uses certified ~erfc~, angles use the Kahan two-argument form, and quadratic roots use the Citardauq formula.

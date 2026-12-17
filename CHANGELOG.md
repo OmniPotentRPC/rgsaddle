@@ -5,6 +5,17 @@ All notable changes to rgsaddle since 0.3.2 are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-16
+
+### Added
+
+- Descriptor-space NEB accepts simple, improved, and spline tangents, energy-weighted springs, doubly-nudged (DNEB) springs, and a climbing-image saddle lock. Interior products use compensated `dot2` and `Sum2`.
+
+### Changed
+
+- OH-TST inner products use compensated `dot2`, the normal CDF uses certified `erfc`, angles use the Kahan two-argument form, and quadratic roots use the Citardauq formula.
+- rgsaddle requires Rust 1.89, the `rust-version` of `rgsafemath-core` 0.2.0. The lock pins `rgsafemath-core` 0.2.0 by commit, so `cargo build --locked` resolves it again.
+
 ## [1.2.0] - 2026-12-16
 
 ### Added
