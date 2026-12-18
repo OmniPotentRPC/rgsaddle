@@ -37,19 +37,20 @@
 //! `k * (n_simul + 1)`, and each later insertion replaces the cut
 //! segment with two segments of twice that constant.
 //! [`SpringKind::EnergyWeighted`] is carried into each window and
-//! resolved there at every evaluation, the segment rule of Henkelman
-//! and Jónsson, J. Chem. Phys. 113, 9978 (2000),
-//! doi:10.1063/1.1323224. Goswami, Gunde, and Jónsson, Front. Chem.
-//! 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063, use that
-//! energy-weighted spring (Ásgeirsson et al., J. Chem. Theory Comput.
-//! 17, 4929 (2021), doi:10.1021/acs.jctc.1c00462) so the chain
-//! stiffens near the saddle. [`crate::spring::EnergyEnds::Window`],
-//! the default, takes `E_ref` from the window's own ends.
-//! [`crate::spring::EnergyEnds::Path`] takes it from the reactant and
-//! product of the full chain, the pair Ásgeirsson et al. use, and
-//! those two energies are copied onto the window. The highest
-//! interior image and each segment's higher image stay images of the
-//! window. [`crate::spring::EnergyReference`] still chooses the higher
+//! resolved there at every evaluation, the energy-weighted rule of
+//! Henkelman, Uberuaga and Jonsson, J. Chem. Phys. 113, 9901 (2000),
+//! doi:10.1063/1.1329672, with `E_ref` the higher-energy endpoint,
+//! `max(E_0, E_n)`. Goswami, Gunde, and Jónsson, Front. Chem. 14,
+//! 1807063 (2026), doi:10.3389/fchem.2026.1807063, use that
+//! energy-weighted spring, and so do Ásgeirsson et al.,
+//! J. Chem. Theory Comput. 17, 4929 (2021),
+//! doi:10.1021/acs.jctc.1c00462, so the chain stiffens near the saddle.
+//! [`crate::spring::EnergyEnds::Window`], the default, takes `E_ref`
+//! from the window's own ends. [`crate::spring::EnergyEnds::Path`]
+//! carries that reactant and product pair when a window no longer has
+//! those images at its ends, and those two energies are copied onto
+//! the window. The highest interior image and each segment's higher
+//! image stay images of the window. [`crate::spring::EnergyReference`] still chooses the higher
 //! or the lower of that pair.
 //! [`EnergyWeightedDensity::Fixed`], the default, keeps `k_min` and
 //! `k_max`. [`EnergyWeightedDensity::SegmentCount`] multiplies both
@@ -991,10 +992,15 @@ fn spring_for_window(
                 *product = Some(right);
             }
         }
-        if density == EnergyWeightedDensity::SegmentCount && segments_initial > 0 {
-            let factor = segments_now as f64 / segments_initial as f64;
-            *k_min *= factor;
-            *k_max *= factor;
+        match density {
+            EnergyWeightedDensity::Fixed => {}
+            EnergyWeightedDensity::SegmentCount => {
+                if segments_initial > 0 {
+                    let factor = segments_now as f64 / segments_initial as f64;
+                    *k_min *= factor;
+                    *k_max *= factor;
+                }
+            }
         }
     }
     kind
@@ -2088,6 +2094,14 @@ mod tests {
     }
 
     fn energy_weighted_bounds(density: EnergyWeightedDensity, n_max: usize) -> (f64, f64) {
+        energy_weighted_from(density, n_max, array![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    }
+
+    fn energy_weighted_from(
+        density: EnergyWeightedDensity,
+        n_max: usize,
+        initial: ndarray::Array2<f64>,
+    ) -> (f64, f64) {
         use crate::spring::EnergyReference;
         let spring = SpringKind::EnergyWeighted {
             k_min: 0.5,
@@ -2105,7 +2119,7 @@ mod tests {
             .with_spring(spring)
             .with_max_move(0.05)
             .with_autoneb(tuning);
-        let mut search = AutoNeb::new(config, array![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]).unwrap();
+        let mut search = AutoNeb::new(config, initial).unwrap();
         search.run(&Well).unwrap();
         match search.window_spring() {
             Some(SpringKind::EnergyWeighted { k_min, k_max, .. }) => (*k_min, *k_max),
@@ -2124,6 +2138,83 @@ mod tests {
         assert_eq!(scaled_filled, (1.0, 16.0));
         assert_eq!(scaled_grown, (1.5, 24.0));
         assert_ne!(scaled_filled, scaled_grown);
+        // Four images are three segments, so n_0 is 3. Staying at four
+        // images keeps the host interval. One more image is four segments.
+        let four = ndarray::Array2::from_shape_fn((4, 3), |(i, c)| {
+            if c == 0 {
+                -1.0 + 2.0 * (i as f64) / 3.0
+            } else {
+                0.0
+            }
+        });
+        assert_eq!(
+            energy_weighted_from(EnergyWeightedDensity::SegmentCount, 4, four.clone()),
+            (0.5, 8.0)
+        );
+        let grown_from_four = energy_weighted_from(EnergyWeightedDensity::SegmentCount, 5, four);
+        assert_abs_diff_eq!(grown_from_four.0, 0.5 * 4.0 / 3.0, epsilon = 1e-12);
+        assert_abs_diff_eq!(grown_from_four.1, 8.0 * 4.0 / 3.0, epsilon = 1e-12);
+        let k = 5.0;
+        let n_simul = 3usize;
+        let tuning = AutoNebTuning::default()
+            .with_n_simul(n_simul)
+            .with_n_max(n_simul + 2)
+            .with_local_max_steps(1)
+            .with_climb(false)
+            .with_energy_weighted_density(EnergyWeightedDensity::SegmentCount);
+        let config = BandConfig::default()
+            .with_spring(SpringKind::Uniform { k })
+            .with_max_move(0.05)
+            .with_autoneb(tuning);
+        let mut uniform = AutoNeb::new(config, array![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]).unwrap();
+        uniform.run(&Well).unwrap();
+        let expect = k * (n_simul as f64 + 1.0);
+        assert!(
+            uniform.springs().iter().all(|spring| *spring == expect),
+            "{:?}",
+            uniform.springs()
+        );
+    }
+
+    #[test]
+    fn segment_count_and_path_ends_stay_on_the_full_band() {
+        use crate::spring::EnergyReference;
+        let spring = SpringKind::EnergyWeighted {
+            k_min: 0.5,
+            k_max: 8.0,
+            reference: EnergyReference::HigherEndpoint,
+            ends: EnergyEnds::path(),
+        };
+        let tuning = AutoNebTuning::default()
+            .with_n_simul(1)
+            .with_n_max(4)
+            .with_local_max_steps(1)
+            .with_climb(false)
+            .with_full_band(true)
+            .with_energy_weighted_density(EnergyWeightedDensity::SegmentCount);
+        let config = BandConfig::default()
+            .with_spring(spring)
+            .with_max_move(0.05)
+            .with_autoneb(tuning);
+        let mut search = AutoNeb::new(config, array![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]).unwrap();
+        search.run(&Well).unwrap();
+        match search.window_spring() {
+            Some(SpringKind::EnergyWeighted {
+                k_min,
+                k_max,
+                ends:
+                    EnergyEnds::Path {
+                        reactant: Some(reactant),
+                        product: Some(product),
+                    },
+                ..
+            }) => {
+                assert_abs_diff_eq!(*k_min, 1.5, epsilon = 1e-12);
+                assert_abs_diff_eq!(*k_max, 24.0, epsilon = 1e-12);
+                assert!(reactant.is_finite() && product.is_finite());
+            }
+            other => panic!("window spring {other:?}"),
+        }
     }
 
     struct Tilt;
