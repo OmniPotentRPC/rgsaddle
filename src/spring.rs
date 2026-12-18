@@ -70,8 +70,9 @@ pub enum SpringKind {
         /// Spring constant, eV/Angstrom^2.
         k: f64,
     },
-    /// Energy-weighted springs of Ásgeirsson et al., J. Chem. Theory
-    /// Comput. 17, 4929 (2021), doi:10.1021/acs.jctc.1c00462, set again
+    /// Energy-weighted springs of Henkelman, Uberuaga and Jonsson,
+    /// J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672, with
+    /// `E_ref` the higher-energy endpoint, `max(E_0, E_n)`, set again
     /// from the band energies at every evaluation as eOn's
     /// `buildSpringStrategy` does. [`energy_weighted_constants`] is the
     /// rule. [`SpringKind::compute`] refuses this variant: resolve it
@@ -79,7 +80,9 @@ pub enum SpringKind {
     /// first, so a peaked segment is not silently given `k_min`.
     /// Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026),
     /// doi:10.3389/fchem.2026.1807063, use this spring so the chain
-    /// stiffens near the saddle.
+    /// stiffens near the saddle, and so do Ásgeirsson et al.,
+    /// J. Chem. Theory Comput. 17, 4929 (2021),
+    /// doi:10.1021/acs.jctc.1c00462.
     EnergyWeighted {
         /// Softest constant, eV/Angstrom^2. Segments at or below the
         /// reference endpoint energy get this value.
@@ -91,8 +94,9 @@ pub enum SpringKind {
         reference: EnergyReference,
         /// Which pair of energies [`EnergyReference`] reads.
         /// [`EnergyEnds::Window`] is the pair on the images being
-        /// evaluated. [`EnergyEnds::Path`] is the reactant and product
-        /// of the full path.
+        /// evaluated. [`EnergyEnds::Path`] carries the reactant and
+        /// product when a window or a zoom no longer has those images
+        /// at its ends.
         ends: EnergyEnds,
     },
 }
@@ -121,13 +125,17 @@ pub enum EnergyReference {
 /// own ends, and a band after a zoom measures it from the rebuilt
 /// ends. This is the default.
 ///
-/// [`EnergyEnds::Path`] uses the reactant and product of the full
-/// path, which is the pair Ásgeirsson et al., J. Chem. Theory Comput.
-/// 17, 4929 (2021), doi:10.1021/acs.jctc.1c00462, use for `E_ref`.
-/// Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026),
-/// doi:10.3389/fchem.2026.1807063, use that energy-weighted spring.
-/// AutoNEB copies the chain's endpoint energies onto each window.
-/// Zoom copies the reactant and product from before the rebuild.
+/// [`EnergyEnds::Path`] carries the reactant and product of the full
+/// path when a window or a zoom no longer has those images at its
+/// ends. That pair is the energy-weighted rule of Henkelman, Uberuaga
+/// and Jonsson, J. Chem. Phys. 113, 9901 (2000),
+/// doi:10.1063/1.1329672, with `E_ref` the higher-energy endpoint,
+/// `max(E_0, E_n)`. Goswami, Gunde, and Jónsson, Front. Chem. 14,
+/// 1807063 (2026), doi:10.3389/fchem.2026.1807063, use that spring, and
+/// so do Ásgeirsson et al., J. Chem. Theory Comput. 17, 4929 (2021),
+/// doi:10.1021/acs.jctc.1c00462. AutoNEB copies the chain's endpoint
+/// energies onto each window. Zoom copies the reactant and product
+/// from before the rebuild.
 /// [`EnergyReference`] still takes the higher or the lower of the
 /// pair. The highest interior image, and each segment's higher image,
 /// stay images of the band being evaluated.
@@ -166,8 +174,8 @@ impl EnergyEnds {
 
     /// Path ends at these two energies.
     ///
-    /// AutoNEB and zoom replace this pair with the reactant and
-    /// product of the path they are cutting.
+    /// AutoNEB copies the chain's reactant and product here. Zoom
+    /// copies them once, and a later zoom keeps the stored pair.
     #[must_use]
     pub const fn at_path(reactant: f64, product: f64) -> Self {
         Self::Path {
@@ -188,8 +196,9 @@ impl EnergyEnds {
     }
 }
 
-/// Segment constants of the energy-weighted rule of Henkelman and Jónsson,
-/// J. Chem. Phys. 113, 9978 (2000), doi:10.1063/1.1323224, which stiffens
+/// Segment constants of the energy-weighted rule of Henkelman, Uberuaga
+/// and Jonsson, J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672,
+/// which stiffens
 /// the springs near the saddle so the images stay spread over the
 /// high-energy part of the path.
 ///
@@ -255,7 +264,18 @@ pub(crate) fn energy_weighted_constants_into(
     if n < 3 {
         return;
     }
-    let (left, right) = ends.carried().unwrap_or((energies[0], energies[n - 1]));
+    let (left, right) = match ends.carried() {
+        Some((left, right)) => {
+            // A non-finite carried end would make max and min agree on
+            // the finite end, so both references would stiffen the same
+            // segments. Leave every segment at k_min instead.
+            if !left.is_finite() || !right.is_finite() {
+                return;
+            }
+            (left, right)
+        }
+        None => (energies[0], energies[n - 1]),
+    };
     let reference = match reference {
         EnergyReference::HigherEndpoint => left.max(right),
         EnergyReference::LowerEndpoint => left.min(right),
@@ -684,7 +704,11 @@ mod tests {
         );
         assert_ne!(window, path);
         assert_eq!(window[2], 0.5);
-        assert!(path[2] > window[2]);
+        // E_ref = 0.5, E_max = 5. Segments 0 and 1 sit on the peak.
+        // Segment 2 tops at 4, so alpha = 1/4.5 and k = 57/9.
+        assert_abs_diff_eq!(path[0], 8.0, epsilon = 1e-12);
+        assert_abs_diff_eq!(path[1], 8.0, epsilon = 1e-12);
+        assert_abs_diff_eq!(path[2], 57.0 / 9.0, epsilon = 1e-12);
         let lower = energy_weighted_constants_from_ends(
             energies.view(),
             0.5,
@@ -701,5 +725,33 @@ mod tests {
             EnergyEnds::path(),
         );
         assert_eq!(pending, window);
+    }
+
+    #[test]
+    fn a_non_finite_carried_end_stays_at_k_min() {
+        let energies = array![3.0, 5.0, 2.5, 4.0];
+        let finite = energy_weighted_constants_from_ends(
+            energies.view(),
+            0.5,
+            8.0,
+            EnergyReference::HigherEndpoint,
+            EnergyEnds::at_path(0.0, 0.5),
+        );
+        assert_ne!(finite, vec![0.5; 3]);
+        for (reactant, product) in [(f64::NAN, 0.5), (0.0, f64::NAN), (f64::INFINITY, 1.0)] {
+            for reference in [
+                EnergyReference::HigherEndpoint,
+                EnergyReference::LowerEndpoint,
+            ] {
+                let ks = energy_weighted_constants_from_ends(
+                    energies.view(),
+                    0.5,
+                    8.0,
+                    reference,
+                    EnergyEnds::at_path(reactant, product),
+                );
+                assert_eq!(ks, vec![0.5; 3], "{reference:?} {reactant} {product}");
+            }
+        }
     }
 }
