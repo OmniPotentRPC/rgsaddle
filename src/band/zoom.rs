@@ -20,9 +20,12 @@
 //! from the rebuilt images at the next evaluation, the same rule the
 //! band uses before the zoom. [`crate::spring::EnergyEnds::Window`],
 //! the default, reads `E_ref` from those rebuilt ends.
-//! [`crate::spring::EnergyEnds::Path`] keeps the reactant and product
-//! energies from before the rebuild, the pair Ásgeirsson et al. use
-//! for `E_ref`, and [`crate::spring::EnergyReference`] still chooses
+//! [`crate::spring::EnergyEnds::Path`] carries the reactant and product
+//! from before the rebuild when the zoom no longer has those images at
+//! its ends. That pair is the energy-weighted rule of Henkelman,
+//! Uberuaga and Jonsson, J. Chem. Phys. 113, 9901 (2000),
+//! doi:10.1063/1.1329672, with `E_ref` the higher-energy endpoint,
+//! `max(E_0, E_n)`. [`crate::spring::EnergyReference`] still chooses
 //! the higher or the lower of that pair. A host-supplied weighted
 //! list or stored Onsager-Machlup displacements are refused.
 
@@ -85,8 +88,9 @@ impl Default for ZoomConfig {
 /// Jónsson, Front. Chem. 14, 1807063 (2026),
 /// doi:10.3389/fchem.2026.1807063, section 2.3.6, recomputes forces
 /// after a geometry-only reparameterization; the energy-weighted
-/// constants are those of Ásgeirsson et al. as the band already
-/// applies them). A host-supplied weighted list or stored
+/// constants are the rule of Henkelman, Uberuaga and Jonsson,
+/// J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672, as the band
+/// already applies them). A host-supplied weighted list or stored
 /// Onsager-Machlup displacements would be copied onto images they
 /// were not built for, so those two kinds are refused.
 pub(super) fn check_zoom(config: &BandConfig, zoom: &ZoomConfig) -> Result<(), SaddleError> {
@@ -324,8 +328,13 @@ impl BandSession {
             ..
         } = &mut self.config.spring
         {
-            *reactant = Some(energies[0]);
-            *product = Some(energies[n - 1]);
+            // A later zoom must keep the pair stored by the first one.
+            if reactant.is_none() {
+                *reactant = Some(energies[0]);
+            }
+            if product.is_none() {
+                *product = Some(energies[n - 1]);
+            }
         }
         let (lo, hi) = select_window(&energies, ci, &zoom);
         self.positions = resample(
@@ -453,6 +462,7 @@ mod tests {
             steps += 1;
             assert!(steps < 500, "zoom did not run");
         }
+        session.step(&Well).unwrap();
         let (lo, hi) = session.zoom_window().unwrap();
         assert!(lo > 0 || hi < 8, "zoom kept the whole band ({lo}, {hi})");
         let SpringKind::EnergyWeighted {
@@ -489,6 +499,58 @@ mod tests {
             EnergyEnds::at_path(reactant, product),
         );
         assert_ne!(local, global);
+    }
+
+    #[test]
+    fn a_second_zoom_keeps_the_stored_path_ends() {
+        use crate::spring::{EnergyEnds, EnergyReference};
+        let spring = SpringKind::EnergyWeighted {
+            k_min: 0.5,
+            k_max: 8.0,
+            reference: EnergyReference::HigherEndpoint,
+            ends: EnergyEnds::path(),
+        };
+        let zoom = ZoomConfig::default()
+            .with_after(10.0)
+            .with_stability(2)
+            .with_cubic(true);
+        let config = BandConfig::default()
+            .with_spring(spring)
+            .with_max_move(0.1)
+            .with_min_mode(None)
+            .with_zoom(Some(zoom));
+        let initial = Array2::from_shape_fn((9, 3), |(i, c)| {
+            let t = i as f64 / 8.0;
+            [-1.0 + 2.0 * t, 0.3 * (std::f64::consts::PI * t).sin(), 0.0][c]
+        });
+        let mut session = BandSession::new(config, initial).unwrap();
+        let mut steps = 0;
+        while session.zoom_window().is_none() {
+            session.step(&Well).unwrap();
+            steps += 1;
+            assert!(steps < 500, "first zoom did not run");
+        }
+        session.set_zoom(Some(zoom)).unwrap();
+        assert!(session.zoom_window().is_none());
+        steps = 0;
+        while session.zoom_window().is_none() {
+            session.step(&Well).unwrap();
+            steps += 1;
+            assert!(steps < 500, "second zoom did not run");
+        }
+        let SpringKind::EnergyWeighted {
+            ends:
+                EnergyEnds::Path {
+                    reactant: Some(reactant),
+                    product: Some(product),
+                },
+            ..
+        } = session.spring().clone()
+        else {
+            panic!("second zoom dropped the path ends");
+        };
+        assert_abs_diff_eq!(reactant, 0.0, epsilon = 1e-12);
+        assert_abs_diff_eq!(product, 0.0, epsilon = 1e-12);
     }
 
     #[test]
