@@ -32,12 +32,25 @@
 //! Jonsson, J. Chem. Phys. 140, 214106 (2014), doi:10.1063/1.4878664,
 //! toward the mean pair distances of the two segment ends, as ASE's
 //! AutoNEB interpolates its three-image segment.
-//! Buildup leaves climbing off. The host spring is uniform. The search
-//! keeps a private per-segment list: the fill from two endpoints sets
-//! every segment to `k * (n_simul + 1)`, and each later insertion
-//! replaces the cut segment with two segments of twice that constant.
-//! A weighted, energy-weighted, or Onsager-Machlup spring supplied by
-//! the host is refused with [`SaddleError::Invalid`]. The solid-state
+//! Buildup leaves climbing off. A uniform host spring keeps a private
+//! per-segment list: the fill from two endpoints sets every segment to
+//! `k * (n_simul + 1)`, and each later insertion replaces the cut
+//! segment with two segments of twice that constant.
+//! [`SpringKind::EnergyWeighted`] is carried into each window and
+//! resolved there from that window's image energies at every
+//! evaluation, the segment rule of Henkelman and Jónsson, J. Chem.
+//! Phys. 113, 9978 (2000), doi:10.1063/1.1323224. Goswami, Gunde, and
+//! Jónsson, Front. Chem. 14, 1807063 (2026),
+//! doi:10.3389/fchem.2026.1807063, use that energy-weighted spring
+//! (Ásgeirsson et al., J. Chem. Theory Comput. 17, 4929 (2021),
+//! doi:10.1021/acs.jctc.1c00462) so the chain stiffens near the
+//! saddle. An inserted image does not inherit the cut segment's
+//! constant. [`SpringKind::OnsagerMachlupLive`] is carried the same
+//! way, and each evaluation rebuilds its displacements from the
+//! forces. A host-supplied [`SpringKind::Weighted`] list or stored
+//! [`SpringKind::OnsagerMachlup`] displacements are refused with
+//! [`SaddleError::Invalid`]: an inserted image has no entry in that
+//! list, and copying one would keep a stale value. The solid-state
 //! block is not part of this loop.
 //!
 //! `surface_rows` counts force evaluations: one row of
@@ -742,25 +755,7 @@ impl AutoNebTuning {
                     .into(),
             ));
         }
-        match &band.spring {
-            SpringKind::Uniform { k } if k.is_finite() => {}
-            SpringKind::Uniform { .. } => {
-                return Err(SaddleError::Invalid(
-                    "AutoNEB spring constant must be finite".into(),
-                ));
-            }
-            // Temporary. Zoom-NEB recomputes springs when an image is
-            // inserted, which removes this refusal.
-            SpringKind::Weighted { .. }
-            | SpringKind::OnsagerMachlup { .. }
-            | SpringKind::OnsagerMachlupLive { .. }
-            | SpringKind::EnergyWeighted { .. } => {
-                return Err(SaddleError::Invalid(
-                    "AutoNEB temporarily needs a uniform spring; weighted springs will be recomputed on insertion with zoom-NEB"
-                        .into(),
-                ));
-            }
-        }
+        carried_spring(&band.spring)?;
         let method = if band.quickmin {
             rgmin::Method::QuickMin
         } else {
@@ -859,6 +854,50 @@ struct OpenWindow {
     session: BandSession,
 }
 
+/// How AutoNEB carries [`BandConfig::spring`] across insertion.
+///
+/// A uniform constant is the ASE rescaling. A live kind is the band's
+/// own rule, applied to the images of each window at every evaluation.
+enum CarriedSpring {
+    Uniform { base_k: f64 },
+    Live(SpringKind),
+}
+
+fn carried_spring(spring: &SpringKind) -> Result<CarriedSpring, SaddleError> {
+    match spring {
+        SpringKind::Uniform { k } if k.is_finite() => Ok(CarriedSpring::Uniform { base_k: *k }),
+        SpringKind::Uniform { .. } => Err(SaddleError::Invalid(
+            "AutoNEB spring constant must be finite".into(),
+        )),
+        SpringKind::EnergyWeighted { k_min, k_max, .. }
+            if k_min.is_finite() && k_max.is_finite() && *k_min > 0.0 && k_min <= k_max =>
+        {
+            Ok(CarriedSpring::Live(spring.clone()))
+        }
+        SpringKind::EnergyWeighted { k_min, k_max, .. } => Err(SaddleError::Invalid(format!(
+            "energy-weighted springs need 0 < k_min <= k_max; got {k_min} and {k_max}"
+        ))),
+        SpringKind::OnsagerMachlupLive { k } if k.is_finite() => {
+            Ok(CarriedSpring::Live(spring.clone()))
+        }
+        SpringKind::OnsagerMachlupLive { k } => Err(SaddleError::Invalid(format!(
+            "Onsager-Machlup spring constant must be finite; got {k}"
+        ))),
+        SpringKind::Weighted { .. } => Err(SaddleError::Invalid(
+            "AutoNEB has no rule for a host-supplied weighted spring: the constants belong \
+             to the segments they were built for, and an inserted image has none to recompute. \
+             Use energy-weighted springs so each evaluation sets them from the images"
+                .into(),
+        )),
+        SpringKind::OnsagerMachlup { .. } => Err(SaddleError::Invalid(
+            "AutoNEB has no rule for stored Onsager-Machlup displacements: they belong to the \
+             images they were built for. Use live Onsager-Machlup springs so each evaluation \
+             rebuilds them from the forces"
+                .into(),
+        )),
+    }
+}
+
 /// Growing band.
 ///
 /// [`AutoNebTuning::interpolant`] places each image.
@@ -928,11 +967,12 @@ pub struct AutoNeb {
     interpolation: Box<dyn ImageInterpolation + Sync>,
     positions: Array2<f64>,
     energies: Vec<Option<f64>>,
-    /// Per-segment spring constants. `springs[j]` couples images `j`
-    /// and `j + 1`. Crate-private until the explicit spring row lands.
+    /// ASE per-segment constants of a uniform spring. `springs[j]`
+    /// couples images `j` and `j + 1`. Empty when [`CarriedSpring::Live`]
+    /// leaves the constants to the band.
     springs: Vec<f64>,
-    /// Uniform host constant the fill scales from.
-    base_k: f64,
+    /// Host spring, uniform and rescaled, or resolved by the band.
+    carry: CarriedSpring,
     /// Segment index of each insertion, including the initial fill.
     insertions: Vec<usize>,
     surface_rows: usize,
@@ -1007,14 +1047,10 @@ impl AutoNeb {
             None
         };
         let n = initial.nrows();
-        let base_k = match &config.spring {
-            SpringKind::Uniform { k } => *k,
-            _ => {
-                return Err(SaddleError::Invalid(
-                    "AutoNEB temporarily needs a uniform spring; weighted springs will be recomputed on insertion with zoom-NEB"
-                        .into(),
-                ));
-            }
+        let carry = carried_spring(&config.spring)?;
+        let springs = match &carry {
+            CarriedSpring::Uniform { base_k } => vec![*base_k; n - 1],
+            CarriedSpring::Live(_) => Vec::new(),
         };
         let record_samples = tuning.record_samples;
         let mut search = Self {
@@ -1023,8 +1059,8 @@ impl AutoNeb {
             interpolation: Box::new(interpolation),
             positions: initial,
             energies: vec![None; n],
-            springs: vec![base_k; n - 1],
-            base_k,
+            springs,
+            carry,
             insertions: Vec::new(),
             surface_rows: 0,
             ci_index: None,
@@ -1094,10 +1130,18 @@ impl AutoNeb {
         &self.cuts
     }
 
-    /// Private per-segment springs after fill and insertion.
+    /// ASE per-segment springs of a uniform host spring.
+    ///
+    /// Empty when the host spring is resolved by the band.
     #[cfg(test)]
     pub(crate) fn springs(&self) -> &[f64] {
         &self.springs
+    }
+
+    /// Spring on the open window, if a window has been built.
+    #[cfg(test)]
+    pub(crate) fn window_spring(&self) -> Option<&SpringKind> {
+        self.open.as_ref().map(|open| open.session.spring())
     }
 
     /// Segment index of each insertion, initial fill included.
@@ -1142,7 +1186,7 @@ impl AutoNeb {
         while self.positions.nrows() < self.tuning.n_max {
             let gap = self.next_gap()?;
             self.cuts.push(self.cut_record(gap));
-            self.insert_one(gap, true)?;
+            self.insert_one(gap, self.rescales_uniform())?;
             last = self.stage(
                 surface,
                 AutoNebStage::Insertion,
@@ -1206,15 +1250,20 @@ impl AutoNeb {
         Ok(report)
     }
 
+    fn rescales_uniform(&self) -> bool {
+        matches!(self.carry, CarriedSpring::Uniform { .. })
+    }
+
     fn fill_initial(&mut self) -> Result<(), SaddleError> {
         let from_two = self.positions.nrows() == 2;
         let target = (self.tuning.n_simul + 2).min(self.tuning.n_max);
+        let rescale = self.rescales_uniform();
         while self.positions.nrows() < target {
             let gap = self.longest_segment();
-            self.insert_one(gap, !from_two)?;
+            self.insert_one(gap, rescale && !from_two)?;
         }
-        if from_two {
-            let scaled = self.base_k * (self.tuning.n_simul as f64 + 1.0);
+        if from_two && let CarriedSpring::Uniform { base_k } = self.carry {
+            let scaled = base_k * (self.tuning.n_simul as f64 + 1.0);
             self.springs = vec![scaled; self.positions.nrows() - 1];
         }
         Ok(())
@@ -1423,7 +1472,13 @@ impl AutoNeb {
                 sub.row_mut(row).assign(&self.positions.row(index));
             }
             let start = window[0];
-            let ks = self.springs[start..start + window.len() - 1].to_vec();
+            let spring = match &self.carry {
+                CarriedSpring::Uniform { .. } => {
+                    let ks = self.springs[start..start + window.len() - 1].to_vec();
+                    SpringKind::Weighted { ks }
+                }
+                CarriedSpring::Live(kind) => kind.clone(),
+            };
             let band = self
                 .band
                 .clone()
@@ -1433,7 +1488,7 @@ impl AutoNeb {
                 .with_min_mode(None)
                 .with_zoom(None)
                 .with_saddle_check(None)
-                .with_spring(SpringKind::Weighted { ks });
+                .with_spring(spring);
             let mut session = BandSession::new(band, sub)?;
             let last = *window.last().expect("window");
             // The fit runs inside `BandSession::new` and can move the
@@ -1743,12 +1798,166 @@ mod tests {
         let Err(SaddleError::Invalid(message)) = AutoNeb::new(config, initial.clone()) else {
             panic!("weighted spring");
         };
-        assert!(message.contains("temporarily"), "{message}");
+        assert!(message.contains("host-supplied"), "{message}");
         let config = band_with(AutoNebTuning::default().with_n_simul(3).with_n_max(4));
         assert!(matches!(
-            AutoNeb::new(config, initial),
+            AutoNeb::new(config, initial.clone()),
             Err(SaddleError::Invalid(_))
         ));
+        let stored = BandConfig::default().with_spring(SpringKind::OnsagerMachlup {
+            k: 1.0,
+            l_vecs: vec![array![0.0, 0.0, 0.0]; 2],
+        });
+        let Err(stored_error) = AutoNeb::new(stored, initial.clone()) else {
+            panic!("stored Onsager-Machlup spring");
+        };
+        let message = stored_error.to_string();
+        assert!(message.contains("displacements"), "{message}");
+        let bad = BandConfig::default().with_spring(SpringKind::EnergyWeighted {
+            k_min: 4.0,
+            k_max: 1.0,
+            reference: crate::spring::EnergyReference::HigherEndpoint,
+        });
+        let Err(bad_error) = AutoNeb::new(bad, initial) else {
+            panic!("inverted energy-weighted bounds");
+        };
+        let message = bad_error.to_string();
+        assert!(message.contains("k_min"), "{message}");
+    }
+
+    struct Well;
+
+    impl BandSurface for Well {
+        fn eval(
+            &self,
+            positions: ArrayView2<f64>,
+            energies: &mut Array1<f64>,
+            gradients: &mut Array2<f64>,
+        ) -> Result<(), SaddleError> {
+            for (i, row) in positions.outer_iter().enumerate() {
+                let (x, y, z) = (row[0], row[1], row[2]);
+                energies[i] = (x * x - 1.0).powi(2) + 2.0 * y * y + 2.0 * z * z;
+                gradients[(i, 0)] = 4.0 * x * (x * x - 1.0);
+                gradients[(i, 1)] = 4.0 * y;
+                gradients[(i, 2)] = 4.0 * z;
+            }
+            Ok(())
+        }
+    }
+
+    fn one_step(spring: SpringKind, positions: Array2<f64>) -> Array2<f64> {
+        let config = BandConfig::default()
+            .with_spring(spring)
+            .with_force_tol(0.1)
+            .with_max_move(0.05)
+            .with_climbing(None)
+            .with_min_mode(None)
+            .with_saddle_check(None);
+        let mut session = crate::band::BandSession::new(config, positions).unwrap();
+        session.step(&Well).unwrap();
+        session.positions().to_owned()
+    }
+
+    #[test]
+    fn the_first_energy_weighted_step_matches_the_band_rule() {
+        use crate::spring::EnergyReference;
+        let spring = SpringKind::EnergyWeighted {
+            k_min: 0.5,
+            k_max: 8.0,
+            reference: EnergyReference::LowerEndpoint,
+        };
+        let ends = array![[-1.0, 0.0, 0.0], [0.2, 0.0, 0.0]];
+        let mut search = {
+            let tuning = AutoNebTuning::default()
+                .with_n_simul(3)
+                .with_n_max(5)
+                .with_local_force_tol(0.1)
+                .with_local_max_steps(1)
+                .with_climb(false);
+            let config = BandConfig::default()
+                .with_spring(spring.clone())
+                .with_max_move(0.05)
+                .with_autoneb(tuning);
+            AutoNeb::new(config, ends).unwrap()
+        };
+        assert!(search.springs().is_empty());
+        let filled = search.positions().to_owned();
+        assert_eq!(filled.nrows(), 5);
+        search.run(&Well).unwrap();
+        let band = one_step(spring, filled.clone());
+        assert_eq!(search.positions(), band);
+        let scaled = one_step(SpringKind::Uniform { k: 20.0 }, filled.clone());
+        assert_ne!(search.positions(), scaled);
+        let higher = one_step(
+            SpringKind::EnergyWeighted {
+                k_min: 0.5,
+                k_max: 8.0,
+                reference: EnergyReference::HigherEndpoint,
+            },
+            filled,
+        );
+        assert_ne!(search.positions(), higher);
+    }
+
+    #[test]
+    fn an_insertion_keeps_the_energy_weighted_rule() {
+        use crate::spring::EnergyReference;
+        let spring = SpringKind::EnergyWeighted {
+            k_min: 0.5,
+            k_max: 8.0,
+            reference: EnergyReference::HigherEndpoint,
+        };
+        let tuning = AutoNebTuning::default()
+            .with_n_simul(1)
+            .with_n_max(4)
+            .with_local_max_steps(1)
+            .with_climb(false);
+        let config = BandConfig::default()
+            .with_spring(spring)
+            .with_max_move(0.05)
+            .with_autoneb(tuning);
+        let mut search = AutoNeb::new(config, array![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]).unwrap();
+        assert!(search.springs().is_empty());
+        search.run(&Well).unwrap();
+        assert_eq!(search.positions().nrows(), 4);
+        assert!(search.insertions().len() > 1);
+        assert!(search.springs().is_empty());
+        match search.window_spring() {
+            Some(SpringKind::EnergyWeighted {
+                k_min,
+                k_max,
+                reference,
+            }) => {
+                assert_eq!(*k_min, 0.5);
+                assert_eq!(*k_max, 8.0);
+                assert_eq!(*reference, EnergyReference::HigherEndpoint);
+            }
+            other => panic!("window spring {other:?}"),
+        }
+    }
+
+    #[test]
+    fn live_onsager_machlup_matches_the_band_on_the_first_step() {
+        let spring = SpringKind::OnsagerMachlupLive { k: 2.0 };
+        let ends = array![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let tuning = AutoNebTuning::default()
+            .with_n_simul(3)
+            .with_n_max(5)
+            .with_local_force_tol(0.1)
+            .with_local_max_steps(1)
+            .with_climb(false);
+        let config = BandConfig::default()
+            .with_spring(spring.clone())
+            .with_max_move(0.05)
+            .with_autoneb(tuning);
+        let mut search = AutoNeb::new(config, ends).unwrap();
+        let filled = search.positions().to_owned();
+        search.run(&Well).unwrap();
+        assert_eq!(search.positions(), one_step(spring, filled));
+        match search.window_spring() {
+            Some(SpringKind::OnsagerMachlupLive { k }) => assert_eq!(*k, 2.0),
+            other => panic!("window spring {other:?}"),
+        }
     }
 
     #[test]

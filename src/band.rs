@@ -4048,6 +4048,12 @@ impl BandSession {
         self.positions.view()
     }
 
+    /// The spring the session resolves on each evaluation.
+    #[cfg(test)]
+    pub(crate) fn spring(&self) -> &SpringKind {
+        &self.config.spring
+    }
+
     /// Stable image identifiers, when installed via [`BandSession::set_ids`].
     #[must_use]
     pub fn ids(&self) -> &[crate::stencil::ImageId] {
