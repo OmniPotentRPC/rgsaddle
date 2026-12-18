@@ -681,6 +681,33 @@ RgsaddleMinMode *rgsaddle_minmode_create(
     const rgsaddle_minmode_config_t *config, int64_t n_atoms,
     const double *position, const double *mode);
 
+/**
+ * Overlay one framed rgconf BandPatch onto `config`.
+ * Fields the patch leaves unset are unchanged. A null pointer, an empty
+ * buffer, a message that is not a BandPatch, or a set field the flat
+ * struct cannot store (energy-weighted or weighted springs, FIRE 1.0,
+ * a time step, rotation removal, handoff, or OCI numeric controls)
+ * returns RGSADDLE_INVALID_PARAMETER and leaves `config` unchanged.
+ * An unknown config major returns RGSADDLE_ABI_MISMATCH.
+ * Linked when the library is built with the `capi` and `conf` features.
+ */
+rgsaddle_status_t rgsaddle_band_config_apply_capnp(rgsaddle_band_config_t *config,
+                                                   const uint8_t *bytes,
+                                                   size_t len);
+
+/**
+ * Overlay one framed rgconf SaddleSearchPatch onto `config`.
+ * Fields the patch leaves unset are unchanged. A null pointer, an empty
+ * buffer, a message that is not a SaddleSearchPatch, or a set field the
+ * flat struct cannot store (including L-BFGS memory other than 20)
+ * returns RGSADDLE_INVALID_PARAMETER and leaves `config` unchanged.
+ * An unknown config major returns RGSADDLE_ABI_MISMATCH.
+ * Linked when the library is built with the `capi` and `conf` features.
+ */
+rgsaddle_status_t
+rgsaddle_minmode_config_apply_capnp(rgsaddle_minmode_config_t *config,
+                                    const uint8_t *bytes, size_t len);
+
 /** Refresh the lowest mode, invert along it, take one step. */
 rgsaddle_status_t rgsaddle_minmode_step(RgsaddleMinMode *session,
                                         rgsaddle_surface_fn surface, void *user,
