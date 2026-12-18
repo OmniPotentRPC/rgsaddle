@@ -2051,9 +2051,9 @@ dependencies = [
 
 [[package]]
 name = "rgdesc-conf"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c72188b071d568ce7340727870ba61ad4bfb7ee19e54f2e137a116f56a555b46"
+checksum = "d9cf4dd5e2a9b1682f48493415e7f9d3a4e71694fde2c7ee7cec2f03afa5875e"
 dependencies = [
  "capnp",
  "rgconf",
@@ -2063,15 +2063,16 @@ dependencies = [
 
 [[package]]
 name = "rgdesc-core"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ceb7f43256d10c925d33ea108f2f5937c71ce1d5d969095a5e5872614e6ba1c"
+checksum = "aaab2ee8a9686161f17fe5245dc75ee75fd9206ad77c63c54cfee5d407a7a48c"
 dependencies = [
  "faer",
  "libm",
  "linkcell",
  "minimage",
  "ndarray",
+ "rgsafemath-core",
  "serde",
  "serde_json",
  "sha2",
@@ -2080,9 +2081,9 @@ dependencies = [
 
 [[package]]
 name = "rgmin"
-version = "1.0.0"
+version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1a01b608467c327151b8baa8128c1450a7a3103f59068519c377327459a0fee"
+checksum = "2558355a4a9811033fbc408bb137f67eaf376341038e04fdfd4d43e01514cf4e"
 dependencies = [
  "dlpk",
  "eindir-core",
@@ -2093,6 +2094,7 @@ dependencies = [
  "ndarray",
  "rand 0.9.5",
  "rayon",
+ "rgsafemath-core",
  "thiserror 2.0.21",
 ]
 

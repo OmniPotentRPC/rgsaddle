@@ -54,8 +54,8 @@ readcon-core = { version = "=0.17.1", optional = true }
 readcon-db = { version = "=0.2.0", optional = true }
 # Free-end bands retract their terminal image through rgmin’s LevelSetConstraint,
 # and the rate methods that moved to rgflux use pcg_solve with partial
-# results; rgmin 1.0 carries both.
-rgmin = "1.0"
+# results; rgmin 1.4 carries both.
+rgmin = "1.4"
 eindir-core = "0.6.0"
 ndarray = "0.17"
 rgsafemath-core = "=0.6.0"
