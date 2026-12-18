@@ -1,0 +1,100 @@
+schema_version = 1
+
+[meta]
+software = "rgsaddle"
+slug = "rgsaddle"
+env_disable = "RGSADDLE_NO_CITE"
+bibtex_filename = "rgsaddle_citations.bib"
+banner_header = "Please cite the following works for the saddle-point search algorithms used in this rgsaddle run:"
+
+[[entries]]
+key = "rgsaddle_software"
+label = "rgsaddle"
+own = true
+always = true
+doi = "10.5281/zenodo.23652319"
+citation = "Goswami, rgsaddle: Band, Minimum-Mode, and Index-1 Saddle-Point Search Sessions (https://rgsaddle.rgoswami.me)"
+trigger = "Base rgsaddle library (always included)"
+bibtex = '''@software{goswami_rgsaddle,
+  author = {Goswami, Rohit},
+  title  = {rgsaddle: Band, Minimum-Mode, and Index-1 Saddle-Point Search Sessions},
+  year   = {2026},
+  doi    = {10.5281/zenodo.23652319},
+  url    = {https://github.com/OmniPotentRPC/rgsaddle}
+}'''
+
+[[entries]]
+key = "henkelman_cineb_2000"
+label = "Henkelman, Uberuaga & Jonsson (2000)"
+own = false
+always = false
+doi = "10.1063/1.1329672"
+citation = "Henkelman, Uberuaga, & Jonsson, J. Chem. Phys. 113, 9901-9904 (2000)"
+trigger = "Climbing-image nudged elastic band (BandSession)"
+bibtex = '''@article{henkelmanClimbingImageNudged2000,
+  author  = {Henkelman, Graeme and Uberuaga, Blas P. and J{\'o}nsson, Hannes},
+  title   = {A climbing image nudged elastic band method for finding saddle points and minimum energy paths},
+  journal = {Journal of Chemical Physics},
+  volume  = {113},
+  number  = {22},
+  pages   = {9901--9904},
+  year    = {2000},
+  doi     = {10.1063/1.1329672}
+}'''
+
+[[entries]]
+key = "henkelman_tangent_2000"
+label = "Henkelman & Jonsson (2000)"
+own = false
+always = false
+doi = "10.1063/1.1323224"
+citation = "Henkelman & Jonsson, J. Chem. Phys. 113, 9978-9985 (2000)"
+trigger = "Improved NEB tangent estimate (BandSession)"
+bibtex = '''@article{henkelmanImprovedTangentEstimate2000,
+  author  = {Henkelman, Graeme and J{\'o}nsson, Hannes},
+  title   = {Improved tangent estimate in the nudged elastic band method for finding minimum energy paths and saddle points},
+  journal = {Journal of Chemical Physics},
+  volume  = {113},
+  number  = {22},
+  pages   = {9978--9985},
+  year    = {2000},
+  doi     = {10.1063/1.1323224}
+}'''
+
+[[entries]]
+key = "henkelman_dimer_1999"
+label = "Henkelman & Jonsson (1999)"
+own = false
+always = false
+doi = "10.1063/1.480097"
+citation = "Henkelman & Jonsson, J. Chem. Phys. 111, 7010-7022 (1999)"
+trigger = "Dimer minimum-mode saddle search (MinModeSession)"
+bibtex = '''@article{henkelmanDimerMethodFinding1999,
+  author  = {Henkelman, Graeme and J{\'o}nsson, Hannes},
+  title   = {A dimer method for finding saddle points on high dimensional potential surfaces using only first derivatives},
+  journal = {Journal of Chemical Physics},
+  volume  = {111},
+  number  = {15},
+  pages   = {7010--7022},
+  year    = {1999},
+  doi     = {10.1063/1.480097}
+}'''
+
+[[entries]]
+key = "smidstrup_idpp_2014"
+label = "Smidstrup et al. (2014)"
+own = false
+always = false
+doi = "10.1063/1.4878664"
+citation = "Smidstrup, Pedersen, Stokbro, & Jonsson, J. Chem. Phys. 140, 214106 (2014)"
+trigger = "Image-dependent pair potential initial path (idpp_path)"
+bibtex = '''@article{smidstrupImprovedInitialGuess2014,
+  author  = {Smidstrup, S{\o}ren and Pedersen, Andreas and Stokbro, Kurt and J{\'o}nsson, Hannes},
+  title   = {Improved initial guess for minimum energy path calculations},
+  journal = {Journal of Chemical Physics},
+  volume  = {140},
+  number  = {21},
+  pages   = {214106},
+  year    = {2014},
+  doi     = {10.1063/1.4878664}
+}'''

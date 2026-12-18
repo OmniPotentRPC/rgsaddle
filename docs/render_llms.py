@@ -104,6 +104,8 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                 "Cyclic block-tridiagonal factor, inertia, and the solve residual",
             ),
             ("contributing/index.org", "Build, test, MSRV, Python stub, documentation, and release workflow"),
+            ("citation.org", "Citation metadata, BibTeX entry, and MIT license"),
+            ("stats.org", "Public adoption and documentation usage statistics"),
         ],
     ),
 ]

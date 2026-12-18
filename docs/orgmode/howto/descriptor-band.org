@@ -36,6 +36,11 @@ over the $n_{\mathrm{free}}$ unfrozen coordinates with =with_scale_normalized_da
 
 =DescriptorChart= implements =rgsaddle::geodesic::CoordinateChart=, so
 =geodesic_path= initializes bands directly along descriptor-space geodesics.
+For descriptors with exact second-order derivatives (=supports_second_order=),
+=DescriptorChart= also exposes exact isometric-graph Levi-Civita Riemannian
+geometry via =pullback_metric=, =curvature_adaptive_step=,
+=parallel_transport=, =riemannian_hvp=, =riemannian_newton_cg=,
+=normal_curvature=, and =scalar_curvature=.
 
 * Descriptor-space CI-NEB optimizer
 
@@ -53,8 +58,11 @@ image index resets the internal L-BFGS curvature history so stale pre-climbing
 pairs never distort saddle ascent.
 =DescriptorBandSession= supports frozen substrate constraints via
 =with_frozen_atoms= and =with_frozen_coordinates=, configurable L-BFGS curvature
-memory via =with_lbfgs_history=, and explicit scale-normalized Frobenius
-Tikhonov damping via =with_scale_normalized_damping=.
+memory via =with_lbfgs_history=, explicit scale-normalized Frobenius
+Tikhonov damping via =with_scale_normalized_damping=, and optional
+parameter-free curvature-adaptive second-order Levi-Civita geodesic step
+retraction via =with_geodesic_retraction= (queried with
+=geodesic_retraction_enabled=).
 
 Configurations can be constructed directly from a boxed =Descriptor= or decoded
 from a single-source Cap'n Proto =RgDescConfig= wire message via

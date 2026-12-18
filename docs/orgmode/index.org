@@ -108,5 +108,7 @@ while report.status != BandStatus::Converged {
    reference/c-symbols
    reference/block-cyclic
    contributing/index
+   citation
+   stats
    changelog
 #+end_export

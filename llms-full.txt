@@ -3411,6 +3411,11 @@ over the $n_{\mathrm{free}}$ unfrozen coordinates with `with_scale_normalized_da
 
 `DescriptorChart` implements `rgsaddle::geodesic::CoordinateChart`, so
 `geodesic_path` initializes bands directly along descriptor-space geodesics.
+For descriptors with exact second-order derivatives (`supports_second_order`),
+`DescriptorChart` also exposes exact isometric-graph Levi-Civita Riemannian
+geometry via `pullback_metric`, `curvature_adaptive_step`,
+`parallel_transport`, `riemannian_hvp`, `riemannian_newton_cg`,
+`normal_curvature`, and `scalar_curvature`.
 
 ## Descriptor-space CI-NEB optimizer
 
@@ -3428,8 +3433,11 @@ image index resets the internal L-BFGS curvature history so stale pre-climbing
 pairs never distort saddle ascent.
 `DescriptorBandSession` supports frozen substrate constraints via
 `with_frozen_atoms` and `with_frozen_coordinates`, configurable L-BFGS curvature
-memory via `with_lbfgs_history`, and explicit scale-normalized Frobenius
-Tikhonov damping via `with_scale_normalized_damping`.
+memory via `with_lbfgs_history`, explicit scale-normalized Frobenius
+Tikhonov damping via `with_scale_normalized_damping`, and optional
+parameter-free curvature-adaptive second-order Levi-Civita geodesic step
+retraction via `with_geodesic_retraction` (queried with
+`geodesic_retraction_enabled`).
 
 Configurations can be constructed directly from a boxed `Descriptor` or decoded
 from a single-source Cap'n Proto `RgDescConfig` wire message via
@@ -6282,3 +6290,83 @@ readcon-db stores traces and restarts.
 The `verify` checks use rug, which binds GMP and the GNU Multiple Precision Floating-Point Reliable (MPFR) library.
 The Python package is built with nanobind, scikit-build-core and Corrosion.
 Its `rgsaddle.ase` module uses ASE.
+
+# Citation and license (`docs/orgmode/citation.org`)
+
+> Citation metadata, BibTeX entry, and MIT license
+
+`rgsaddle` is released under the MIT license. Machine-readable citation and
+software metadata live in `CITATION.cff` and `citations.toml` at the root of
+the repository.
+
+## BibTeX
+
+```bibtex
+@software{goswami_rgsaddle_2026,
+  author       = {Goswami, Rohit},
+  title        = {{rgsaddle}: Band, Minimum-Mode, and Index-1 Saddle-Point Search Sessions},
+  year         = {2026},
+  license      = {MIT},
+  doi          = {10.5281/zenodo.23652319},
+  url          = {https://rgsaddle.rgoswami.me},
+  repository   = {https://github.com/OmniPotentRPC/rgsaddle}
+}
+```
+
+## Packages and repositories
+
+| Surface | Distribution |
+| --- | --- |
+| Source repository | `https://github.com/OmniPotentRPC/rgsaddle` |
+| Documentation | `https://rgsaddle.rgoswami.me/` |
+| Rust crate | `rgsaddle` on crates.io |
+| Python package | `rgsaddle` on PyPI |
+| Zenodo archive | `https://doi.org/10.5281/zenodo.23652319` |
+| Public Antics dashboard | `https://antics.turtletech.us/share/1e1687a4-78fc-4b90-9845-9ed91ef4b99f` |
+| Research software catalog | `https://research.rgoswami.me/software/#rgsaddle` |
+
+# Usage & Adoption Statistics (`docs/orgmode/stats.org`)
+
+> Public adoption and documentation usage statistics
+
+#+AUTHOR: Rohit Goswami
+
+Public, aggregate adoption and distribution metrics for `rgsaddle` are refreshed automatically each week from public registry and scholarly APIs.
+Machine-readable snapshot (including longitudinal history): [stats.json](https://rgsaddle.rgoswami.me/_static/stats.json).
+
+## Package Registries & Releases
+
+| Channel | Package / Artifact | Latest | Total Downloads | Recent / Notes |
+| --- | --- | --- | --- | --- |
+| [crates.io](https://crates.io/crates/rgsaddle) | `rgsaddle` | `1.1.1` | 9,481 | 9,468 (90d), 14 versions |
+| [PyPI](https://pypi.org/project/rgsaddle/) | `rgsaddle` | `1.2.3` | 5,889 | 5,889 (30d), 8 releases |
+| [GitHub Releases](https://github.com/OmniPotentRPC/rgsaddle/releases) | `Release assets & installers` | `v1.1.1` | 0 | 4 tagged releases |
+
+## Scholarly Impact & Reproducibility Archives
+
+| Source | Identifier | Citations / Downloads | Views / Notes |
+| --- | --- | --- | --- |
+| rgsaddle | [doi:10.5281/zenodo.23652319](https://doi.org/10.5281/zenodo.23652319) | 0 (Crossref) / 0 (OpenAlex) | paper |
+| Zenodo Concept Archive | [doi:10.5281/zenodo.23652319](https://doi.org/10.5281/zenodo.23652319) | 3 unique downloads | 27 unique views all versions |
+
+## Documentation Traffic
+
+Documentation pages on `rgsaddle.rgoswami.me` use cookieless, privacy-respecting [Antics](https://antics.turtletech.us/) analytics. View the live read-only public dashboard: [Antics public dashboard](https://antics.turtletech.us/share/1e1687a4-78fc-4b90-9845-9ed91ef4b99f).
+
+| Metric (30d snapshot) | Count |
+| --- | --- |
+| Visitor-days | 97 |
+| Pageviews | 252 |
+
+| Top Documentation Pages | Visitor-days | Pageviews |
+| --- | --- | --- |
+| `Crawler` | 57 | 165 |
+| `/` | 17 | 35 |
+| `/howto.html` | 7 | 15 |
+| `/getting-started.html` | 7 | 14 |
+| `/contributing/index.html` | 5 | 12 |
+
+## Updating These Statistics
+
+This page and `docs/source/_static/stats.json` are regenerated automatically each week by `.github/workflows/update_stats.yml` using `TurtleTech-ehf/meerkat`.
+Last updated: *2026-12-18T10:46:27Z*.

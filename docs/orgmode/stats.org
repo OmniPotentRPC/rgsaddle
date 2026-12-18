@@ -1,0 +1,76 @@
+#+OPTIONS: author:nil
+#+TITLE: Usage & Adoption Statistics
+#+AUTHOR: Rohit Goswami
+
+Public, aggregate adoption and distribution metrics for ~rgsaddle~ are refreshed automatically each week from public registry and scholarly APIs.
+Machine-readable snapshot (including longitudinal history): [[https://rgsaddle.rgoswami.me/_static/stats.json][stats.json]].
+
+#+begin_export rst
+.. note::
+
+   **Privacy guarantee**: ``rgsaddle`` contains **zero** runtime telemetry and never phones home. All figures below come exclusively from public package registries (crates.io, PyPI), GitHub, and cookieless Antics documentation aggregates.
+
+.. list-table:: Adoption Summary
+   :header-rows: 1
+   :widths: auto
+
+   * - Metric
+     - Value
+     - Scope
+   * - **Total Downloads**
+     - **15,373**
+     - crates.io + PyPI + GitHub + Zenodo
+   * - **GitHub Community**
+     - **2 stars | 1 forks**
+     - 4 releases (v1.1.1)
+   * - **Scholarly Citations**
+     - **0**
+     - 1 tracked DOI(s)
+   * - **Docs Traffic (30d)**
+     - **252 views**
+     - 97 visitor-days (Antics)
+
+.. figure:: /_static/adoption_summary.svg
+   :alt: Bar chart of rgsaddle cumulative downloads by distribution channel
+   :align: center
+   :width: 100%
+
+   Cumulative tracked downloads as of 2026-12-18 UTC (updated weekly via GitHub Actions).
+#+end_export
+
+* Package Registries & Releases
+
+| Channel | Package / Artifact | Latest | Total Downloads | Recent / Notes |
+|---------+--------------------+--------+-----------------+----------------|
+| [[https://crates.io/crates/rgsaddle][crates.io]] | =rgsaddle= | =1.1.1= | 9,481 | 9,468 (90d), 14 versions |
+| [[https://pypi.org/project/rgsaddle/][PyPI]] | =rgsaddle= | =1.2.3= | 5,889 | 5,889 (30d), 8 releases |
+| [[https://github.com/OmniPotentRPC/rgsaddle/releases][GitHub Releases]] | =Release assets & installers= | =v1.1.1= | 0 | 4 tagged releases |
+
+* Scholarly Impact & Reproducibility Archives
+
+| Source | Identifier | Citations / Downloads | Views / Notes |
+|--------+------------+-----------------------+---------------|
+| rgsaddle | [[https://doi.org/10.5281/zenodo.23652319][doi:10.5281/zenodo.23652319]] | 0 (Crossref) / 0 (OpenAlex) | paper |
+| Zenodo Concept Archive | [[https://doi.org/10.5281/zenodo.23652319][doi:10.5281/zenodo.23652319]] | 3 unique downloads | 27 unique views all versions |
+
+* Documentation Traffic
+
+Documentation pages on =rgsaddle.rgoswami.me= use cookieless, privacy-respecting [[https://antics.turtletech.us/][Antics]] analytics. View the live read-only public dashboard: [[https://antics.turtletech.us/share/1e1687a4-78fc-4b90-9845-9ed91ef4b99f][Antics public dashboard]].
+
+| Metric (30d snapshot) | Count |
+|---+---|
+| Visitor-days | 97 |
+| Pageviews | 252 |
+
+| Top Documentation Pages | Visitor-days | Pageviews |
+|---+---+---|
+| =Crawler= | 57 | 165 |
+| =/= | 17 | 35 |
+| =/howto.html= | 7 | 15 |
+| =/getting-started.html= | 7 | 14 |
+| =/contributing/index.html= | 5 | 12 |
+
+* Updating These Statistics
+
+This page and =docs/source/_static/stats.json= are regenerated automatically each week by =.github/workflows/update_stats.yml= using =TurtleTech-ehf/meerkat=.
+Last updated: *2026-12-18T10:46:27Z*.

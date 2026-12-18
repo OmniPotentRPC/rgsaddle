@@ -55,6 +55,61 @@ html_theme_options = {
         {"title": "Reference", "url": "reference"},
         {"title": "Explanation", "url": "explanation"},
         {"title": "API", "url": "https://docs.rs/rgsaddle", "external": True},
+        {
+            "title": "Ecosystem",
+            "children": [
+                {
+                    "title": "rgdesc",
+                    "url": "https://rgdesc.rgoswami.me",
+                    "summary": "Differentiable descriptors and Levi-Civita pullback metrics",
+                },
+                {
+                    "title": "rgmin",
+                    "url": "https://rgmin.rgoswami.me",
+                    "summary": "Local Euclidean and Riemannian optimization sessions",
+                },
+                {
+                    "title": "rgsafemath",
+                    "url": "https://rgsafemath.rgoswami.me",
+                    "summary": "Certified compensated reductions, dd64, and Ozaki GEMM",
+                },
+                {
+                    "title": "rgconf",
+                    "url": "https://rgconf.rgoswami.me",
+                    "summary": "Canonical Cap'n Proto configuration schemas and resolver",
+                },
+                {
+                    "title": "GPRidge",
+                    "url": "https://gpridge.rgoswami.me",
+                    "summary": "Gaussian-process surrogate acceleration for saddle search",
+                },
+                {
+                    "title": "rgpot",
+                    "url": "https://rgpot.rgoswami.me",
+                    "summary": "Potential-energy library and Cap'n Proto RPC server",
+                },
+                {
+                    "title": "cpmdc",
+                    "url": "https://cpmdc.rgoswami.me",
+                    "summary": "C ABI for embedding OpenCPMD with Cap'n Proto parameters",
+                },
+                {
+                    "title": "eOn",
+                    "url": "https://eondocs.org",
+                    "summary": "Long-timescale dynamics and saddle-point search",
+                },
+                {
+                    "title": "scimap",
+                    "url": "https://scimap.rgoswami.me",
+                    "summary": "Live scientific software dependency cross-section",
+                },
+                {
+                    "title": "Research Portal",
+                    "url": "https://research.rgoswami.me",
+                    "summary": "Publications, open-source software, and research notes",
+                },
+            ],
+        },
         {"title": "Search", "url": "search"},
     ],
 }

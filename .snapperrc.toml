@@ -1,0 +1,5 @@
+# Semantic line-break settings for rgsaddle prose (TurtleTech snapper / snapper-fmt).
+# https://github.com/TurtleTech-ehf/snapper
+
+max_width = 80
+ignore = ["docs/requirements.txt"]
