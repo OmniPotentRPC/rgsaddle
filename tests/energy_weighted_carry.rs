@@ -1,10 +1,12 @@
 //! Energy-weighted springs on AutoNEB and on Zoom-NEB.
 //!
-//! The constants are the segment rule of Henkelman and Jónsson,
-//! J. Chem. Phys. 113, 9978 (2000), doi:10.1063/1.1323224, which
+//! The constants are the energy-weighted rule of Henkelman, Uberuaga
+//! and Jonsson, J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672,
+//! with `E_ref` the higher-energy endpoint, `max(E_0, E_n)`.
 //! Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026),
-//! doi:10.3389/fchem.2026.1807063, use after Ásgeirsson et al.,
-//! J. Chem. Theory Comput. 17, 4929 (2021), doi:10.1021/acs.jctc.1c00462.
+//! doi:10.3389/fchem.2026.1807063, use that spring, and so do
+//! Ásgeirsson et al., J. Chem. Theory Comput. 17, 4929 (2021),
+//! doi:10.1021/acs.jctc.1c00462.
 //! Each assertion below recomputes that rule on its own, then checks
 //! the band force against it.
 
@@ -12,7 +14,7 @@ use std::sync::Mutex;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, s};
 use rgsaddle::rtr::band_forces;
-use rgsaddle::spring::{EnergyEnds, EnergyReference, energy_weighted_constants_from};
+use rgsaddle::spring::{EnergyEnds, EnergyReference, energy_weighted_constants_from_ends};
 use rgsaddle::{
     AutoNeb, AutoNebTuning, BandConfig, BandSession, BandStatus, BandSurface,
     EnergyWeightedDensity, SaddleError, SpringKind, ZoomConfig,
@@ -49,15 +51,32 @@ impl BandSurface for Pot {
 }
 
 /// The energy-weighted segment rule, written out beside the library.
-fn independent_constants(energies: ArrayView1<f64>, reference: EnergyReference) -> Vec<f64> {
+fn independent_constants(
+    energies: ArrayView1<f64>,
+    reference: EnergyReference,
+    k_min: f64,
+    k_max: f64,
+    ends: EnergyEnds,
+) -> Vec<f64> {
     let n = energies.len();
-    let mut ks = vec![K_MIN; n.saturating_sub(1)];
+    let mut ks = vec![k_min; n.saturating_sub(1)];
     if n < 3 {
         return ks;
     }
+    let (left, right) = match ends {
+        EnergyEnds::Path {
+            reactant: Some(reactant),
+            product: Some(product),
+        } if !reactant.is_finite() || !product.is_finite() => return ks,
+        EnergyEnds::Path {
+            reactant: Some(reactant),
+            product: Some(product),
+        } => (reactant, product),
+        _ => (energies[0], energies[n - 1]),
+    };
     let reference = match reference {
-        EnergyReference::HigherEndpoint => energies[0].max(energies[n - 1]),
-        EnergyReference::LowerEndpoint => energies[0].min(energies[n - 1]),
+        EnergyReference::HigherEndpoint => left.max(right),
+        EnergyReference::LowerEndpoint => left.min(right),
     };
     let highest = energies
         .slice(s![1..n - 1])
@@ -70,7 +89,7 @@ fn independent_constants(energies: ArrayView1<f64>, reference: EnergyReference) 
         let e = energies[i].max(energies[i + 1]);
         if e > reference {
             let alpha = ((highest - e) / span).clamp(0.0, 1.0);
-            *k = (1.0 - alpha) * K_MAX + alpha * K_MIN;
+            *k = (1.0 - alpha) * k_max + alpha * k_min;
         }
     }
     ks
@@ -104,18 +123,29 @@ fn bits_eq(left: &Array1<f64>, right: &Array1<f64>) -> bool {
             .all(|(a, b)| a.to_bits() == b.to_bits())
 }
 
-fn assert_forces_follow_the_rule(positions: ArrayView2<f64>, reference: EnergyReference) {
+fn assert_forces_follow_the_rule(
+    positions: ArrayView2<f64>,
+    reference: EnergyReference,
+    k_min: f64,
+    k_max: f64,
+    ends: EnergyEnds,
+) {
     let energies = energies_of(positions);
-    let ks = independent_constants(energies.view(), reference);
+    let ks = independent_constants(energies.view(), reference, k_min, k_max, ends);
     assert_eq!(
         ks,
-        energy_weighted_constants_from(energies.view(), K_MIN, K_MAX, reference)
+        energy_weighted_constants_from_ends(energies.view(), k_min, k_max, reference, ends)
     );
     let spread = ks.iter().copied().fold(f64::NEG_INFINITY, f64::max)
         - ks.iter().copied().fold(f64::INFINITY, f64::min);
     assert!(spread > 1e-6, "constants did not vary: {ks:?}");
     let live = band_forces(
-        &BandConfig::default().with_spring(spring(reference)),
+        &BandConfig::default().with_spring(SpringKind::EnergyWeighted {
+            k_min,
+            k_max,
+            reference,
+            ends,
+        }),
         &Pot,
         positions,
         None,
@@ -164,7 +194,13 @@ fn autoneb_energy_weighted_springs_reach_the_double_well_saddle() {
         top[0].abs() < 1e-2 && top[1].abs() < 1e-2 && top[2].abs() < 1e-2,
         "saddle at {top:?}"
     );
-    assert_forces_follow_the_rule(positions.view(), reference);
+    assert_forces_follow_the_rule(
+        positions.view(),
+        reference,
+        K_MIN,
+        K_MAX,
+        EnergyEnds::Window,
+    );
     let straight = Array2::from_shape_fn((6, 3), |(i, c)| {
         if c == 0 {
             -1.0 + 2.0 * i as f64 / 5.0
@@ -172,8 +208,20 @@ fn autoneb_energy_weighted_springs_reach_the_double_well_saddle() {
             0.0
         }
     });
-    let stale = independent_constants(energies_of(straight.view()).view(), reference);
-    let here = independent_constants(energies_of(positions.view()).view(), reference);
+    let stale = independent_constants(
+        energies_of(straight.view()).view(),
+        reference,
+        K_MIN,
+        K_MAX,
+        EnergyEnds::Window,
+    );
+    let here = independent_constants(
+        energies_of(positions.view()).view(),
+        reference,
+        K_MIN,
+        K_MAX,
+        EnergyEnds::Window,
+    );
     assert_ne!(stale, here);
 }
 
@@ -215,7 +263,26 @@ fn reach_double_well_with(
         top[0].abs() < 1e-2 && top[1].abs() < 1e-2 && top[2].abs() < 1e-2,
         "{reference:?} {ends:?} saddle at {top:?}"
     );
-    assert_forces_follow_the_rule(positions.view(), reference);
+    assert_eq!(report.n_images, 6);
+    // The full path is the open window. Two images give n_0 = 1, so
+    // SegmentCount multiplies by the final segment count. The chain
+    // endpoints stay fixed, and Path carries those energies.
+    let segments = report.n_images - 1;
+    let (k_min, k_max) = match density {
+        EnergyWeightedDensity::SegmentCount => {
+            let factor = segments as f64;
+            assert!(segments > 1, "segment count did not grow");
+            (K_MIN * factor, K_MAX * factor)
+        }
+        EnergyWeightedDensity::Fixed => (K_MIN, K_MAX),
+        _ => panic!("density {density:?}"),
+    };
+    let energies = energies_of(positions.view());
+    let carried = match ends {
+        EnergyEnds::Path { .. } => EnergyEnds::at_path(energies[0], energies[energies.len() - 1]),
+        _ => EnergyEnds::Window,
+    };
+    assert_forces_follow_the_rule(positions.view(), reference, k_min, k_max, carried);
 }
 
 #[test]
@@ -301,13 +368,25 @@ fn zoom_energy_weighted_springs_follow_the_rebuilt_images() {
     assert!(lo < hi);
     assert_eq!(after.row(0), before.row(lo));
     assert_eq!(after.row(8), before.row(hi));
-    let before_ks = independent_constants(energies_of(before.view()).view(), reference);
-    let after_ks = independent_constants(energies_of(after.view()).view(), reference);
+    let before_ks = independent_constants(
+        energies_of(before.view()).view(),
+        reference,
+        K_MIN,
+        K_MAX,
+        EnergyEnds::Window,
+    );
+    let after_ks = independent_constants(
+        energies_of(after.view()).view(),
+        reference,
+        K_MIN,
+        K_MAX,
+        EnergyEnds::Window,
+    );
     assert_ne!(
         before_ks, after_ks,
         "rebuilt images kept the previous constants"
     );
-    assert_forces_follow_the_rule(after.view(), reference);
+    assert_forces_follow_the_rule(after.view(), reference, K_MIN, K_MAX, EnergyEnds::Window);
     let stale = band_forces(
         &BandConfig::default().with_spring(SpringKind::Weighted { ks: before_ks }),
         &Pot,

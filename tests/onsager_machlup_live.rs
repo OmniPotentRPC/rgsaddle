@@ -222,6 +222,26 @@ mod capi {
         let weighted = unsafe { rgsaddle_band_create(&config, N as i64, 1, x.as_ptr()) };
         assert!(!weighted.is_null());
         assert_eq!(
+            unsafe { rgsaddle_band_set_zoom_live(std::ptr::null_mut(), 1, 0.5, 1, 0.0, 5, 1) },
+            RGSADDLE_NULL_BAND
+        );
+        let uniform_config = RgsaddleBandConfig {
+            spring: 0,
+            spring_ks: std::ptr::null(),
+            ..config
+        };
+        let uniform = unsafe { rgsaddle_band_create(&uniform_config, N as i64, 1, x.as_ptr()) };
+        assert!(!uniform.is_null());
+        assert_eq!(
+            unsafe { rgsaddle_band_set_zoom_live(uniform, 1, 1.0, 1, 0.0, 5, 1) },
+            RGSADDLE_INVALID_PARAMETER
+        );
+        assert_eq!(
+            unsafe { rgsaddle_band_set_zoom_live(uniform, 1, 0.5, 1, 0.0, 5, 1) },
+            RGSADDLE_OK
+        );
+        unsafe { rgsaddle_band_free(uniform) };
+        assert_eq!(
             unsafe { rgsaddle_band_set_zoom_live(weighted, 1, 0.5, 1, 0.0, 5, 1) },
             RGSADDLE_INVALID_PARAMETER
         );

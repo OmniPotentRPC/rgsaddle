@@ -751,7 +751,10 @@ int main(void) {
         rgsaddle_band_set_zoom(zb, 1, 0.5, 0, 0.0, 5, 1) != RGSADDLE_INVALID_PARAMETER ||
         rgsaddle_band_set_zoom(zb, 1, 0.5, 1, 0.0, 5, 2) != RGSADDLE_INVALID_PARAMETER ||
         rgsaddle_band_set_zoom(zb, 0, 0.0, 0, 0.0, 0, 0) != RGSADDLE_OK ||
-        rgsaddle_band_set_zoom(zb, 1, 0.5, 1, 10.0, 2, 1) != RGSADDLE_OK) {
+        rgsaddle_band_set_zoom(zb, 1, 0.5, 1, 10.0, 2, 1) != RGSADDLE_OK ||
+        rgsaddle_band_set_zoom_live(NULL, 1, 0.5, 1, 0.0, 5, 1) != RGSADDLE_NULL_BAND ||
+        rgsaddle_band_set_zoom_live(zb, 1, 1.0, 1, 0.0, 5, 1) != RGSADDLE_INVALID_PARAMETER ||
+        rgsaddle_band_set_zoom_live(zb, 1, 0.5, 1, 10.0, 2, 1) != RGSADDLE_OK) {
       return fail(RGSADDLE_INVALID_PARAMETER, "zoom setter");
     }
     climbing_seen_t zseen = {1, 0, -1};

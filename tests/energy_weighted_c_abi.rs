@@ -90,4 +90,33 @@ fn the_c_ends_entry_uses_the_path_pair() {
         )
     };
     assert_eq!(bad, RGSADDLE_NON_FINITE);
+    let nan_product = unsafe {
+        rgsaddle_energy_weighted_spring_ks_ends(
+            e.as_ptr(),
+            4,
+            0.5,
+            8.0,
+            0,
+            0.0,
+            f64::NAN,
+            ks.as_mut_ptr(),
+        )
+    };
+    assert_eq!(nan_product, RGSADDLE_NON_FINITE);
+    let interior = [0.0, f64::NAN, 0.0];
+    let mut soft = [1.0; 2];
+    let nan_interior = unsafe {
+        rgsaddle_energy_weighted_spring_ks_ends(
+            interior.as_ptr(),
+            3,
+            0.5,
+            8.0,
+            0,
+            0.0,
+            1.0,
+            soft.as_mut_ptr(),
+        )
+    };
+    assert_eq!(nan_interior, RGSADDLE_OK);
+    assert_eq!(soft, [0.5, 0.5]);
 }
