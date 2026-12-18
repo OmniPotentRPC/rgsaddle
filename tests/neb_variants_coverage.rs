@@ -321,15 +321,19 @@ fn autoneb_idpp_full_band_and_threads_converge_on_muller_brown() {
     assert_eq!(r2.n_images, 7);
     assert!(an2.climbing_image().is_none());
 
-    // Error cases: weighted spring refused, wrong shapes.
+    // A host-supplied weighted list is refused. Energy-weighted springs are carried.
     let bad_spring = BandConfig::default()
+        .with_spring(SpringKind::Weighted { ks: vec![1.0, 1.0] })
+        .with_autoneb(AutoNebTuning::default());
+    assert!(AutoNeb::new(bad_spring, initial.clone()).is_err());
+    let carried = BandConfig::default()
         .with_spring(SpringKind::EnergyWeighted {
             k_min: 1.0,
             k_max: 5.0,
             reference: rgsaddle::spring::EnergyReference::HigherEndpoint,
         })
         .with_autoneb(AutoNebTuning::default());
-    assert!(AutoNeb::new(bad_spring, initial).is_err());
+    assert!(AutoNeb::new(carried, initial).is_ok());
     assert!(rgsaddle::autoneb::worst_segment(&[], &[0.0], 1.0, 0.5).is_err());
     assert!(rgsaddle::autoneb::worst_segment(&[1.0], &[0.0, f64::NAN], 1.0, 0.5).is_err());
     assert!(rgsaddle::autoneb::worst_segment(&[1.0], &[0.0, 1.0], 1.0, -0.1).is_err());
