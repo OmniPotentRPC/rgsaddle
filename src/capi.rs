@@ -15,9 +15,9 @@ use std::slice;
 use ndarray::{Array1, Array2, ArrayView2};
 use rgmin::{FireKind, Method};
 
-use crate::band::{
-    BandConfig, BandSession, BandStatus, BandSurface, Cell, CiConfig, MinModeRefine, SolidState,
-};
+#[cfg(feature = "conf")]
+use crate::band::MinModeRefine;
+use crate::band::{BandConfig, BandSession, BandStatus, BandSurface, Cell, CiConfig, SolidState};
 use crate::connect::{ConnectConfig, connect};
 use crate::error::SaddleError;
 use crate::geom::{TrustSchedule, trust_update};
