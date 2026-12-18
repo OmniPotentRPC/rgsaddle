@@ -110,8 +110,9 @@ fn base() -> BandConfig {
 fn the_trust_region_stepper_evaluates_each_band_once() {
     let (hash, rows, surface) = run(base(), Some(RtrConfig::default()), 200);
     assert_eq!(surface.repeated_calls(), 0, "rows {rows}");
+    // Pinned against rgmin 1.4 (Kahan Citardauq boundary_tau).
     assert_eq!(
-        hash, 0x2093_81b9_2590_5c88,
+        hash, 0x574a_06cf_90f4_2235,
         "rtr trajectory {hash:#018x}, rows {rows}"
     );
 }
