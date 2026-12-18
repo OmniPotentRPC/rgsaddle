@@ -50,8 +50,19 @@
 //! those two energies are copied onto the window. The highest
 //! interior image and each segment's higher image stay images of the
 //! window. [`crate::spring::EnergyReference`] still chooses the higher
-//! or the lower of that pair. An inserted image does not inherit the
-//! cut segment's constant. [`SpringKind::OnsagerMachlupLive`] is carried the same
+//! or the lower of that pair.
+//! [`EnergyWeightedDensity::Fixed`], the default, keeps `k_min` and
+//! `k_max`. [`EnergyWeightedDensity::SegmentCount`] multiplies both
+//! by `n / n_0` when a window is built. `n_0` is the segment count of
+//! the path passed to [`AutoNeb::new`], before the initial fill, and
+//! `n` is the segment count of the full path at that window.
+//! Goswami, Gunde, and Jónsson use one interval `[k_min, k_max]`.
+//! Henkelman and Jónsson write the parallel spring as `k` times the
+//! difference of the neighbouring segment lengths, so on a path of
+//! fixed length the same fractional spacing error is shorter by
+//! `n_0 / n` unless `k` grows as `n / n_0`. Scaling both ends keeps
+//! the dimensionless weight and applies that factor to every segment.
+//! An inserted image does not inherit the cut segment's constant. [`SpringKind::OnsagerMachlupLive`] is carried the same
 //! way, and each evaluation rebuilds its displacements from the
 //! forces. A host-supplied [`SpringKind::Weighted`] list or stored
 //! [`SpringKind::OnsagerMachlup`] displacements are refused with
@@ -621,6 +632,41 @@ impl AutoNebStage {
     }
 }
 
+/// How an energy-weighted interval follows the number of images.
+///
+/// [`EnergyWeightedDensity::Fixed`] leaves `k_min` and `k_max` as the
+/// host set them. [`EnergyWeightedDensity::SegmentCount`] multiplies
+/// both by `n / n_0` when a window is built. `n_0` is the number of
+/// segments on the path passed to [`AutoNeb::new`], before the initial
+/// fill. `n` is the number of segments on the full path at that
+/// window, endpoints included in the image count. The weight between
+/// the two bounds is unchanged.
+///
+/// Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026),
+/// doi:10.3389/fchem.2026.1807063, use one interval for this spring.
+/// Henkelman and Jónsson, J. Chem. Phys. 113, 9978 (2000),
+/// doi:10.1063/1.1323224, write the parallel spring force as `k` times
+/// the difference of the neighbouring segment lengths. On a path of
+/// fixed length those lengths shrink as `1/n`, so the same fractional
+/// spacing error is shorter by `n_0/n` unless `k` grows as `n/n_0`.
+/// Ásgeirsson et al., J. Chem. Theory Comput. 17, 4929 (2021),
+/// doi:10.1021/acs.jctc.1c00462, publish the same one interval.
+/// Scaling both ends keeps that dimensionless weight. The rule has one
+/// interval for the window, so the factor is shared by every segment.
+///
+/// A uniform spring and a live Onsager-Machlup spring ignore this
+/// setting. A uniform spring that starts from two images already uses
+/// the same ratio: the fill sets every segment to `k * (n_simul + 1)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum EnergyWeightedDensity {
+    /// Keep `k_min` and `k_max`.
+    #[default]
+    Fixed,
+    /// Multiply `k_min` and `k_max` by `n / n_0`.
+    SegmentCount,
+}
+
 /// AutoNEB controls stored on [`BandConfig::autoneb`].
 ///
 /// Distances and forces are in the caller's units. Climbing uses the
@@ -673,6 +719,9 @@ pub struct AutoNebTuning {
     /// [`AutoNebInterpolant::Linear`]; setting both is refused. `None`,
     /// the default, leaves placement to `interpolant`.
     pub trics: Option<TricsStartConfig>,
+    /// Density factor for an energy-weighted interval.
+    /// [`EnergyWeightedDensity::Fixed`] is the default.
+    pub energy_weighted_density: EnergyWeightedDensity,
 }
 
 with_setters!(AutoNebTuning {
@@ -688,6 +737,7 @@ with_setters!(AutoNebTuning {
     with_record_samples => record_samples: val bool,
     with_interpolant => interpolant: val AutoNebInterpolant,
     with_trics => trics: opt TricsStartConfig,
+    with_energy_weighted_density => energy_weighted_density: val EnergyWeightedDensity,
 });
 
 impl Default for AutoNebTuning {
@@ -705,6 +755,7 @@ impl Default for AutoNebTuning {
             record_samples: false,
             interpolant: AutoNebInterpolant::Linear,
             trics: None,
+            energy_weighted_density: EnergyWeightedDensity::Fixed,
         }
     }
 }
@@ -914,22 +965,36 @@ fn wants_path_ends(carry: &CarriedSpring) -> bool {
     )
 }
 
-/// Copy the chain's reactant and product onto a path-end spring.
+/// Copy path ends onto an energy-weighted spring and apply its density.
 ///
 /// A window spring and an Onsager-Machlup spring are returned as they
 /// are. A path pair that is still empty stays empty, and the resolver
-/// then reads the evaluated ends.
-fn spring_for_window(kind: &SpringKind, energies: &[Option<f64>]) -> SpringKind {
+/// then reads the evaluated ends. [`EnergyWeightedDensity::SegmentCount`]
+/// multiplies both bounds by `segments_now / segments_initial`, starting
+/// from the host interval on every call.
+fn spring_for_window(
+    kind: &SpringKind,
+    energies: &[Option<f64>],
+    density: EnergyWeightedDensity,
+    segments_now: usize,
+    segments_initial: usize,
+) -> SpringKind {
     let mut kind = kind.clone();
     if let SpringKind::EnergyWeighted {
-        ends: EnergyEnds::Path { reactant, product },
-        ..
+        k_min, k_max, ends, ..
     } = &mut kind
     {
-        let last = energies.len() - 1;
-        if let (Some(left), Some(right)) = (energies[0], energies[last]) {
-            *reactant = Some(left);
-            *product = Some(right);
+        if let EnergyEnds::Path { reactant, product } = ends {
+            let last = energies.len() - 1;
+            if let (Some(left), Some(right)) = (energies[0], energies[last]) {
+                *reactant = Some(left);
+                *product = Some(right);
+            }
+        }
+        if density == EnergyWeightedDensity::SegmentCount && segments_initial > 0 {
+            let factor = segments_now as f64 / segments_initial as f64;
+            *k_min *= factor;
+            *k_max *= factor;
         }
     }
     kind
@@ -1010,6 +1075,8 @@ pub struct AutoNeb {
     springs: Vec<f64>,
     /// Host spring, uniform and rescaled, or resolved by the band.
     carry: CarriedSpring,
+    /// Segments on the path passed to [`AutoNeb::new`], before the fill.
+    initial_segments: usize,
     /// Segment index of each insertion, including the initial fill.
     insertions: Vec<usize>,
     surface_rows: usize,
@@ -1098,6 +1165,7 @@ impl AutoNeb {
             energies: vec![None; n],
             springs,
             carry,
+            initial_segments: n - 1,
             insertions: Vec::new(),
             surface_rows: 0,
             ci_index: None,
@@ -1526,8 +1594,13 @@ impl AutoNeb {
             open.session.set_force_tol(force_tol)?;
             open.session.set_climbing(climbing);
             if let CarriedSpring::Live(kind) = &self.carry
-                && let SpringKind::EnergyWeighted { ends, .. } =
-                    spring_for_window(kind, &self.energies)
+                && let SpringKind::EnergyWeighted { ends, .. } = spring_for_window(
+                    kind,
+                    &self.energies,
+                    self.tuning.energy_weighted_density,
+                    self.positions.nrows() - 1,
+                    self.initial_segments,
+                )
             {
                 open.session.set_energy_ends(ends);
             }
@@ -1543,7 +1616,13 @@ impl AutoNeb {
                     let ks = self.springs[start..start + window.len() - 1].to_vec();
                     SpringKind::Weighted { ks }
                 }
-                CarriedSpring::Live(kind) => spring_for_window(kind, &self.energies),
+                CarriedSpring::Live(kind) => spring_for_window(
+                    kind,
+                    &self.energies,
+                    self.tuning.energy_weighted_density,
+                    self.positions.nrows() - 1,
+                    self.initial_segments,
+                ),
             };
             let band = self
                 .band
@@ -2006,6 +2085,45 @@ mod tests {
             }
             other => panic!("window spring {other:?}"),
         }
+    }
+
+    fn energy_weighted_bounds(density: EnergyWeightedDensity, n_max: usize) -> (f64, f64) {
+        use crate::spring::EnergyReference;
+        let spring = SpringKind::EnergyWeighted {
+            k_min: 0.5,
+            k_max: 8.0,
+            reference: EnergyReference::HigherEndpoint,
+            ends: EnergyEnds::Window,
+        };
+        let tuning = AutoNebTuning::default()
+            .with_n_simul(1)
+            .with_n_max(n_max)
+            .with_local_max_steps(1)
+            .with_climb(false)
+            .with_energy_weighted_density(density);
+        let config = BandConfig::default()
+            .with_spring(spring)
+            .with_max_move(0.05)
+            .with_autoneb(tuning);
+        let mut search = AutoNeb::new(config, array![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]).unwrap();
+        search.run(&Well).unwrap();
+        match search.window_spring() {
+            Some(SpringKind::EnergyWeighted { k_min, k_max, .. }) => (*k_min, *k_max),
+            other => panic!("window spring {other:?}"),
+        }
+    }
+
+    #[test]
+    fn segment_count_density_changes_k_after_an_insertion() {
+        let fixed_filled = energy_weighted_bounds(EnergyWeightedDensity::Fixed, 3);
+        let fixed_grown = energy_weighted_bounds(EnergyWeightedDensity::Fixed, 4);
+        assert_eq!(fixed_filled, (0.5, 8.0));
+        assert_eq!(fixed_grown, fixed_filled);
+        let scaled_filled = energy_weighted_bounds(EnergyWeightedDensity::SegmentCount, 3);
+        let scaled_grown = energy_weighted_bounds(EnergyWeightedDensity::SegmentCount, 4);
+        assert_eq!(scaled_filled, (1.0, 16.0));
+        assert_eq!(scaled_grown, (1.5, 24.0));
+        assert_ne!(scaled_filled, scaled_grown);
     }
 
     struct Tilt;

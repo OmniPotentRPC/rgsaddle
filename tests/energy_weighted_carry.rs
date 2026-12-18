@@ -14,8 +14,8 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, s};
 use rgsaddle::rtr::band_forces;
 use rgsaddle::spring::{EnergyEnds, EnergyReference, energy_weighted_constants_from};
 use rgsaddle::{
-    AutoNeb, AutoNebTuning, BandConfig, BandSession, BandStatus, BandSurface, SaddleError,
-    SpringKind, ZoomConfig,
+    AutoNeb, AutoNebTuning, BandConfig, BandSession, BandStatus, BandSurface,
+    EnergyWeightedDensity, SaddleError, SpringKind, ZoomConfig,
 };
 
 const K_MIN: f64 = 0.5;
@@ -178,13 +178,22 @@ fn autoneb_energy_weighted_springs_reach_the_double_well_saddle() {
 }
 
 fn reach_double_well(reference: EnergyReference, ends: EnergyEnds) {
+    reach_double_well_with(reference, ends, EnergyWeightedDensity::Fixed);
+}
+
+fn reach_double_well_with(
+    reference: EnergyReference,
+    ends: EnergyEnds,
+    density: EnergyWeightedDensity,
+) {
     let tuning = AutoNebTuning::default()
         .with_n_simul(3)
         .with_n_max(6)
         .with_local_force_tol(0.05)
         .with_local_max_steps(40)
         .with_climb_max_steps(300)
-        .with_full_band(true);
+        .with_full_band(true)
+        .with_energy_weighted_density(density);
     let config = BandConfig::default()
         .with_spring(spring_at(reference, ends))
         .with_force_tol(1e-3)
@@ -221,6 +230,18 @@ fn double_well_saddle_for_each_end_choice() {
             }
             reach_double_well(reference, ends);
         }
+    }
+}
+
+#[test]
+fn double_well_saddle_for_segment_count_density() {
+    for (reference, ends) in [
+        (EnergyReference::HigherEndpoint, EnergyEnds::Window),
+        (EnergyReference::HigherEndpoint, EnergyEnds::path()),
+        (EnergyReference::LowerEndpoint, EnergyEnds::path()),
+        (EnergyReference::LowerEndpoint, EnergyEnds::Window),
+    ] {
+        reach_double_well_with(reference, ends, EnergyWeightedDensity::SegmentCount);
     }
 }
 

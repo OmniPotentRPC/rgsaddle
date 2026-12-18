@@ -134,7 +134,9 @@ pub use art::{
     ArtReversibility, ArtSeed, ArtSession, ArtStatus, atom_mask, connection_verdict, full_mask,
     masked_direction, run_events, structure_distance,
 };
-pub use autoneb::{AutoNeb, AutoNebInterpolant, AutoNebReport, AutoNebTuning};
+pub use autoneb::{
+    AutoNeb, AutoNebInterpolant, AutoNebReport, AutoNebTuning, EnergyWeightedDensity,
+};
 pub use band::{
     BandConfig, BandEvaluation, BandReport, BandSession, BandStatus, BandSurface, Cell, CiConfig,
     DynamicNeb, ExpBandPrecon, FeaNebReport, FeaNebSession, FreeEndConfig, FreeEndReport,
