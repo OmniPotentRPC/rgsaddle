@@ -1050,7 +1050,7 @@ fn relax_image<C: GeodesicChart + ?Sized>(
     chart: &C,
     config: &GeodesicConfig,
 ) -> Result<bool, SaddleError> {
-    use rgmin::{Accept, Control, Method, Oracle, Solver};
+    use rgmin::{Accept, Control, Method, Solver};
 
     let dof = path.ncols();
     let base = path.clone();
@@ -1060,7 +1060,7 @@ fn relax_image<C: GeodesicChart + ?Sized>(
     let memory = config.memory;
     let samples = config.bound_samples;
     let mut y = path.row(index).to_owned();
-    let oracle = Oracle::unbounded(dof, move |trial: ArrayView1<f64>| {
+    let eval = move |trial: ArrayView1<f64>| {
         let mut current = base.clone();
         current.row_mut(index).assign(&trial);
         let mut grad = Array2::zeros((current.nrows(), dof));
@@ -1077,7 +1077,7 @@ fn relax_image<C: GeodesicChart + ?Sized>(
             // gradient would tell the solver the trial had already converged.
             Err(_) => refused_oracle(dof),
         }
-    });
+    };
     let mut solver = Solver::new(
         Method::lbfgs_with_memory(memory),
         Control::default()
@@ -1092,7 +1092,7 @@ fn relax_image<C: GeodesicChart + ?Sized>(
     let mut last_good = y.clone();
     let mut rejected = false;
     for _ in 0..iterations {
-        match solver.step(&oracle, &mut y) {
+        match crate::solver_step_dyn(&mut solver, dof, &mut y, &eval) {
             Ok(report) => {
                 if !y.iter().all(|v| v.is_finite()) {
                     y.assign(&last_good);
@@ -1164,34 +1164,32 @@ fn pull_to_target<C: GeodesicChart + ?Sized>(
     chart: &C,
     config: &GeodesicConfig,
 ) -> Result<Array1<f64>, SaddleError> {
-    use rgmin::{Accept, Control, Method, Oracle, Solver};
+    use rgmin::{Accept, Control, Method, Solver};
 
     let dof = start.len();
     let mut y = start.to_owned();
     let target = target.to_owned();
     let grad_tol = config.grad_tol;
-    let oracle = Oracle::unbounded(dof, move |trial: ArrayView1<f64>| {
-        match sample(chart, trial) {
-            Ok(taken) => {
-                if taken.q.len() != target.len() {
-                    return refused_oracle(dof);
-                }
-                let mut energy = 0.0;
-                let mut residual = Array1::zeros(taken.q.len());
-                for i in 0..taken.q.len() {
-                    residual[i] = taken.q[i] - target[i];
-                    energy += MIDPOINT_WEIGHT * residual[i] * residual[i];
-                }
-                let mut grad = Array1::zeros(dof);
-                add_bt_u(&mut grad.view_mut(), &taken.b, &residual, 1.0);
-                if !energy.is_finite() || grad.iter().any(|value| !value.is_finite()) {
-                    return refused_oracle(dof);
-                }
-                (energy, grad)
+    let eval = move |trial: ArrayView1<f64>| match sample(chart, trial) {
+        Ok(taken) => {
+            if taken.q.len() != target.len() {
+                return refused_oracle(dof);
             }
-            Err(_) => refused_oracle(dof),
+            let mut energy = 0.0;
+            let mut residual = Array1::zeros(taken.q.len());
+            for i in 0..taken.q.len() {
+                residual[i] = taken.q[i] - target[i];
+                energy += MIDPOINT_WEIGHT * residual[i] * residual[i];
+            }
+            let mut grad = Array1::zeros(dof);
+            add_bt_u(&mut grad.view_mut(), &taken.b, &residual, 1.0);
+            if !energy.is_finite() || grad.iter().any(|value| !value.is_finite()) {
+                return refused_oracle(dof);
+            }
+            (energy, grad)
         }
-    });
+        Err(_) => refused_oracle(dof),
+    };
     let mut solver = Solver::new(
         Method::lbfgs_with_memory(config.memory),
         Control::default()
@@ -1205,7 +1203,7 @@ fn pull_to_target<C: GeodesicChart + ?Sized>(
     let origin = y.clone();
     let mut last_good = y.clone();
     for _ in 0..config.max_iterations {
-        match solver.step(&oracle, &mut y) {
+        match crate::solver_step_dyn(&mut solver, dof, &mut y, &eval) {
             Ok(report) => {
                 if !y.iter().all(|v| v.is_finite()) || sample(chart, y.view()).is_err() {
                     y.assign(&last_good);

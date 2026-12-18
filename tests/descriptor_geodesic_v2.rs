@@ -13,13 +13,13 @@ use rgdesc_core::{
     MorsePairConfig, MorsePairDescriptor, SoapConfig, SoapDescriptor, SystemView,
 };
 use rgmin::{FireKind, Method};
-use rgsafemath_core::{dot2, unit_roundoff};
 use rgsaddle::band::{BandSurface, Cell};
 use rgsaddle::descriptor_band::{
     DescriptorBandSession, DescriptorChart, DescriptorMetricConfig, DescriptorSpaceOptimizer,
 };
 use rgsaddle::error::SaddleError;
 use rgsaddle::{PointSurface, RelaxConfig, relax_to_tolerance};
+use rgsafemath_core::{dot2, unit_roundoff};
 
 /// Exact pair-potential evaluation for an isolated reduced-unit Lennard-Jones
 /// cluster (\(\varepsilon = \sigma = 1\)).
@@ -387,33 +387,41 @@ fn descriptor_chart_levi_civita_geometry_soap_ace_morse() {
         );
 
         // 2. Curvature-adaptive geodesic retraction: large step clips cleanly; tiny step unclipped.
+        //    Test both parameter-free OAS (`damping = 0.0, unit_trace = false`, matching
+        //    `DescriptorBandSession::assemble_interior`) and explicit unit-trace damping
+        //    (`damping = 1e-2, unit_trace = true`).
         let big_u = &u * 8.0;
-        let big_ret = chart
-            .curvature_adaptive_step(pos.view(), big_u.view(), 0.0, true)
-            .expect("large curvature_adaptive_step");
-        assert!(big_ret.step_scale > 0.0 && big_ret.step_scale <= 1.0);
-        assert!(
-            big_ret.clipped_by_curvature && big_ret.step_scale < 1.0,
-            "{label}: large step must clip by curvature (scale={})",
-            big_ret.step_scale
-        );
-        assert!(
-            big_ret.kappa_normal * big_ret.retraction.velocity_metric_norm <= 1.0 + tol,
-            "{label}: normal deflection exceeded 1"
-        );
-        assert!(
-            big_ret.retraction.acceleration_ratio <= 2.0 + tol,
-            "{label}: geodesic acceleration ratio exceeded 2"
-        );
+        for (mode, damping, unit_trace) in [
+            ("OAS", 0.0_f64, false),
+            ("unit-trace lambda=1e-2", 1e-2_f64, true),
+        ] {
+            let big_ret = chart
+                .curvature_adaptive_step(pos.view(), big_u.view(), damping, unit_trace)
+                .expect("large curvature_adaptive_step");
+            assert!(big_ret.step_scale > 0.0 && big_ret.step_scale <= 1.0);
+            assert!(
+                big_ret.clipped_by_curvature && big_ret.step_scale < 1.0,
+                "{label} ({mode}): large step must clip by curvature (scale={})",
+                big_ret.step_scale
+            );
+            assert!(
+                big_ret.kappa_normal * big_ret.retraction.velocity_metric_norm <= 1.0 + tol,
+                "{label} ({mode}): normal deflection exceeded 1"
+            );
+            assert!(
+                big_ret.retraction.acceleration_ratio <= 2.0 + tol,
+                "{label} ({mode}): geodesic acceleration ratio exceeded 2"
+            );
 
-        let tiny_u = &u * 1e-4;
-        let tiny_ret = chart
-            .curvature_adaptive_step(pos.view(), tiny_u.view(), 0.0, true)
-            .expect("tiny curvature_adaptive_step");
-        assert!(
-            !tiny_ret.clipped_by_curvature && (tiny_ret.step_scale - 1.0).abs() <= eps,
-            "{label}: tiny step should not clip"
-        );
+            let tiny_u = &u * 1e-4;
+            let tiny_ret = chart
+                .curvature_adaptive_step(pos.view(), tiny_u.view(), damping, unit_trace)
+                .expect("tiny curvature_adaptive_step");
+            assert!(
+                !tiny_ret.clipped_by_curvature && (tiny_ret.step_scale - 1.0).abs() <= eps,
+                "{label} ({mode}): tiny step should not clip"
+            );
+        }
 
         // 3. Levi-Civita parallel transport: exact torsion-free symmetry Gamma[u, v] == Gamma[v, u].
         let pt_uv = chart
@@ -497,6 +505,7 @@ fn descriptor_chart_e3_rotational_invariance_15_and_45_deg() {
             .expect("DescriptorChart");
 
         for damping in [0.0_f64, 1e-2] {
+            let unit_trace = damping > 0.0;
             let ref_nc = chart
                 .normal_curvature(pos.view(), disp.view(), damping)
                 .expect("ref normal_curvature");
@@ -504,7 +513,7 @@ fn descriptor_chart_e3_rotational_invariance_15_and_45_deg() {
                 .scalar_curvature(pos.view(), damping)
                 .expect("ref scalar_curvature");
             let ref_ret = chart
-                .curvature_adaptive_step(pos.view(), disp.view(), damping, true)
+                .curvature_adaptive_step(pos.view(), disp.view(), damping, unit_trace)
                 .expect("ref curvature_adaptive_step");
             let ref_pt = chart
                 .parallel_transport(pos.view(), disp.view(), vec.view(), damping)
@@ -544,7 +553,7 @@ fn descriptor_chart_e3_rotational_invariance_15_and_45_deg() {
                 );
 
                 let ret_rot = chart
-                    .curvature_adaptive_step(pos_rot.view(), disp_rot.view(), damping, true)
+                    .curvature_adaptive_step(pos_rot.view(), disp_rot.view(), damping, unit_trace)
                     .expect("rot curvature_adaptive_step");
                 assert!(
                     (ret_rot.step_scale - ref_ret.step_scale).abs() <= 1e-10,
@@ -751,13 +760,7 @@ fn descriptor_chart_riemannian_newton_cg_convex_and_saddle_negative_curvature() 
         };
 
         let saddle_res = chart
-            .riemannian_newton_cg(
-                pos_min.view(),
-                saddle_grad.view(),
-                &saddle_hvp,
-                0.0,
-                true,
-            )
+            .riemannian_newton_cg(pos_min.view(), saddle_grad.view(), &saddle_hvp, 0.0, true)
             .expect("saddle riemannian_newton_cg");
         assert!(
             saddle_res.hit_negative_curvature,
@@ -1045,7 +1048,7 @@ fn geodesic_retraction_supports_fire_v2_frozen_atoms_and_scale_invariance() {
     );
     assert_eq!(
         r1.steps, r100.steps,
-        "unit-trace geodesic retraction must be strictly scale-invariant"
+        "OAS geodesic retraction must be strictly scale-invariant"
     );
     for i in 0..n_img {
         for c in 3..9 {

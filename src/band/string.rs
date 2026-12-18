@@ -15,7 +15,7 @@
 use std::sync::atomic::Ordering;
 
 use ndarray::{Array1, Array2, ArrayView1, s};
-use rgmin::{Exp, Method, Oracle};
+use rgmin::{Exp, Method};
 
 use super::{
     BandConfig, BandMetrics, BandReport, BandSession, BandState, BandStatus, BandSurface,
@@ -485,7 +485,7 @@ impl BandSession {
         let config = &self.config;
         let state = &self.state;
         let start_grad = -&step_force_start;
-        let oracle = Oracle::unbounded(interior_dof, |xv: ArrayView1<f64>| {
+        let eval = |xv: ArrayView1<f64>| {
             if xv == before.view() {
                 return (e_start, start_grad.clone());
             }
@@ -504,9 +504,8 @@ impl BandSession {
                     (f64::INFINITY, Array1::zeros(interior_dof))
                 }
             }
-        });
-        let stepped = self.solver.step(&oracle, &mut x_evol);
-        drop(oracle);
+        };
+        let stepped = crate::solver_step_dyn(&mut self.solver, interior_dof, &mut x_evol, &eval);
         if let Some(err) = self.state.take_error() {
             self.solver.forget_evaluation();
             return Err(err);

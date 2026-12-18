@@ -80,7 +80,7 @@ use ndarray::{Array1, ArrayView1};
 use rayon::prelude::*;
 use std::sync::{Arc, Mutex};
 
-use rgmin::{Control, Error, Method, Oracle, Solver, Status, StopNorm};
+use rgmin::{Control, Error, Method, Solver, Status, StopNorm};
 
 use crate::Region;
 use crate::arc_path::{ArcPath, PathGeometry};
@@ -1040,7 +1040,7 @@ impl<S: PointSurface> Walk<'_, S> {
         solver.set_atom_maxmove(quench.max_atom_move);
         let evaluations = AtomicUsize::new(0);
         let failure: Mutex<Option<SaddleError>> = Mutex::new(None);
-        let oracle = Oracle::unbounded(n, |x: ArrayView1<f64>| {
+        let eval = |x: ArrayView1<f64>| {
             evaluations.fetch_add(1, Ordering::Relaxed);
             let outcome = self.surface.eval(x).and_then(|(energy, mut gradient)| {
                 if gradient.len() != n {
@@ -1065,9 +1065,9 @@ impl<S: PointSurface> Walk<'_, S> {
                     (f64::NAN, Array1::from_elem(n, f64::NAN))
                 }
             }
-        });
+        };
         let mut x = start.clone();
-        let result = solver.run(&oracle, &mut x);
+        let result = crate::solver_run_dyn(&mut solver, n, &mut x, &eval);
         let recorded = match failure.into_inner() {
             Ok(first) => first,
             Err(poisoned) => poisoned.into_inner(),

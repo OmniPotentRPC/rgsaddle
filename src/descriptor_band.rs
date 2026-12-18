@@ -30,9 +30,7 @@ use rgdesc_core::{
     RiemannianNewtonCgResult, ScalarCurvatureReport, SoapConfig, SoapDescriptor, SystemView,
     oas_shrinkage, regularized_pullback,
 };
-use rgmin::{
-    Accept, Control, FireKind, Method, Oracle, RigidMode, RigidRequest, RigidWorkspace, Solver,
-};
+use rgmin::{Accept, Control, FireKind, Method, RigidMode, RigidRequest, RigidWorkspace, Solver};
 use rgsafemath_core::{Sum2, blue_norm2, dot2, mgs2_reorthogonalize, unit_roundoff};
 
 use crate::band::{BandSurface, Cell, lock_guard};
@@ -635,8 +633,13 @@ impl DescriptorChart {
         let pos_3d = self.validate_positions(pos)?;
         let step_vec = self.validate_dof_vec(tangent_step, "tangent_step")?;
         let metric = self.build_metric_at(pos, &pos_3d, damping, unit_trace)?;
-        let sys = SystemView::new(&pos_3d, self.atomic_numbers.as_deref(), self.cell_spec, None)
-            .map_err(|e| SaddleError::Invalid(e.to_string()))?;
+        let sys = SystemView::new(
+            &pos_3d,
+            self.atomic_numbers.as_deref(),
+            self.cell_spec,
+            None,
+        )
+        .map_err(|e| SaddleError::Invalid(e.to_string()))?;
         metric
             .curvature_adaptive_geodesic_retraction(self.descriptor.as_ref(), &sys, &step_vec)
             .map_err(|e| SaddleError::Invalid(e.to_string()))
@@ -661,8 +664,13 @@ impl DescriptorChart {
         let disp_vec = self.validate_dof_vec(displacement, "displacement")?;
         let vec_vec = self.validate_dof_vec(vector, "vector")?;
         let metric = self.build_metric_at(pos, &pos_3d, damping, false)?;
-        let sys = SystemView::new(&pos_3d, self.atomic_numbers.as_deref(), self.cell_spec, None)
-            .map_err(|e| SaddleError::Invalid(e.to_string()))?;
+        let sys = SystemView::new(
+            &pos_3d,
+            self.atomic_numbers.as_deref(),
+            self.cell_spec,
+            None,
+        )
+        .map_err(|e| SaddleError::Invalid(e.to_string()))?;
         let transported = metric
             .parallel_transport(self.descriptor.as_ref(), &sys, &disp_vec, &vec_vec)
             .map_err(|e| SaddleError::Invalid(e.to_string()))?;
@@ -693,8 +701,13 @@ impl DescriptorChart {
         let hvp_vec = self.validate_dof_vec(euclid_hvp, "euclid_hvp")?;
         let tan_vec = self.validate_dof_vec(tangent, "tangent")?;
         let metric = self.build_metric_at(pos, &pos_3d, damping, unit_trace)?;
-        let sys = SystemView::new(&pos_3d, self.atomic_numbers.as_deref(), self.cell_spec, None)
-            .map_err(|e| SaddleError::Invalid(e.to_string()))?;
+        let sys = SystemView::new(
+            &pos_3d,
+            self.atomic_numbers.as_deref(),
+            self.cell_spec,
+            None,
+        )
+        .map_err(|e| SaddleError::Invalid(e.to_string()))?;
         let out = metric
             .riemannian_hvp(
                 self.descriptor.as_ref(),
@@ -735,8 +748,13 @@ impl DescriptorChart {
         let pos_3d = self.validate_positions(pos)?;
         let grad_vec = self.validate_dof_vec(euclid_grad, "euclid_grad")?;
         let metric = self.build_metric_at(pos, &pos_3d, damping, unit_trace)?;
-        let sys = SystemView::new(&pos_3d, self.atomic_numbers.as_deref(), self.cell_spec, None)
-            .map_err(|e| SaddleError::Invalid(e.to_string()))?;
+        let sys = SystemView::new(
+            &pos_3d,
+            self.atomic_numbers.as_deref(),
+            self.cell_spec,
+            None,
+        )
+        .map_err(|e| SaddleError::Invalid(e.to_string()))?;
         metric
             .riemannian_newton_cg(self.descriptor.as_ref(), &sys, &grad_vec, |p| Ok(hvp_fn(p)))
             .map_err(|e| SaddleError::Invalid(e.to_string()))
@@ -758,8 +776,13 @@ impl DescriptorChart {
         let pos_3d = self.validate_positions(pos)?;
         let tan_vec = self.validate_dof_vec(tangent, "tangent")?;
         let metric = self.build_metric_at(pos, &pos_3d, damping, false)?;
-        let sys = SystemView::new(&pos_3d, self.atomic_numbers.as_deref(), self.cell_spec, None)
-            .map_err(|e| SaddleError::Invalid(e.to_string()))?;
+        let sys = SystemView::new(
+            &pos_3d,
+            self.atomic_numbers.as_deref(),
+            self.cell_spec,
+            None,
+        )
+        .map_err(|e| SaddleError::Invalid(e.to_string()))?;
         metric
             .normal_curvature(self.descriptor.as_ref(), &sys, &tan_vec)
             .map_err(|e| SaddleError::Invalid(e.to_string()))
@@ -779,8 +802,13 @@ impl DescriptorChart {
     ) -> Result<ScalarCurvatureReport, SaddleError> {
         let pos_3d = self.validate_positions(pos)?;
         let metric = self.build_metric_at(pos, &pos_3d, damping, false)?;
-        let sys = SystemView::new(&pos_3d, self.atomic_numbers.as_deref(), self.cell_spec, None)
-            .map_err(|e| SaddleError::Invalid(e.to_string()))?;
+        let sys = SystemView::new(
+            &pos_3d,
+            self.atomic_numbers.as_deref(),
+            self.cell_spec,
+            None,
+        )
+        .map_err(|e| SaddleError::Invalid(e.to_string()))?;
         metric
             .scalar_curvature(self.descriptor.as_ref(), &sys)
             .map_err(|e| SaddleError::Invalid(e.to_string()))
@@ -1854,9 +1882,13 @@ impl DescriptorBandSession {
 
         let d = interior_jacs[0].nrows();
         let unit_weights = Array1::<f64>::ones(d);
-        let use_unit_trace =
-            self.state.config.damping == 0.0 || self.state.scale_normalized_damping;
         let damping = self.state.config.damping;
+        // Match `assemble_interior`: when `damping == 0.0`, OAS uses the
+        // unnormalized pullback `J_Z^T J_Z + mean_diag * I_k` (unit_trace =
+        // false) rather than shrinking all the way to flat `I_k` when
+        // `oas_rho == 1.0`. Scale-normalized unit-trace applies only to
+        // explicit positive damping (`damping > 0.0`).
+        let use_unit_trace = damping > 0.0 && self.state.scale_normalized_damping;
         let remove_rigid = self.state.config.remove_translation;
         let max_move = self.state.config.max_move;
 
@@ -1910,11 +1942,7 @@ impl DescriptorBandSession {
             )
             .map_err(|e| SaddleError::Invalid(e.to_string()))?;
             let retract = metric
-                .curvature_adaptive_geodesic_retraction(
-                    self.state.descriptor.as_ref(),
-                    &sys,
-                    &dx_i,
-                )
+                .curvature_adaptive_geodesic_retraction(self.state.descriptor.as_ref(), &sys, &dx_i)
                 .map_err(|e| SaddleError::Invalid(e.to_string()))?;
             if retract.kappa_normal.is_finite() {
                 step_max_kappa = step_max_kappa.max(retract.kappa_normal);
@@ -2020,12 +2048,9 @@ impl DescriptorBandSession {
             && curr.max_force <= self.state.config.ci_trigger_force
         {
             self.climbing_armed = true;
-            curr = self.state.assemble_interior(
-                surface,
-                self.positions.view(),
-                x_old.view(),
-                true,
-            )?;
+            curr =
+                self.state
+                    .assemble_interior(surface, self.positions.view(), x_old.view(), true)?;
         }
 
         self.energies.clone_from(&curr.energies);
@@ -2127,7 +2152,7 @@ impl DescriptorBandSession {
             let template_pos = self.positions.view();
             let state = &self.state;
             let stepped = {
-                let oracle = Oracle::unbounded(interior_dof, |query: ArrayView1<f64>| {
+                let eval = |query: ArrayView1<f64>| {
                     if let Some(ev) = lock_guard(&state.last_eval).as_ref()
                         && ev.x == query
                         && ev.climbing_armed == climbing_armed
@@ -2144,8 +2169,8 @@ impl DescriptorBandSession {
                             (f64::INFINITY, Array1::zeros(interior_dof))
                         }
                     }
-                });
-                self.solver.step(&oracle, &mut x)
+                };
+                crate::solver_step_dyn(&mut self.solver, interior_dof, &mut x, &eval)
             };
             if let Some(err) = lock_guard(&err_slot).take() {
                 *lock_guard(&self.state.last_eval) = None;

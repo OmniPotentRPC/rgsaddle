@@ -55,7 +55,8 @@ pub struct RgsaddleDescriptorSpec {
     pub _pad0: [u8; 6],
 }
 
-/// Wire configuration for [`rgsaddle_descriptor_band_create_from_ini`].
+/// Wire configuration for [`rgsaddle_descriptor_band_create`] (and
+/// `rgsaddle_descriptor_band_create_from_ini` under the `descriptor` feature).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RgsaddleDescriptorBandConfig {
@@ -405,7 +406,8 @@ pub unsafe extern "C" fn rgsaddle_descriptor_band_create_from_capnp(
 ///
 /// # Safety
 ///
-/// `band` must be a live handle returned by [`rgsaddle_descriptor_band_create_from_ini`].
+/// `band` must be a live handle returned by [`rgsaddle_descriptor_band_create`]
+/// (or `rgsaddle_descriptor_band_create_from_ini` under the `descriptor` feature).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rgsaddle_descriptor_band_step(
     band: *mut RgsaddleDescriptorBand,
@@ -494,7 +496,8 @@ pub unsafe extern "C" fn rgsaddle_descriptor_band_energies(
 ///
 /// # Safety
 ///
-/// `band` must be `NULL` or a live handle from [`rgsaddle_descriptor_band_create_from_ini`].
+/// `band` must be `NULL` or a live handle from [`rgsaddle_descriptor_band_create`]
+/// (or `rgsaddle_descriptor_band_create_from_ini` under the `descriptor` feature).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rgsaddle_descriptor_band_free(band: *mut RgsaddleDescriptorBand) {
     if !band.is_null() {

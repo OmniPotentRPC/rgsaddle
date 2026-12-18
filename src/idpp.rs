@@ -594,19 +594,20 @@ fn relax(
     config: &SidppConfig,
     done: impl Fn(&Array1<f64>) -> bool,
 ) -> Result<(Vec<f64>, Array1<f64>), SaddleError> {
-    use rgmin::{Control, Method, Oracle, QuickMinOptions, Solver};
+    use rgmin::{Control, Method, QuickMinOptions, Solver};
 
+    let dim = x.len();
     let surface = band.clone();
-    let oracle = Oracle::unbounded(x.len(), move |y: ArrayView1<f64>| match surface.force(y) {
+    let eval = move |y: ArrayView1<f64>| match surface.force(y) {
         Ok((values, force)) => (values.iter().sum(), -force),
         Err(_) => (f64::NAN, Array1::from_elem(y.len(), f64::NAN)),
-    });
+    };
     let control = Control::default()
         .with_maxiter(usize::MAX)
         .with_gtol(0.0)
         .with_istep(config.time_step)
         .with_maxmove(None);
-    let mut solver = Solver::new(Method::QuickMin, control, x.len());
+    let mut solver = Solver::new(Method::QuickMin, control, dim);
     solver.set_atom_maxmove(config.max_move);
     solver.set_quickmin_options(QuickMinOptions::eon());
     let mut state = band.force(x.view())?;
@@ -614,8 +615,7 @@ fn relax(
         if done(&state.1) {
             break;
         }
-        solver
-            .step(&oracle, x)
+        crate::solver_step_dyn(&mut solver, dim, x, &eval)
             .map_err(|err| SaddleError::Solver(err.to_string()))?;
         if !x.iter().all(|v| v.is_finite()) {
             return Err(SaddleError::NonFinite("S-IDPP image"));
@@ -793,14 +793,14 @@ fn relax_image(
     fixed: &[bool],
     held: ArrayView1<f64>,
 ) -> Result<(), SaddleError> {
-    use rgmin::{Accept, Control, Method, Oracle, Solver};
+    use rgmin::{Accept, Control, Method, Solver};
 
     let dim = image.len();
     let target = target.to_owned();
     let cell = cell.copied();
     let fixed_owned = fixed.to_vec();
     let held_owned = held.to_owned();
-    let oracle = Oracle::unbounded(dim, move |y: ArrayView1<f64>| {
+    let eval = move |y: ArrayView1<f64>| {
         if fixed_owned.is_empty() {
             return match idpp_value_grad(y, target.view(), cell.as_ref()) {
                 Ok(pair) => pair,
@@ -816,7 +816,7 @@ fn relax_image(
             }
             Err(_) => (f64::NAN, Array1::from_elem(y.len(), f64::NAN)),
         }
-    });
+    };
     let mut solver = Solver::new(
         Method::lbfgs_with_memory(config.memory),
         Control::default()
@@ -832,8 +832,7 @@ fn relax_image(
         restore_fixed(image, held, fixed);
     }
     for _ in 0..config.max_iterations {
-        let report = solver
-            .step(&oracle, image)
+        let report = crate::solver_step_dyn(&mut solver, dim, image, &eval)
             .map_err(|err| SaddleError::Solver(err.to_string()))?;
         if !fixed.is_empty() {
             restore_fixed(image, held, fixed);
@@ -1656,7 +1655,7 @@ fn relax_collective(
     if images.len() < 3 || iterations == 0 {
         return Ok(());
     }
-    use rgmin::{Control, Method, Oracle, QuickMinOptions, Solver};
+    use rgmin::{Control, Method, QuickMinOptions, Solver};
 
     let dof = images[0].len();
     let n = images.len();
@@ -1666,24 +1665,23 @@ fn relax_collective(
             .flat_map(|image| image.iter().copied()),
     );
     pin_packed(&mut x, images[0].view(), fixed);
+    let dim = x.len();
     let reactant = images[0].clone();
     let product = images[n - 1].clone();
     let spring = config.spring;
     let inverse = config.inverse_distance;
-    let oracle = Oracle::unbounded(x.len(), move |y: ArrayView1<f64>| {
-        match band_force(
-            &reactant, &product, y, d_init, d_final, cell, spring, inverse, fixed,
-        ) {
-            Ok((energy, force)) => (energy, -force),
-            Err(_) => (f64::NAN, Array1::from_elem(y.len(), f64::NAN)),
-        }
-    });
+    let eval = move |y: ArrayView1<f64>| match band_force(
+        &reactant, &product, y, d_init, d_final, cell, spring, inverse, fixed,
+    ) {
+        Ok((energy, force)) => (energy, -force),
+        Err(_) => (f64::NAN, Array1::from_elem(y.len(), f64::NAN)),
+    };
     let control = Control::default()
         .with_maxiter(usize::MAX)
         .with_gtol(0.0)
         .with_istep(QUICKMIN_STEP)
         .with_maxmove(None);
-    let mut solver = Solver::new(Method::QuickMin, control, x.len());
+    let mut solver = Solver::new(Method::QuickMin, control, dim);
     solver.set_atom_maxmove(config.max_move);
     solver.set_quickmin_options(QuickMinOptions::eon());
     for _ in 0..iterations {
@@ -1701,8 +1699,7 @@ fn relax_collective(
         if max_abs(force.view()) < config.force_tol {
             break;
         }
-        solver
-            .step(&oracle, &mut x)
+        crate::solver_step_dyn(&mut solver, dim, &mut x, &eval)
             .map_err(|err| SaddleError::Solver(err.to_string()))?;
         pin_packed(&mut x, images[0].view(), fixed);
         if !x.iter().all(|v| v.is_finite()) {

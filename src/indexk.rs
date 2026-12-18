@@ -43,7 +43,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Zip, s};
-use rgmin::Oracle;
 
 use crate::eigensolve::exact_eigh;
 use crate::error::SaddleError;
@@ -807,7 +806,8 @@ impl BlockSession {
         let curvatures = curvatures.clone();
         let g0 = gradient.clone();
         let eff0 = eff.clone();
-        let oracle = Oracle::unbounded(self.x.len(), |xv: ArrayView1<f64>| {
+        let dim = self.x.len();
+        let eval = |xv: ArrayView1<f64>| {
             let answer = if let Some(energy) = start_energy
                 && xv == start.view()
             {
@@ -839,10 +839,9 @@ impl BlockSession {
                     (f64::INFINITY, Array1::zeros(xv.len()))
                 }
             }
-        });
+        };
         let mut x = self.x.clone();
-        let stepped = self.solver.step(&oracle, &mut x);
-        drop(oracle);
+        let stepped = crate::solver_step_dyn(&mut self.solver, dim, &mut x, &eval);
         if let Some(err) = self
             .surface_error
             .lock()

@@ -35,7 +35,7 @@
 //!    image's [`ImageId`] and cached endpoint energies.
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, s};
-use rgmin::{FireKind, Method, Oracle, Solver};
+use rgmin::{FireKind, Method, Solver};
 
 use super::string::{StringConfig, StringSession, check_string};
 use super::{
@@ -437,17 +437,16 @@ impl FragmentRelaxer {
             return Ok(x_evol);
         }
         let start_grad = -force_perp;
-        let oracle = Oracle::unbounded(dim, |xv: ArrayView1<f64>| {
+        let eval = |xv: ArrayView1<f64>| {
             if xv == before.view() {
                 (0.0, start_grad.clone())
             } else {
                 let delta = &xv - before;
                 (-force_perp.dot(&delta), start_grad.clone())
             }
-        });
+        };
         let mut x_evol = before.clone();
-        self.solver
-            .step(&oracle, &mut x_evol)
+        crate::solver_step_dyn(&mut self.solver, dim, &mut x_evol, &eval)
             .map_err(|e| SaddleError::Solver(e.to_string()))?;
         if !x_evol.iter().all(|v| v.is_finite()) {
             return Err(SaddleError::NonFinite("growing string fragment step"));

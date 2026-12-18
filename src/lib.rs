@@ -401,3 +401,37 @@ pub use gpu::{
 };
 
 pub mod trust;
+
+/// Erased objective callback for [`solver_step_dyn`] and [`solver_run_dyn`].
+pub(crate) type DynOracleFn<'a> =
+    dyn Fn(ndarray::ArrayView1<'_, f64>) -> (f64, ndarray::Array1<f64>) + Send + Sync + 'a;
+
+/// Single monomorphization point for `rgmin::Solver::step`.
+///
+/// `rgmin::Solver::step` is generic over the objective type and `rgmin::Oracle`
+/// is generic over its closure. Calling `solver.step(&Oracle::unbounded(...))`
+/// from methods generic over `BandSurface`, `PointSurface`, `SolidSurface`, or
+/// `GeodesicChart` instantiates the full solver and Wolfe line-search state
+/// machine once per `(callsite, surface)` pair across unit tests, inflating
+/// codegen units and `rustc` peak RSS. Erasing the closure to `&dyn Fn` keeps a
+/// single instantiation for the entire crate.
+pub(crate) fn solver_step_dyn(
+    solver: &mut rgmin::Solver,
+    dim: usize,
+    x: &mut ndarray::Array1<f64>,
+    eval: &DynOracleFn<'_>,
+) -> std::result::Result<rgmin::Report, rgmin::Error> {
+    let oracle = rgmin::Oracle::unbounded(dim, |q| eval(q));
+    solver.step(&oracle, x)
+}
+
+/// Single monomorphization point for `rgmin::Solver::run`.
+pub(crate) fn solver_run_dyn(
+    solver: &mut rgmin::Solver,
+    dim: usize,
+    x: &mut ndarray::Array1<f64>,
+    eval: &DynOracleFn<'_>,
+) -> std::result::Result<rgmin::Report, rgmin::Error> {
+    let oracle = rgmin::Oracle::unbounded(dim, |q| eval(q));
+    solver.run(&oracle, x)
+}

@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1, s};
 use rayon::prelude::*;
-use rgmin::{Accept, Control, Method, Oracle, Solver};
+use rgmin::{Accept, Control, Method, Solver};
 
 use crate::band::{
     BandConfig, BandReport, BandSession, BandStatus, BandSurface, check_force_driven,
@@ -903,23 +903,21 @@ impl JointRun {
         let config = &self.config;
         let chart = &self.chart;
         let state = &self.state;
-        let oracle = Oracle::unbounded(interior, |x: ArrayView1<f64>| {
-            match assemble(
-                config,
-                chart,
-                state,
-                surface,
-                q_first.view(),
-                q_last.view(),
-                x,
-            ) {
-                Ok((energy, force, _)) => (energy, -force),
-                Err(err) => {
-                    state.record_error(err);
-                    (f64::INFINITY, Array1::zeros(interior))
-                }
+        let eval = |x: ArrayView1<f64>| match assemble(
+            config,
+            chart,
+            state,
+            surface,
+            q_first.view(),
+            q_last.view(),
+            x,
+        ) {
+            Ok((energy, force, _)) => (energy, -force),
+            Err(err) => {
+                state.record_error(err);
+                (f64::INFINITY, Array1::zeros(interior))
             }
-        });
+        };
         let mut x = self.pack();
         assemble(
             &self.config,
@@ -936,8 +934,7 @@ impl JointRun {
             self.solver_ci = current_ci;
         }
         let before = x.clone();
-        let stepped = self.solver.step(&oracle, &mut x);
-        drop(oracle);
+        let stepped = crate::solver_step_dyn(&mut self.solver, interior, &mut x, &eval);
         if let Some(err) = self.state.take_error() {
             self.solver.forget_evaluation();
             return Err(err);
