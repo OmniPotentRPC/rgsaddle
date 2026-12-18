@@ -28,7 +28,7 @@ extern "C" {
 #endif
 
 #define RGSADDLE_ABI_MAJOR 2u
-#define RGSADDLE_ABI_MINOR 76u
+#define RGSADDLE_ABI_MINOR 77u
 
 /**
  * Band config flags bit 0. When set, each evaluation calls the surface
@@ -1116,6 +1116,17 @@ rgsaddle_status_t rgsaddle_energy_weighted_spring_ks(const double *energies, int
                                                      double k_min, double k_max,
                                                      rgsaddle_energy_reference_t reference,
                                                      double *out_ks);
+/**
+ * Energy-weighted spring constants whose E_ref is the higher or lower of
+ * reactant and product. The highest interior image and each segment's
+ * higher image still come from energies. reference is
+ * rgsaddle_energy_reference_t. A non-finite reactant or product is
+ * RGSADDLE_NON_FINITE. The other failures match
+ * rgsaddle_energy_weighted_spring_ks. Added at ABI minor 77.
+ */
+rgsaddle_status_t rgsaddle_energy_weighted_spring_ks_ends(
+    const double *energies, int64_t n_images, double k_min, double k_max,
+    rgsaddle_energy_reference_t reference, double reactant, double product, double *out_ks);
 /** Defaults remain LINF. These setters change the norm without changing config layouts. */
 rgsaddle_status_t rgsaddle_band_set_force_gate(RgsaddleBand *band,
                                                rgsaddle_force_gate_t gate);

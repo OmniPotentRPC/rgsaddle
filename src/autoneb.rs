@@ -37,15 +37,21 @@
 //! `k * (n_simul + 1)`, and each later insertion replaces the cut
 //! segment with two segments of twice that constant.
 //! [`SpringKind::EnergyWeighted`] is carried into each window and
-//! resolved there from that window's image energies at every
-//! evaluation, the segment rule of Henkelman and Jónsson, J. Chem.
-//! Phys. 113, 9978 (2000), doi:10.1063/1.1323224. Goswami, Gunde, and
-//! Jónsson, Front. Chem. 14, 1807063 (2026),
-//! doi:10.3389/fchem.2026.1807063, use that energy-weighted spring
-//! (Ásgeirsson et al., J. Chem. Theory Comput. 17, 4929 (2021),
-//! doi:10.1021/acs.jctc.1c00462) so the chain stiffens near the
-//! saddle. An inserted image does not inherit the cut segment's
-//! constant. [`SpringKind::OnsagerMachlupLive`] is carried the same
+//! resolved there at every evaluation, the segment rule of Henkelman
+//! and Jónsson, J. Chem. Phys. 113, 9978 (2000),
+//! doi:10.1063/1.1323224. Goswami, Gunde, and Jónsson, Front. Chem.
+//! 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063, use that
+//! energy-weighted spring (Ásgeirsson et al., J. Chem. Theory Comput.
+//! 17, 4929 (2021), doi:10.1021/acs.jctc.1c00462) so the chain
+//! stiffens near the saddle. [`crate::spring::EnergyEnds::Window`],
+//! the default, takes `E_ref` from the window's own ends.
+//! [`crate::spring::EnergyEnds::Path`] takes it from the reactant and
+//! product of the full chain, the pair Ásgeirsson et al. use, and
+//! those two energies are copied onto the window. The highest
+//! interior image and each segment's higher image stay images of the
+//! window. [`crate::spring::EnergyReference`] still chooses the higher
+//! or the lower of that pair. An inserted image does not inherit the
+//! cut segment's constant. [`SpringKind::OnsagerMachlupLive`] is carried the same
 //! way, and each evaluation rebuilds its displacements from the
 //! forces. A host-supplied [`SpringKind::Weighted`] list or stored
 //! [`SpringKind::OnsagerMachlup`] displacements are refused with
@@ -76,7 +82,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use crate::band::{BandConfig, BandSession, BandStatus, BandSurface, Cell, CiConfig};
 use crate::error::SaddleError;
 use crate::idpp::{IdppConfig, PathInitializer, TricsStartConfig, initialize_path};
-use crate::spring::SpringKind;
+use crate::spring::{EnergyEnds, SpringKind};
 use crate::stats::first_max;
 
 /// Where one new image is placed.
@@ -898,6 +904,37 @@ fn carried_spring(spring: &SpringKind) -> Result<CarriedSpring, SaddleError> {
     }
 }
 
+fn wants_path_ends(carry: &CarriedSpring) -> bool {
+    matches!(
+        carry,
+        CarriedSpring::Live(SpringKind::EnergyWeighted {
+            ends: EnergyEnds::Path { .. },
+            ..
+        })
+    )
+}
+
+/// Copy the chain's reactant and product onto a path-end spring.
+///
+/// A window spring and an Onsager-Machlup spring are returned as they
+/// are. A path pair that is still empty stays empty, and the resolver
+/// then reads the evaluated ends.
+fn spring_for_window(kind: &SpringKind, energies: &[Option<f64>]) -> SpringKind {
+    let mut kind = kind.clone();
+    if let SpringKind::EnergyWeighted {
+        ends: EnergyEnds::Path { reactant, product },
+        ..
+    } = &mut kind
+    {
+        let last = energies.len() - 1;
+        if let (Some(left), Some(right)) = (energies[0], energies[last]) {
+            *reactant = Some(left);
+            *product = Some(right);
+        }
+    }
+    kind
+}
+
 /// Growing band.
 ///
 /// [`AutoNebTuning::interpolant`] places each image.
@@ -1400,6 +1437,26 @@ impl AutoNeb {
             .filter(|(_, energy)| energy.is_none())
             .map(|(index, _)| index)
             .collect();
+        self.eval_missing(surface, &missing)
+    }
+
+    fn ensure_endpoint_energies<S: BandSurface>(&mut self, surface: &S) -> Result<(), SaddleError> {
+        let last = self.energies.len() - 1;
+        let mut missing = Vec::new();
+        if self.energies[0].is_none() {
+            missing.push(0);
+        }
+        if last > 0 && self.energies[last].is_none() {
+            missing.push(last);
+        }
+        self.eval_missing(surface, &missing)
+    }
+
+    fn eval_missing<S: BandSurface>(
+        &mut self,
+        surface: &S,
+        missing: &[usize],
+    ) -> Result<(), SaddleError> {
         if missing.is_empty() {
             return Ok(());
         }
@@ -1414,7 +1471,7 @@ impl AutoNeb {
         if let Some(slot) = &self.trace.samples {
             let stage = AutoNebStage::from_byte(self.trace.stage.load(Ordering::Relaxed));
             let mut samples = slot.lock().unwrap_or_else(|err| err.into_inner());
-            for &index in &missing {
+            for &index in missing {
                 samples.push(AutoNebSample {
                     stage,
                     step: 0,
@@ -1456,6 +1513,9 @@ impl AutoNeb {
         } else {
             local_window(self.positions.nrows(), self.tuning.n_simul, &self.energies)
         };
+        if wants_path_ends(&self.carry) {
+            self.ensure_endpoint_energies(surface)?;
+        }
         let climbing = climb.then_some(self.ci_settings());
         let reuse = self
             .open
@@ -1465,6 +1525,12 @@ impl AutoNeb {
             let open = self.open.as_mut().expect("open window");
             open.session.set_force_tol(force_tol)?;
             open.session.set_climbing(climbing);
+            if let CarriedSpring::Live(kind) = &self.carry
+                && let SpringKind::EnergyWeighted { ends, .. } =
+                    spring_for_window(kind, &self.energies)
+            {
+                open.session.set_energy_ends(ends);
+            }
         } else {
             let dof = self.positions.ncols();
             let mut sub = Array2::zeros((window.len(), dof));
@@ -1477,7 +1543,7 @@ impl AutoNeb {
                     let ks = self.springs[start..start + window.len() - 1].to_vec();
                     SpringKind::Weighted { ks }
                 }
-                CarriedSpring::Live(kind) => kind.clone(),
+                CarriedSpring::Live(kind) => spring_for_window(kind, &self.energies),
             };
             let band = self
                 .band
@@ -1817,6 +1883,7 @@ mod tests {
             k_min: 4.0,
             k_max: 1.0,
             reference: crate::spring::EnergyReference::HigherEndpoint,
+            ends: EnergyEnds::Window,
         });
         let Err(bad_error) = AutoNeb::new(bad, initial) else {
             panic!("inverted energy-weighted bounds");
@@ -1865,6 +1932,7 @@ mod tests {
             k_min: 0.5,
             k_max: 8.0,
             reference: EnergyReference::LowerEndpoint,
+            ends: EnergyEnds::Window,
         };
         let ends = array![[-1.0, 0.0, 0.0], [0.2, 0.0, 0.0]];
         let mut search = {
@@ -1893,6 +1961,7 @@ mod tests {
                 k_min: 0.5,
                 k_max: 8.0,
                 reference: EnergyReference::HigherEndpoint,
+                ends: EnergyEnds::Window,
             },
             filled,
         );
@@ -1906,6 +1975,7 @@ mod tests {
             k_min: 0.5,
             k_max: 8.0,
             reference: EnergyReference::HigherEndpoint,
+            ends: EnergyEnds::Window,
         };
         let tuning = AutoNebTuning::default()
             .with_n_simul(1)
@@ -1927,13 +1997,99 @@ mod tests {
                 k_min,
                 k_max,
                 reference,
+                ends,
             }) => {
                 assert_eq!(*k_min, 0.5);
                 assert_eq!(*k_max, 8.0);
                 assert_eq!(*reference, EnergyReference::HigherEndpoint);
+                assert_eq!(*ends, EnergyEnds::Window);
             }
             other => panic!("window spring {other:?}"),
         }
+    }
+
+    struct Tilt;
+
+    impl BandSurface for Tilt {
+        fn eval(
+            &self,
+            positions: ArrayView2<f64>,
+            energies: &mut Array1<f64>,
+            gradients: &mut Array2<f64>,
+        ) -> Result<(), SaddleError> {
+            for (i, row) in positions.outer_iter().enumerate() {
+                let (x, y, z) = (row[0], row[1], row[2]);
+                energies[i] = (x * x - 1.0).powi(2) + 0.35 * x + 2.0 * y * y + 2.0 * z * z;
+                gradients[(i, 0)] = 4.0 * x * (x * x - 1.0) + 0.35;
+                gradients[(i, 1)] = 4.0 * y;
+                gradients[(i, 2)] = 4.0 * z;
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn path_ends_differ_from_the_window_on_an_asymmetric_chain() {
+        use crate::spring::{EnergyReference, energy_weighted_constants_from_ends};
+        let spring = SpringKind::EnergyWeighted {
+            k_min: 0.5,
+            k_max: 8.0,
+            reference: EnergyReference::HigherEndpoint,
+            ends: EnergyEnds::path(),
+        };
+        let tuning = AutoNebTuning::default()
+            .with_n_simul(3)
+            .with_n_max(7)
+            .with_local_max_steps(1)
+            .with_climb(false);
+        let config = BandConfig::default()
+            .with_spring(spring)
+            .with_max_move(0.05)
+            .with_autoneb(tuning);
+        let mut search = AutoNeb::new(config, array![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]).unwrap();
+        search.run(&Tilt).unwrap();
+        let chain: Vec<f64> = search
+            .energies()
+            .iter()
+            .map(|energy| energy.unwrap())
+            .collect();
+        assert!(chain.len() > 3, "chain {chain:?}");
+        let window = local_window(chain.len(), 3, search.energies());
+        assert!(
+            window.len() < chain.len(),
+            "window {window:?} is the whole chain"
+        );
+        let SpringKind::EnergyWeighted {
+            k_min,
+            k_max,
+            reference,
+            ends:
+                EnergyEnds::Path {
+                    reactant: Some(reactant),
+                    product: Some(product),
+                },
+        } = search.window_spring().cloned().expect("window spring")
+        else {
+            panic!("path ends were not copied onto the window");
+        };
+        assert_eq!(reactant, chain[0]);
+        assert_eq!(product, chain[chain.len() - 1]);
+        let window_energies = Array1::from_iter(window.iter().map(|&index| chain[index]));
+        let local = energy_weighted_constants_from_ends(
+            window_energies.view(),
+            k_min,
+            k_max,
+            reference,
+            EnergyEnds::Window,
+        );
+        let global = energy_weighted_constants_from_ends(
+            window_energies.view(),
+            k_min,
+            k_max,
+            reference,
+            EnergyEnds::at_path(reactant, product),
+        );
+        assert_ne!(local, global);
     }
 
     #[test]

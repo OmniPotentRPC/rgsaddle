@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, s};
 use rgsaddle::rtr::band_forces;
-use rgsaddle::spring::{EnergyReference, energy_weighted_constants_from};
+use rgsaddle::spring::{EnergyEnds, EnergyReference, energy_weighted_constants_from};
 use rgsaddle::{
     AutoNeb, AutoNebTuning, BandConfig, BandSession, BandStatus, BandSurface, SaddleError,
     SpringKind, ZoomConfig,
@@ -84,10 +84,15 @@ fn energies_of(positions: ArrayView2<f64>) -> Array1<f64> {
 }
 
 fn spring(reference: EnergyReference) -> SpringKind {
+    spring_at(reference, EnergyEnds::Window)
+}
+
+fn spring_at(reference: EnergyReference, ends: EnergyEnds) -> SpringKind {
     SpringKind::EnergyWeighted {
         k_min: K_MIN,
         k_max: K_MAX,
         reference,
+        ends,
     }
 }
 
@@ -170,6 +175,53 @@ fn autoneb_energy_weighted_springs_reach_the_double_well_saddle() {
     let stale = independent_constants(energies_of(straight.view()).view(), reference);
     let here = independent_constants(energies_of(positions.view()).view(), reference);
     assert_ne!(stale, here);
+}
+
+fn reach_double_well(reference: EnergyReference, ends: EnergyEnds) {
+    let tuning = AutoNebTuning::default()
+        .with_n_simul(3)
+        .with_n_max(6)
+        .with_local_force_tol(0.05)
+        .with_local_max_steps(40)
+        .with_climb_max_steps(300)
+        .with_full_band(true);
+    let config = BandConfig::default()
+        .with_spring(spring_at(reference, ends))
+        .with_force_tol(1e-3)
+        .with_max_move(0.1)
+        .with_method(rgmin::Method::lbfgs_with_memory(10))
+        .with_autoneb(tuning);
+    let band = Array2::from_shape_vec((2, 3), vec![-1.0, 0.0, 0.0, 1.0, 0.0, 0.0]).unwrap();
+    let mut search = AutoNeb::new(config, band).unwrap();
+    let report = search.run(&Pot).unwrap();
+    assert_eq!(
+        report.status,
+        BandStatus::Converged,
+        "{reference:?} {ends:?} {}",
+        report.max_force
+    );
+    let positions = search.positions().to_owned();
+    let top = positions.row(report.ci_index.expect("climbing image"));
+    assert!(
+        top[0].abs() < 1e-2 && top[1].abs() < 1e-2 && top[2].abs() < 1e-2,
+        "{reference:?} {ends:?} saddle at {top:?}"
+    );
+    assert_forces_follow_the_rule(positions.view(), reference);
+}
+
+#[test]
+fn double_well_saddle_for_each_end_choice() {
+    for reference in [
+        EnergyReference::HigherEndpoint,
+        EnergyReference::LowerEndpoint,
+    ] {
+        for ends in [EnergyEnds::Window, EnergyEnds::path()] {
+            if reference == EnergyReference::HigherEndpoint && ends == EnergyEnds::Window {
+                continue;
+            }
+            reach_double_well(reference, ends);
+        }
+    }
 }
 
 struct Remembered(Mutex<Option<Array2<f64>>>);

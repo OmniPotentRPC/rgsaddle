@@ -18,8 +18,13 @@
 //! A uniform spring is left as it is. Energy-weighted springs and live
 //! Onsager-Machlup springs stay on the band and are resolved again
 //! from the rebuilt images at the next evaluation, the same rule the
-//! band uses before the zoom. A host-supplied weighted list or stored
-//! Onsager-Machlup displacements are refused.
+//! band uses before the zoom. [`crate::spring::EnergyEnds::Window`],
+//! the default, reads `E_ref` from those rebuilt ends.
+//! [`crate::spring::EnergyEnds::Path`] keeps the reactant and product
+//! energies from before the rebuild, the pair Ásgeirsson et al. use
+//! for `E_ref`, and [`crate::spring::EnergyReference`] still chooses
+//! the higher or the lower of that pair. A host-supplied weighted
+//! list or stored Onsager-Machlup displacements are refused.
 
 use ndarray::{Array1, Array2, ArrayView2, s};
 
@@ -314,6 +319,14 @@ impl BandSession {
         if ci == 0 || ci + 1 >= n || energies[ci] <= energies[0].max(energies[n - 1]) {
             return false;
         }
+        if let crate::spring::SpringKind::EnergyWeighted {
+            ends: crate::spring::EnergyEnds::Path { reactant, product },
+            ..
+        } = &mut self.config.spring
+        {
+            *reactant = Some(energies[0]);
+            *product = Some(energies[n - 1]);
+        }
         let (lo, hi) = select_window(&energies, ci, &zoom);
         self.positions = resample(
             self.positions.slice(s![lo..=hi, ..]),
@@ -350,6 +363,7 @@ mod tests {
             k_min: 0.5,
             k_max: 5.0,
             reference: crate::spring::EnergyReference::LowerEndpoint,
+            ends: crate::spring::EnergyEnds::Window,
         });
         assert!(check_zoom(&energy, &zoom).is_ok());
         let live = BandConfig::default().with_spring(SpringKind::OnsagerMachlupLive { k: 2.0 });
@@ -385,6 +399,96 @@ mod tests {
         let (lo, hi) = select_window(&shoulder, 4, &zoom);
         assert!(lo < 4 && 4 < hi, "window ({lo}, {hi})");
         assert_eq!((lo, hi), (3, 5));
+    }
+
+    use crate::band::BandSurface;
+
+    struct Well;
+
+    impl super::super::BandSurface for Well {
+        fn eval(
+            &self,
+            positions: ndarray::ArrayView2<f64>,
+            energies: &mut ndarray::Array1<f64>,
+            gradients: &mut ndarray::Array2<f64>,
+        ) -> Result<(), crate::error::SaddleError> {
+            for (i, row) in positions.outer_iter().enumerate() {
+                let (x, y, z) = (row[0], row[1], row[2]);
+                energies[i] = (x * x - 1.0).powi(2) + 2.0 * y * y + 2.0 * z * z;
+                gradients[(i, 0)] = 4.0 * x * (x * x - 1.0);
+                gradients[(i, 1)] = 4.0 * y;
+                gradients[(i, 2)] = 4.0 * z;
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn path_ends_keep_the_reactant_and_product_after_a_zoom() {
+        use crate::spring::{EnergyEnds, EnergyReference, energy_weighted_constants_from_ends};
+        let spring = SpringKind::EnergyWeighted {
+            k_min: 0.5,
+            k_max: 8.0,
+            reference: EnergyReference::HigherEndpoint,
+            ends: EnergyEnds::path(),
+        };
+        let config = BandConfig::default()
+            .with_spring(spring)
+            .with_max_move(0.1)
+            .with_min_mode(None)
+            .with_zoom(Some(
+                ZoomConfig::default()
+                    .with_after(10.0)
+                    .with_stability(2)
+                    .with_cubic(true),
+            ));
+        let initial = Array2::from_shape_fn((9, 3), |(i, c)| {
+            let t = i as f64 / 8.0;
+            [-1.0 + 2.0 * t, 0.3 * (std::f64::consts::PI * t).sin(), 0.0][c]
+        });
+        let mut session = BandSession::new(config, initial).unwrap();
+        let mut steps = 0;
+        while session.zoom_window().is_none() {
+            session.step(&Well).unwrap();
+            steps += 1;
+            assert!(steps < 500, "zoom did not run");
+        }
+        let (lo, hi) = session.zoom_window().unwrap();
+        assert!(lo > 0 || hi < 8, "zoom kept the whole band ({lo}, {hi})");
+        let SpringKind::EnergyWeighted {
+            k_min,
+            k_max,
+            reference,
+            ends:
+                EnergyEnds::Path {
+                    reactant: Some(reactant),
+                    product: Some(product),
+                },
+        } = session.spring().clone()
+        else {
+            panic!("zoom did not keep the path ends");
+        };
+        assert_abs_diff_eq!(reactant, 0.0, epsilon = 1e-12);
+        assert_abs_diff_eq!(product, 0.0, epsilon = 1e-12);
+        let mut energies = ndarray::Array1::zeros(session.positions().nrows());
+        let mut gradients = ndarray::Array2::zeros(session.positions().raw_dim());
+        Well.eval(session.positions(), &mut energies, &mut gradients)
+            .unwrap();
+        let local = energy_weighted_constants_from_ends(
+            energies.view(),
+            k_min,
+            k_max,
+            reference,
+            EnergyEnds::Window,
+        );
+        let global = energy_weighted_constants_from_ends(
+            energies.view(),
+            k_min,
+            k_max,
+            reference,
+            EnergyEnds::at_path(reactant, product),
+        );
+        assert_ne!(local, global);
     }
 
     #[test]

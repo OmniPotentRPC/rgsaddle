@@ -18,7 +18,7 @@ use crate::solid_state::{
     cartesian_step, cell_neb_force, joint_displacement, orient_lower_triangular, pack_joint,
     solid_state_enthalpy, solid_state_jacobian, unpack_cell,
 };
-use crate::spring::SpringKind;
+use crate::spring::{EnergyEnds, SpringKind};
 use crate::tangent::TangentKind;
 use crate::tangent::compute_tangent;
 
@@ -2288,9 +2288,10 @@ impl<'a> BandSpring<'a> {
                 k_min,
                 k_max,
                 reference,
+                ends,
             } => {
                 crate::spring::energy_weighted_constants_into(
-                    energies, *k_min, *k_max, *reference, ks,
+                    energies, *k_min, *k_max, *reference, *ends, ks,
                 );
                 BandSpring::Weighted(ks)
             }
@@ -4052,6 +4053,17 @@ impl BandSession {
     #[cfg(any(test, feature = "capi"))]
     pub(crate) fn spring(&self) -> &SpringKind {
         &self.config.spring
+    }
+
+    /// Replace the endpoint pair of an energy-weighted spring.
+    ///
+    /// A spring that is not energy-weighted is left as it is. The
+    /// constants are resolved on the next evaluation, so the optimizer
+    /// state stays.
+    pub(crate) fn set_energy_ends(&mut self, ends: EnergyEnds) {
+        if let SpringKind::EnergyWeighted { ends: slot, .. } = &mut self.config.spring {
+            *slot = ends;
+        }
     }
 
     /// Stable image identifiers, when installed via [`BandSession::set_ids`].

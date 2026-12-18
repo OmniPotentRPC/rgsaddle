@@ -81,6 +81,7 @@ fn dynamic() -> SpringKind {
         k_min: K_MIN,
         k_max: K_MAX,
         reference: rgsaddle::spring::EnergyReference::HigherEndpoint,
+        ends: rgsaddle::spring::EnergyEnds::Window,
     }
 }
 
@@ -169,6 +170,7 @@ fn energy_weighted_constants_must_be_ordered_and_positive() {
             k_min,
             k_max,
             reference: rgsaddle::spring::EnergyReference::HigherEndpoint,
+            ends: rgsaddle::spring::EnergyEnds::Window,
         };
         assert!(matches!(
             BandSession::new(config(spring), linear_band(5)),
@@ -179,6 +181,7 @@ fn energy_weighted_constants_must_be_ordered_and_positive() {
         k_min: 2.0,
         k_max: 2.0,
         reference: rgsaddle::spring::EnergyReference::HigherEndpoint,
+        ends: rgsaddle::spring::EnergyEnds::Window,
     };
     assert!(BandSession::new(config(equal), linear_band(5)).is_ok());
 }

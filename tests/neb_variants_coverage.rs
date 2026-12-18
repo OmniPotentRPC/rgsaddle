@@ -331,6 +331,7 @@ fn autoneb_idpp_full_band_and_threads_converge_on_muller_brown() {
             k_min: 1.0,
             k_max: 5.0,
             reference: rgsaddle::spring::EnergyReference::HigherEndpoint,
+            ends: rgsaddle::spring::EnergyEnds::Window,
         })
         .with_autoneb(AutoNebTuning::default());
     assert!(AutoNeb::new(carried, initial).is_ok());
@@ -371,6 +372,7 @@ fn neb_variants_and_ocineb_controls_cover_all_projections_and_springs() {
             k_min: 1.0,
             k_max: 6.0,
             reference: rgsaddle::spring::EnergyReference::HigherEndpoint,
+            ends: rgsaddle::spring::EnergyEnds::Window,
         })
         .with_projection(ProjectionKind::PlainElasticBand)
         .with_method(Method::lbfgs_with_memory(10))

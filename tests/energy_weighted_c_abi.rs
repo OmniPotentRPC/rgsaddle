@@ -3,8 +3,14 @@
 #![cfg(feature = "capi")]
 
 use rgsaddle::capi::rgsaddle_energy_weighted_spring_ks;
-use rgsaddle::capi::{RGSADDLE_INVALID_PARAMETER, RGSADDLE_OK, RGSADDLE_SHAPE};
-use rgsaddle::spring::{EnergyReference, energy_weighted_constants_from};
+use rgsaddle::capi::rgsaddle_energy_weighted_spring_ks_ends;
+use rgsaddle::capi::{
+    RGSADDLE_INVALID_PARAMETER, RGSADDLE_NON_FINITE, RGSADDLE_OK, RGSADDLE_SHAPE,
+};
+use rgsaddle::spring::{
+    EnergyEnds, EnergyReference, energy_weighted_constants_from,
+    energy_weighted_constants_from_ends,
+};
 
 #[test]
 fn the_c_entry_matches_the_rust_rule_for_both_references() {
@@ -35,4 +41,53 @@ fn the_c_entry_refuses_bad_arguments() {
     assert_eq!(call(3, 2.0, 1.0, 0, &mut ks), RGSADDLE_INVALID_PARAMETER);
     assert_eq!(call(3, 0.0, 1.0, 0, &mut ks), RGSADDLE_INVALID_PARAMETER);
     assert_eq!(call(3, 1.0, 2.0, 2, &mut ks), RGSADDLE_INVALID_PARAMETER);
+}
+
+#[test]
+fn the_c_ends_entry_uses_the_path_pair() {
+    let e = [3.0, 5.0, 2.5, 4.0];
+    for (code, reference) in [
+        (0, EnergyReference::HigherEndpoint),
+        (1, EnergyReference::LowerEndpoint),
+    ] {
+        let mut ks = [0.0; 3];
+        let rc = unsafe {
+            rgsaddle_energy_weighted_spring_ks_ends(
+                e.as_ptr(),
+                4,
+                0.5,
+                8.0,
+                code,
+                0.0,
+                0.5,
+                ks.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, RGSADDLE_OK);
+        let want = energy_weighted_constants_from_ends(
+            ndarray::ArrayView1::from(&e[..]),
+            0.5,
+            8.0,
+            reference,
+            EnergyEnds::at_path(0.0, 0.5),
+        );
+        let window =
+            energy_weighted_constants_from(ndarray::ArrayView1::from(&e[..]), 0.5, 8.0, reference);
+        assert_eq!(ks.to_vec(), want);
+        assert_ne!(ks.to_vec(), window);
+    }
+    let mut ks = [0.0; 3];
+    let bad = unsafe {
+        rgsaddle_energy_weighted_spring_ks_ends(
+            e.as_ptr(),
+            4,
+            0.5,
+            8.0,
+            0,
+            f64::NAN,
+            0.5,
+            ks.as_mut_ptr(),
+        )
+    };
+    assert_eq!(bad, RGSADDLE_NON_FINITE);
 }

@@ -285,6 +285,59 @@ pub unsafe extern "C" fn rgsaddle_energy_weighted_spring_ks(
     RGSADDLE_OK
 }
 
+/// Energy-weighted spring constants with `E_ref` taken from `reactant`
+/// and `product`. The highest interior image and each segment's higher
+/// image still come from `energies`. A non-finite reactant or product
+/// is [`RGSADDLE_NON_FINITE`]. The other failures match
+/// [`rgsaddle_energy_weighted_spring_ks`].
+///
+/// # Safety
+/// `energies` holds `n_images` doubles and `out_ks` has room for
+/// `n_images - 1`.
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_energy_weighted_spring_ks_ends(
+    energies: *const f64,
+    n_images: i64,
+    k_min: f64,
+    k_max: f64,
+    reference: i32,
+    reactant: f64,
+    product: f64,
+    out_ks: *mut f64,
+) -> i32 {
+    if energies.is_null() || out_ks.is_null() {
+        return RGSADDLE_NULL_REPORT;
+    }
+    let Ok(n) = usize::try_from(n_images) else {
+        return RGSADDLE_SHAPE;
+    };
+    if n < 2 {
+        return RGSADDLE_SHAPE;
+    }
+    if !(k_min.is_finite() && k_max.is_finite() && 0.0 < k_min && k_min <= k_max) {
+        return RGSADDLE_INVALID_PARAMETER;
+    }
+    let reference = match reference {
+        0 => crate::spring::EnergyReference::HigherEndpoint,
+        1 => crate::spring::EnergyReference::LowerEndpoint,
+        _ => return RGSADDLE_INVALID_PARAMETER,
+    };
+    if !(reactant.is_finite() && product.is_finite()) {
+        return RGSADDLE_NON_FINITE;
+    }
+    let e = unsafe { std::slice::from_raw_parts(energies, n) };
+    let ks = crate::spring::energy_weighted_constants_from_ends(
+        ndarray::ArrayView1::from(e),
+        k_min,
+        k_max,
+        reference,
+        crate::spring::EnergyEnds::at_path(reactant, product),
+    );
+    unsafe { std::slice::from_raw_parts_mut(out_ks, n - 1) }.copy_from_slice(&ks);
+    RGSADDLE_OK
+}
+
 /// # Safety
 /// Session is live; a null configuration disables the basin constraint.
 #[unsafe(no_mangle)]

@@ -74,6 +74,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_index1_free=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_force_gate_name=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_energy_weighted_spring_ks=. Purpose: Energy-weighted spring constants (Asgeirsson et al. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_energy_weighted_spring_ks_ends=. Purpose: Energy-weighted spring constants whose E_ref is the higher or lower of reactant and product. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_band_set_force_gate=. Purpose: Defaults remain LINF. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_minmode_set_force_gate=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_kappa_config_default=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
