@@ -15,6 +15,11 @@
 //! section 2.3.6). Cutting the band down to the barrier region is the
 //! adaptive NEB of Maragakis, Andreev, Brumer, Reichman, and Kaxiras,
 //! J. Chem. Phys. 117, 4651 (2002), doi:10.1063/1.1495401.
+//! A uniform spring is left as it is. Energy-weighted springs and live
+//! Onsager-Machlup springs stay on the band and are resolved again
+//! from the rebuilt images at the next evaluation, the same rule the
+//! band uses before the zoom. A host-supplied weighted list or stored
+//! Onsager-Machlup displacements are refused.
 
 use ndarray::{Array1, Array2, ArrayView2, s};
 
@@ -68,9 +73,17 @@ impl Default for ZoomConfig {
     }
 }
 
-/// The zoom needs a uniform spring, since weighted and Onsager-Machlup
-/// constants belong to the images they were built for, and an atomic
-/// band, since the window carries no cells.
+/// The zoom needs an atomic band, since the window carries no cells.
+/// A uniform spring is unchanged by the rebuild. Energy-weighted
+/// springs and live Onsager-Machlup springs are resolved again from
+/// the rebuilt images at the next evaluation (Goswami, Gunde, and
+/// Jónsson, Front. Chem. 14, 1807063 (2026),
+/// doi:10.3389/fchem.2026.1807063, section 2.3.6, recomputes forces
+/// after a geometry-only reparameterization; the energy-weighted
+/// constants are those of Ásgeirsson et al. as the band already
+/// applies them). A host-supplied weighted list or stored
+/// Onsager-Machlup displacements would be copied onto images they
+/// were not built for, so those two kinds are refused.
 pub(super) fn check_zoom(config: &BandConfig, zoom: &ZoomConfig) -> Result<(), SaddleError> {
     if !((0.0..1.0).contains(&zoom.alpha)
         && zoom.offset > 0
@@ -84,10 +97,29 @@ pub(super) fn check_zoom(config: &BandConfig, zoom: &ZoomConfig) -> Result<(), S
                 .into(),
         ));
     }
-    if config.solid.is_some() || !matches!(config.spring, SpringKind::Uniform { .. }) {
-        return Err(SaddleError::Invalid(
-            "zoom needs a uniform spring on an atomic band".into(),
-        ));
+    if config.solid.is_some() {
+        return Err(SaddleError::Invalid("zoom needs an atomic band".into()));
+    }
+    match &config.spring {
+        SpringKind::Uniform { .. }
+        | SpringKind::EnergyWeighted { .. }
+        | SpringKind::OnsagerMachlupLive { .. } => {}
+        SpringKind::Weighted { .. } => {
+            return Err(SaddleError::Invalid(
+                "zoom rebuilds the images, and a host-supplied weighted spring has no rule \
+                 for the new ones. Use energy-weighted springs so the band recomputes each \
+                 constant from the rebuilt images"
+                    .into(),
+            ));
+        }
+        SpringKind::OnsagerMachlup { .. } => {
+            return Err(SaddleError::Invalid(
+                "zoom rebuilds the images, and stored Onsager-Machlup displacements belong \
+                 to the images they were built for. Use live Onsager-Machlup springs so each \
+                 evaluation rebuilds them from the forces"
+                    .into(),
+            ));
+        }
     }
     Ok(())
 }
@@ -309,6 +341,28 @@ mod tests {
 
     fn manual(offset: usize) -> ZoomConfig {
         ZoomConfig::default().with_alpha(0.0).with_offset(offset)
+    }
+
+    #[test]
+    fn live_springs_are_kept_and_a_fixed_list_is_refused() {
+        let zoom = ZoomConfig::default();
+        let energy = BandConfig::default().with_spring(SpringKind::EnergyWeighted {
+            k_min: 0.5,
+            k_max: 5.0,
+            reference: crate::spring::EnergyReference::LowerEndpoint,
+        });
+        assert!(check_zoom(&energy, &zoom).is_ok());
+        let live = BandConfig::default().with_spring(SpringKind::OnsagerMachlupLive { k: 2.0 });
+        assert!(check_zoom(&live, &zoom).is_ok());
+        let weighted = BandConfig::default().with_spring(SpringKind::Weighted { ks: vec![1.0; 4] });
+        let message = check_zoom(&weighted, &zoom).unwrap_err().to_string();
+        assert!(message.contains("host-supplied"), "{message}");
+        let stored = BandConfig::default().with_spring(SpringKind::OnsagerMachlup {
+            k: 2.0,
+            l_vecs: vec![ndarray::Array1::zeros(3); 3],
+        });
+        let message = check_zoom(&stored, &zoom).unwrap_err().to_string();
+        assert!(message.contains("displacements"), "{message}");
     }
 
     #[test]
