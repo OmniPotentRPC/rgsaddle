@@ -183,4 +183,52 @@ mod capi {
         );
         unsafe { rgsaddle_band_free(band) };
     }
+
+    #[test]
+    fn ordinal_two_zoom_is_opt_in_and_a_weighted_list_stays_refused() {
+        let live = create(K);
+        assert!(!live.is_null());
+        assert_eq!(
+            unsafe { rgsaddle_band_set_zoom(live, 1, 0.5, 1, 0.0, 5, 1) },
+            RGSADDLE_INVALID_PARAMETER
+        );
+        assert_eq!(
+            unsafe { rgsaddle_band_set_zoom_live(live, 1, 0.5, 1, 0.0, 5, 1) },
+            RGSADDLE_OK
+        );
+        unsafe { rgsaddle_band_free(live) };
+
+        let ks = vec![K; N - 1];
+        let config = RgsaddleBandConfig {
+            version: RgsaddleVersion {
+                major: RGSADDLE_ABI_MAJOR,
+                minor: RGSADDLE_ABI_MINOR,
+            },
+            flags: RGSADDLE_BAND_NO_MIN_MODE,
+            tangent: 1,
+            spring: 1,
+            projection: 1,
+            method: 1,
+            spring_k: K,
+            spring_ks: ks.as_ptr(),
+            ci_trigger_factor: 0.0,
+            ci_trigger_force: 0.0,
+            cell: std::ptr::null(),
+            force_tol: 1e-5,
+            max_move: 0.1,
+            memory: 10,
+        };
+        let x: Vec<f64> = bowed_band().into_iter().collect();
+        let weighted = unsafe { rgsaddle_band_create(&config, N as i64, 1, x.as_ptr()) };
+        assert!(!weighted.is_null());
+        assert_eq!(
+            unsafe { rgsaddle_band_set_zoom_live(weighted, 1, 0.5, 1, 0.0, 5, 1) },
+            RGSADDLE_INVALID_PARAMETER
+        );
+        assert_eq!(
+            unsafe { rgsaddle_band_set_zoom(weighted, 1, 0.5, 1, 0.0, 5, 1) },
+            RGSADDLE_INVALID_PARAMETER
+        );
+        unsafe { rgsaddle_band_free(weighted) };
+    }
 }

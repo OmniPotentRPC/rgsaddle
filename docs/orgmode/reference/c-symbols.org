@@ -168,6 +168,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_band_set_exp_precon=. Purpose: Per-image exponential metric (Packwood et al. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_band_set_fixed_atoms=. Purpose: Per-atom fixed mask shared by every image, ABI minor 39. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_band_set_zoom=. Purpose: Zoom-NEB, eOn's zoom_* keys. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_band_set_zoom_live=. Purpose: Zoom-NEB for a uniform spring or a live Onsager-Machlup spring (ordinal 2). Parameters: the declaration. Units: the caller's.
 - =rgsaddle_band_set_string=. Purpose: Select the simplified string method on the band, ABI minor 44. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_band_set_dynamic=. Purpose: Select dynamic NEB on the band, ABI minor 65. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_dyneb_mask=. Purpose: ASE 3.29 DyNEB mask, ABI minor 65. Parameters: the declaration. Units: the caller's.

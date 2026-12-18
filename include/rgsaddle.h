@@ -1966,6 +1966,18 @@ rgsaddle_status_t rgsaddle_band_set_zoom(RgsaddleBand *band, int32_t enabled,
                                          int32_t cubic);
 
 /**
+ * Zoom-NEB for a uniform spring or a live Onsager-Machlup spring
+ * (ordinal 2). The arguments match rgsaddle_band_set_zoom. A weighted
+ * spring list (ordinal 1) returns RGSADDLE_INVALID_PARAMETER, and so
+ * does any other non-uniform spring. rgsaddle_band_set_zoom still
+ * refuses every non-uniform spring. Added at ABI minor 77.
+ */
+rgsaddle_status_t rgsaddle_band_set_zoom_live(RgsaddleBand *band, int32_t enabled,
+                                              double alpha, int64_t offset,
+                                              double after, int64_t stability,
+                                              int32_t cubic);
+
+/**
  * Select the simplified string method on the band, ABI minor 44.
  * This is the method of E, Ren and Vanden-Eijnden, J. Chem. Phys. 126,
  * 164103 (2007). `enabled` 1

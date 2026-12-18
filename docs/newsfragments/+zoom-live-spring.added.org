@@ -1,0 +1,3 @@
+=rgsaddle_band_set_zoom_live= (ABI minor 77) accepts a uniform spring or live Onsager-Machlup spring ordinal 2.
+=rgsaddle_band_set_zoom= still refuses every non-uniform spring.
+A weighted spring list stays refused, and so do stored Onsager-Machlup displacements.

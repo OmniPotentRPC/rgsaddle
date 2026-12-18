@@ -3603,6 +3603,57 @@ pub unsafe extern "C" fn rgsaddle_band_set_zoom(
     }
 }
 
+/// Zoom-NEB that also accepts a live Onsager-Machlup spring.
+///
+/// The arguments match [`rgsaddle_band_set_zoom`]. A uniform spring
+/// and [`SpringKind::OnsagerMachlupLive`] are accepted. A weighted
+/// list and every other non-uniform spring return
+/// [`RGSADDLE_INVALID_PARAMETER`]. [`rgsaddle_band_set_zoom`] still
+/// refuses every non-uniform spring. `enabled` 0 clears the zoom.
+///
+/// # Safety
+/// `band` is a live session or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_band_set_zoom_live(
+    band: *mut RgsaddleBand,
+    enabled: i32,
+    alpha: f64,
+    offset: i64,
+    after: f64,
+    stability: i64,
+    cubic: i32,
+) -> i32 {
+    if band.is_null() {
+        return RGSADDLE_NULL_BAND;
+    }
+    let (offset, stability) = (usize::try_from(offset), usize::try_from(stability));
+    let zoom = match (enabled, cubic, offset, stability) {
+        (0, ..) => None,
+        (1, 0 | 1, Ok(offset), Ok(stability)) => Some(
+            crate::ZoomConfig::default()
+                .with_alpha(alpha)
+                .with_offset(offset)
+                .with_after(after)
+                .with_stability(stability)
+                .with_cubic(cubic == 1),
+        ),
+        _ => return RGSADDLE_INVALID_PARAMETER,
+    };
+    let band = unsafe { &mut *band };
+    if zoom.is_some()
+        && !matches!(
+            band.session.spring(),
+            SpringKind::Uniform { .. } | SpringKind::OnsagerMachlupLive { .. }
+        )
+    {
+        return RGSADDLE_INVALID_PARAMETER;
+    }
+    match band.session.set_zoom(zoom) {
+        Ok(()) => RGSADDLE_OK,
+        Err(e) => status_of(&e),
+    }
+}
+
 /// Simplified string method on the band (ABI minor 44); `enabled` 0
 /// clears it and `scheme` is an `rgsaddle_reparametrization_t`.
 ///
