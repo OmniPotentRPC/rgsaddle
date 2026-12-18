@@ -15,9 +15,12 @@
 //! began unless a fallback point was visited. An alignment failure, a
 //! positive curvature after such a point, or the step budget leaves the
 //! image at the visited point of lowest force whose mode met
-//! `alignment_tol`. [`MinModeRefine::keep_unaligned`] also keeps a point
-//! under that overlap. It is off by default.
-//! A positive curvature of the model is measured again before it ends the climb.
+//! `alignment_tol`. [`MinModeRefine::keep_unaligned`] also keeps a
+//! point under that overlap. It is off by default. With it on, the
+//! mode cached from that point can be unaligned, which is safe but
+//! may refuse more climb starts.
+//! A positive curvature of the model is measured again before it ends
+//! the climb.
 //! The trigger thresholds are [`crate::ocineb::initial_threshold`], and
 //! a refinement re-arms at [`crate::ocineb::success_threshold`]
 //! (eq. 15) when it lowered the force and at
@@ -95,6 +98,8 @@ pub struct MinModeRefine {
     /// doi:10.3389/fchem.2026.1807063, accept a mode at tolerance 0.85,
     /// above the bound `1/sqrt(2)`. The climb still starts only when
     /// the overlap meets `alignment_tol`, unless it is an escape.
+    /// With it on, the mode cached from that point can be unaligned,
+    /// which is safe but may refuse more climb starts.
     pub keep_unaligned: bool,
     /// A refinement that did not lower the force also re-arms under this
     /// fraction of the force it started from. `None` keeps the
@@ -1284,7 +1289,7 @@ mod tests {
         }
     }
 
-    /// A climb that is already misaligned, one step over its budget.
+    /// A climb that is already misaligned, at its budget.
     /// The current point has the lower force. The stored fallback is an
     /// earlier aligned point.
     fn finish_misaligned_climb(keep_unaligned: bool) -> (Array1<f64>, f64, f64) {

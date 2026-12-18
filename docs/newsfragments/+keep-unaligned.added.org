@@ -1,4 +1,5 @@
 ~MinModeRefine::keep_unaligned~ stores the lowest-force point of an OCI climb even when the mode overlap with the band tangent is under ~alignment_tol~.
-The flag is off, so a default refinement still keeps only an aligned point.
+The flag is off by default, so a default refinement still keeps an aligned point or an escape climb.
 The climb still starts only when that overlap meets ~alignment_tol~, unless the climb is an escape.
+With the flag on, the mode cached from that point can be unaligned, which is safe but may refuse more climb starts.
 Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063, set that tolerance to 0.85, above the alignment bound \(1/\sqrt{2}\).
