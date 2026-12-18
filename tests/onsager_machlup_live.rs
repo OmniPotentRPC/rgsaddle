@@ -198,7 +198,7 @@ mod capi {
         );
         unsafe { rgsaddle_band_free(live) };
 
-        let ks = vec![K; N - 1];
+        let ks = [K; N - 1];
         let config = RgsaddleBandConfig {
             version: RgsaddleVersion {
                 major: RGSADDLE_ABI_MAJOR,
