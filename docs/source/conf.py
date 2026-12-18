@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 project = "rgsaddle"
 copyright = "2026, Rohit Goswami"
 author = "Rohit Goswami"
@@ -121,6 +123,11 @@ copybutton_prompt_is_regexp = True
 
 bibtex_bibfiles = ["references.bib"]
 
-# DOI publishers commonly reject automated requests after doi.org resolves
-# them. check_dois.py verifies those handles directly against the DOI registry.
-linkcheck_ignore = [r"https://doi\.org/.*"]
+# DOI publishers and crates.io commonly reject automated linkcheck requests.
+# check_dois.py verifies DOI handles directly against the DOI registry.
+linkcheck_ignore = [
+    r"https://doi\.org/.*",
+    r"https://crates\.io/crates/rgsaddle$",
+]
+if (Path(__file__).resolve().parent / "_static" / "stats.json").is_file():
+    linkcheck_ignore.append(r"https://rgsaddle\.rgoswami\.me/_static/stats\.json$")
