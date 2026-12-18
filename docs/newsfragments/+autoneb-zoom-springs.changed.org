@@ -2,3 +2,4 @@
 - Zoom-NEB keeps those springs and resolves them again from the rebuilt images.
 - A host-supplied weighted list and stored Onsager-Machlup displacements stay refused on both, because an inserted or rebuilt image has no constant of its own.
 - A uniform spring is still rescaled as before.
+- The C =rgsaddle_band_set_zoom= still refuses a non-uniform spring, as its header states.

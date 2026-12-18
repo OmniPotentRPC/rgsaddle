@@ -4049,7 +4049,7 @@ impl BandSession {
     }
 
     /// The spring the session resolves on each evaluation.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "capi"))]
     pub(crate) fn spring(&self) -> &SpringKind {
         &self.config.spring
     }

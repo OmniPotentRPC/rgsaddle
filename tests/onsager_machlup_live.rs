@@ -168,4 +168,19 @@ mod capi {
         assert!(parted, "ordinal 2 stepped like zero displacements");
         unsafe { rgsaddle_band_free(band) };
     }
+
+    #[test]
+    fn ordinal_two_keeps_the_zoom_refusal() {
+        let band = create(K);
+        assert!(!band.is_null());
+        assert_eq!(
+            unsafe { rgsaddle_band_set_zoom(band, 1, 0.5, 1, 0.0, 5, 1) },
+            RGSADDLE_INVALID_PARAMETER
+        );
+        assert_eq!(
+            unsafe { rgsaddle_band_set_zoom(band, 0, 0.0, 0, 0.0, 0, 0) },
+            RGSADDLE_OK
+        );
+        unsafe { rgsaddle_band_free(band) };
+    }
 }

@@ -3538,7 +3538,13 @@ pub unsafe extern "C" fn rgsaddle_band_set_zoom(
         ),
         _ => return RGSADDLE_INVALID_PARAMETER,
     };
-    match unsafe { (*band).session.set_zoom(zoom) } {
+    let band = unsafe { &mut *band };
+    // The header promises a refusal for a non-uniform spring, so the
+    // live springs the Rust zoom accepts stay refused here.
+    if zoom.is_some() && !matches!(band.session.spring(), SpringKind::Uniform { .. }) {
+        return RGSADDLE_INVALID_PARAMETER;
+    }
+    match band.session.set_zoom(zoom) {
         Ok(()) => RGSADDLE_OK,
         Err(e) => status_of(&e),
     }
