@@ -541,7 +541,7 @@ For config minors 5 through 62 this field is read as given, so 0 disables the an
 From minor 63, 0 keeps the Rust default unless flag bit 0, `RGSADDLE_MINMODE_EXPLICIT_ROTATION_ANGLE_TOL`, is set; then 0 disables it.
 The Rust default is five degrees. With an explicit 0 (legacy minors, or minor 63 with the explicit flag) the stop is off.
 Both fields are read only from a config whose version minor is 5 or newer.
-`RGSADDLE_ABI_MINOR` is 76.
+`RGSADDLE_ABI_MINOR` is 77.
 From minor 75, `dimer_rotational_force` is the two-gradient rotational force, `dimer_trial_angle` is `0.5*atan2(0.5*norm, abs(C))`, and `dimer_modified_newton_step` is one force-Fourier angle in the caller's L-BFGS plane. A zero norm returns zero for every finite curvature, including a zero curvature. A zero in-plane force has trial angle zero for every finite curvature and is stationary when the angle tolerance is above zero. A tolerance of zero or a finite negative tolerance leaves that step non-finite. NaN and negative infinity are invalid. `DimerLbfgsPair` holds one pair and `DimerNewtonStep` holds the axis, the curvature, and the image the step evaluated. On a converged step the curvature is 0 and no image is evaluated. The C entries are `rgsaddle_dimer_rotational_force`, `rgsaddle_dimer_trial_angle`, `rgsaddle_dimer_modified_newton_step`, `rgsaddle_dimer_lbfgs_pair_t`, and `rgsaddle_dimer_image_fn`. `rgsaddle_minmode_estimate` stays the looped curvature-Fourier dimer.
 `rgsaddle_band_set_dynamic` (minor 65) sets or clears `DynamicNeb` on a band.
 `rgsaddle_dyneb_mask` (minor 65) applies that mask to a projected band.
@@ -601,7 +601,7 @@ The report's `evaluations` field took the place of `reserved` at minor 5.
 `cargo cinstall` installs `include/rgsaddle.h` as written.
 
 ## Fortran module (meson `-Dfortran=enabled`)
-`fortran/rgsaddle.f90` defines the Fortran 2008 module `rgsaddle` on top of `include/rgsaddle.h` at ABI 2.76. Use `RGSADDLE_ABI_MAJOR` and `RGSADDLE_ABI_MINOR` from the installed module. Meson installs `librgsaddle_fortran.a`, `include/rgsaddle/fortran/rgsaddle.mod`, `rgsaddle-fortran.pc`, and the relocatable CMake package `rgsaddleFortran` (imported target `rgsaddle::fortran`). `librgsaddle` itself is built by cargo (`--features capi`). Narrative and runnable programs are in [howto/fortran](howto/fortran.html).
+`fortran/rgsaddle.f90` defines the Fortran 2008 module `rgsaddle` on top of `include/rgsaddle.h` at ABI 2.77. Use `RGSADDLE_ABI_MAJOR` and `RGSADDLE_ABI_MINOR` from the installed module. Meson installs `librgsaddle_fortran.a`, `include/rgsaddle/fortran/rgsaddle.mod`, `rgsaddle-fortran.pc`, and the relocatable CMake package `rgsaddleFortran` (imported target `rgsaddle::fortran`). `librgsaddle` itself is built by cargo (`--features capi`). Narrative and runnable programs are in [howto/fortran](howto/fortran.html).
 
 | Item | Role |
 | --- | --- |
@@ -1521,7 +1521,40 @@ An unchanged window keeps its `BandSession`, so the L-BFGS pairs survive the mom
 One thread evaluates the batch in a single call. The surface then sees one block per call when `threads` is above 1. A host that tells a whole-band evaluation from an interior evaluation by the row count should leave `threads` at 1.
 
 ## Springs
-A uniform spring keeps a private per-segment list. A fill from two endpoints sets every segment to `k * (n_simul + 1)`. Each later insertion replaces the cut segment with two segments of twice that constant. A start that already holds more than two images doubles on every fill insert. An energy-weighted spring is not written into that list. Each window receives the same energy-weighted kind, and the band resolves the constants from the energies of the images in that window, including its endpoints, on every evaluation. `EnergyEnds::Window`, the default, takes `E_ref` from that window's own ends. `EnergyEnds::Path` takes `E_ref` from the reactant and product of the full path, the pair Ásgeirsson et al. measure, and AutoNEB copies those two energies onto the window before the window is built. `EnergyReference` still chooses the higher or the lower of that pair. The highest interior image and each segment's higher image stay images of the window. An insertion therefore gets constants from the new images, not a copy of the cut segment. The segment rule is that of Henkelman and Jónsson, J. Chem. Phys. 113, 9978 (2000), doi:10.1063/1.1323224. Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063, use the energy-weighted spring of Ásgeirsson et al., J. Chem. Theory Comput. 17, 4929 (2021), doi:10.1021/acs.jctc.1c00462, so the chain stiffens near the saddle. A live Onsager-Machlup spring is carried the same way, and each evaluation rebuilds its displacements from the forces, as eOn's `buildSpringStrategy` does. A host-supplied weighted list and stored Onsager-Machlup displacements are refused: an inserted image has no entry, and copying one would keep a stale value. The solid-state block is not part of this loop.
+A uniform spring keeps a private per-segment list.
+A fill from two endpoints sets every segment to `k * (n_simul + 1)`.
+Each later insertion replaces the cut segment with two segments of
+twice that constant.
+A start that already holds more than two images doubles on every
+fill insert.
+An energy-weighted spring is not written into that list.
+Each window receives the same energy-weighted kind, and the band
+resolves the constants from the energies of the images in that
+window, including its endpoints, on every evaluation.
+`EnergyEnds::Window`, the default, takes `E_ref` from that window's
+own ends.
+`EnergyEnds::Path` carries the reactant and product of the full path
+when a window no longer has those images at its ends, and AutoNEB
+copies those two energies onto the window before the window is built.
+`EnergyReference` still chooses the higher or the lower of that pair.
+The highest interior image and each segment's higher image stay
+images of the window.
+An insertion therefore gets constants from the new images, not a
+copy of the cut segment.
+The energy-weighted rule is that of Henkelman, Uberuaga and Jonsson,
+J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672, with `E_ref`
+the higher-energy endpoint, max(E_0, E_n).
+Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026),
+doi:10.3389/fchem.2026.1807063, use this energy-weighted spring, and
+so do Ásgeirsson et al., J. Chem. Theory Comput. 17, 4929 (2021),
+doi:10.1021/acs.jctc.1c00462, so the chain stiffens near the saddle.
+A live Onsager-Machlup spring is carried the same way, and each
+evaluation rebuilds its displacements from the forces, as eOn's
+`buildSpringStrategy` does.
+A host-supplied weighted list and stored Onsager-Machlup
+displacements are refused: an inserted image has no entry, and
+copying one would keep a stale value.
+The solid-state block is not part of this loop.
 
 `EnergyWeightedDensity::Fixed`, the default, keeps `k_min` and `k_max`. `EnergyWeightedDensity::SegmentCount` multiplies both by `n/n_0` when a window is built. `n_0` is the segment count of the path passed to `AutoNeb::new`, before the initial fill. `n` is the segment count of the full path at that window. Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063, use one interval `[k_min, k_max]` for this spring. Henkelman and Jónsson, J. Chem. Phys. 113, 9978 (2000), doi:10.1063/1.1323224, write the parallel spring as `k` times the difference of the neighbouring segment lengths. On a path of fixed length those lengths shrink as `1/n`, so the same fractional spacing error is shorter by `n_0/n` unless `k` grows as `n/n_0`. Ásgeirsson et al., J. Chem. Theory Comput. 17, 4929 (2021), doi:10.1021/acs.jctc.1c00462, publish the same one interval. Scaling both ends keeps that dimensionless weight. The rule has one interval for the window, so the factor is shared by every segment. A uniform spring that starts from two images already uses this ratio: the fill sets every segment to `k * (n_simul + 1)`. A uniform spring and a live Onsager-Machlup spring ignore the setting.
 
@@ -3744,9 +3777,38 @@ ABI minor 72 adds PAFI and OH-TST sessions. `rgsaddle_pafi_run` and `rgsaddle_oh
 
 ABI minor 73 adds `rgsaddle_energy_weighted_spring_ks`, the energy-weighted spring constants of Ásgeirsson et al. for a band's energies, ready for `rgsaddle_band_config_t.spring_ks`. Its `reference` argument picks the endpoint energy the rule measures from: `RGSADDLE_ENERGY_REFERENCE_HIGHER_ENDPOINT` leaves every segment at or below both endpoints soft, and `RGSADDLE_ENERGY_REFERENCE_LOWER_ENDPOINT` already stiffens a segment that lies between the two endpoint energies. The Rust function is `energy_weighted_constants_from`, and `EnergyReference` names that endpoint. A host that loads the library at run time checks `rgsaddle_abi_version()` for at least minor 73 before resolving it.
 
-ABI minor 77 adds `rgsaddle_energy_weighted_spring_ks_ends`. Its `reactant` and `product` arguments are the pair `E_ref` is taken from, and `reference` still chooses the higher or the lower of that pair. The highest interior image and each segment's higher image still come from the energy array. A non-finite reactant or product returns `RGSADDLE_NON_FINITE`. The Rust function is `energy_weighted_constants_from_ends`, and `EnergyEnds::at_path` names that pair. `EnergyEnds::Window` remains the default, and `rgsaddle_energy_weighted_spring_ks` still computes it from the ends of the energy array. A host that loads the library at run time checks `rgsaddle_abi_version()` for at least minor 77 before resolving the new symbol. ABI minor 77 also adds `rgsaddle_band_set_zoom_live`. It takes the arguments of `rgsaddle_band_set_zoom` and accepts a uniform spring or live Onsager-Machlup spring ordinal 2. A weighted list stays refused. `rgsaddle_band_set_zoom` still refuses every non-uniform spring.
-
 ABI minor 75 adds three dimer primitives. `rgsaddle_dimer_rotational_force` is the two-gradient rotational force of Henkelman and Jónsson, J. Chem. Phys. 111, 7010 (1999), doi:10.1063/1.480097, with the one-image extrapolation of Heyden, Bell, and Keil, J. Chem. Phys. 123, 224101 (2005), doi:10.1063/1.2104507. A null variance removes the raw dot with the axis. A diagonal variance fills non-positive entries from the positive mean and falls back to the isotropic projection when that weight is not usable. An optional column-major basis then applies `Q Q^T` without assuming orthonormal columns. `rgsaddle_dimer_trial_angle` writes `0.5*atan2(0.5*norm, abs(C))`. A zero norm writes zero for every finite curvature, including a zero curvature. A negative norm writes a negative angle. `rgsaddle_dimer_modified_newton_step` takes one force-Fourier angle in the caller's L-BFGS plane (Kästner and Sherwood, J. Chem. Phys. 128, 014106 (2008), doi:10.1063/1.2815812). The angle follows the unit oriented force, so a plane vector that points against the force still rotates with the force. A trial angle strictly below the tolerance writes the unit axis and does not call the image. A zero in-plane force has trial angle zero for every finite curvature, so a tolerance above zero does the same and calls no image. A tolerance of zero or a finite negative tolerance returns non-finite and leaves the outputs untouched, because a zero angle is not strictly below that tolerance. NaN and negative infinity are invalid. The in-plane length is the ordinary Euclidean norm when the sum of squares is finite, and is scaled by its largest absolute component when those squares overflow, so a finite force still rotates when the length fits. Only an exactly zero in-plane force takes that zero-angle path. Midpoint gradient (8e307, 0.25), image gradient (0, 0), unit axis (1, 0), and separation 0.2 have a finite force and a non-finite curvature, which leaves the outputs untouched. `rgsaddle_dimer_lbfgs_pair_t` is one caller-owned pair and `rgsaddle_dimer_image_fn` is the image callback. `rgsaddle_minmode_estimate` remains the looped curvature-Fourier dimer. A host checks `rgsaddle_abi_version()` for minor 75 before resolving these symbols.
+
+ABI minor 77 adds `rgsaddle_energy_weighted_spring_ks_ends`.
+`out_ks` receives `n_images - 1` values.
+Its `reactant` and `product` arguments carry the pair `E_ref` is
+taken from when a window or a zoom no longer has those images at its
+ends.
+That pair is the energy-weighted rule of Henkelman, Uberuaga and
+Jonsson, J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672, with
+`E_ref` the higher-energy endpoint, max(E_0, E_n).
+`reference` still chooses the higher or the lower of that pair.
+The highest interior image and each segment's higher image still come
+from the energy array.
+A non-finite reactant or product returns `RGSADDLE_NON_FINITE`.
+The Rust function is `energy_weighted_constants_from_ends`, and
+`EnergyEnds::at_path` names that pair.
+`EnergyEnds::Window` remains the default, and
+`rgsaddle_energy_weighted_spring_ks` still computes it from the ends
+of the energy array.
+A host that loads the library at run time checks
+`rgsaddle_abi_version()` for at least minor 77 before resolving the
+new symbol.
+ABI minor 77 also adds `rgsaddle_band_set_zoom_live`.
+It takes the arguments of `rgsaddle_band_set_zoom`.
+A null band returns `RGSADDLE_NULL_BAND`.
+`enabled` 0 clears the zoom.
+The weighted-list refusal applies only when `enabled` is 1: a
+weighted list then stays refused, and so does any other non-uniform
+spring.
+A uniform spring or live Onsager-Machlup spring ordinal 2 is accepted
+when `enabled` is 1.
+`rgsaddle_band_set_zoom` still refuses every non-uniform spring.
 
 # Use the Fortran bindings (`docs/orgmode/howto/fortran.org`)
 

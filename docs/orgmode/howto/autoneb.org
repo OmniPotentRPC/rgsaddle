@@ -69,6 +69,39 @@ An unchanged window keeps its ~BandSession~, so the L-BFGS pairs survive the mom
 One thread evaluates the batch in a single call. The surface then sees one block per call when ~threads~ is above 1. A host that tells a whole-band evaluation from an interior evaluation by the row count should leave ~threads~ at 1.
 
 * Springs
-A uniform spring keeps a private per-segment list. A fill from two endpoints sets every segment to ~k * (n_simul + 1)~. Each later insertion replaces the cut segment with two segments of twice that constant. A start that already holds more than two images doubles on every fill insert. An energy-weighted spring is not written into that list. Each window receives the same energy-weighted kind, and the band resolves the constants from the energies of the images in that window, including its endpoints, on every evaluation. =EnergyEnds::Window=, the default, takes =E_ref= from that window's own ends. =EnergyEnds::Path= takes =E_ref= from the reactant and product of the full path, the pair Ásgeirsson et al. measure, and AutoNEB copies those two energies onto the window before the window is built. =EnergyReference= still chooses the higher or the lower of that pair. The highest interior image and each segment's higher image stay images of the window. An insertion therefore gets constants from the new images, not a copy of the cut segment. The segment rule is that of Henkelman and Jónsson, J. Chem. Phys. 113, 9978 (2000), doi:10.1063/1.1323224. Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063, use the energy-weighted spring of Ásgeirsson et al., J. Chem. Theory Comput. 17, 4929 (2021), doi:10.1021/acs.jctc.1c00462, so the chain stiffens near the saddle. A live Onsager-Machlup spring is carried the same way, and each evaluation rebuilds its displacements from the forces, as eOn's ~buildSpringStrategy~ does. A host-supplied weighted list and stored Onsager-Machlup displacements are refused: an inserted image has no entry, and copying one would keep a stale value. The solid-state block is not part of this loop.
+A uniform spring keeps a private per-segment list.
+A fill from two endpoints sets every segment to ~k * (n_simul + 1)~.
+Each later insertion replaces the cut segment with two segments of
+twice that constant.
+A start that already holds more than two images doubles on every
+fill insert.
+An energy-weighted spring is not written into that list.
+Each window receives the same energy-weighted kind, and the band
+resolves the constants from the energies of the images in that
+window, including its endpoints, on every evaluation.
+=EnergyEnds::Window=, the default, takes =E_ref= from that window's
+own ends.
+=EnergyEnds::Path= carries the reactant and product of the full path
+when a window no longer has those images at its ends, and AutoNEB
+copies those two energies onto the window before the window is built.
+=EnergyReference= still chooses the higher or the lower of that pair.
+The highest interior image and each segment's higher image stay
+images of the window.
+An insertion therefore gets constants from the new images, not a
+copy of the cut segment.
+The energy-weighted rule is that of Henkelman, Uberuaga and Jonsson,
+J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672, with =E_ref=
+the higher-energy endpoint, max(E_0, E_n).
+Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026),
+doi:10.3389/fchem.2026.1807063, use this energy-weighted spring, and
+so do Ásgeirsson et al., J. Chem. Theory Comput. 17, 4929 (2021),
+doi:10.1021/acs.jctc.1c00462, so the chain stiffens near the saddle.
+A live Onsager-Machlup spring is carried the same way, and each
+evaluation rebuilds its displacements from the forces, as eOn's
+~buildSpringStrategy~ does.
+A host-supplied weighted list and stored Onsager-Machlup
+displacements are refused: an inserted image has no entry, and
+copying one would keep a stale value.
+The solid-state block is not part of this loop.
 
 =EnergyWeightedDensity::Fixed=, the default, keeps =k_min= and =k_max=. =EnergyWeightedDensity::SegmentCount= multiplies both by =n/n_0= when a window is built. =n_0= is the segment count of the path passed to =AutoNeb::new=, before the initial fill. =n= is the segment count of the full path at that window. Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063, use one interval =[k_min, k_max]= for this spring. Henkelman and Jónsson, J. Chem. Phys. 113, 9978 (2000), doi:10.1063/1.1323224, write the parallel spring as =k= times the difference of the neighbouring segment lengths. On a path of fixed length those lengths shrink as =1/n=, so the same fractional spacing error is shorter by =n_0/n= unless =k= grows as =n/n_0=. Ásgeirsson et al., J. Chem. Theory Comput. 17, 4929 (2021), doi:10.1021/acs.jctc.1c00462, publish the same one interval. Scaling both ends keeps that dimensionless weight. The rule has one interval for the window, so the factor is shared by every segment. A uniform spring that starts from two images already uses this ratio: the fill sets every segment to =k * (n_simul + 1)=. A uniform spring and a live Onsager-Machlup spring ignore the setting.

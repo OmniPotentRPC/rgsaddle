@@ -1118,8 +1118,9 @@ rgsaddle_status_t rgsaddle_energy_weighted_spring_ks(const double *energies, int
                                                      double *out_ks);
 /**
  * Energy-weighted spring constants whose E_ref is the higher or lower of
- * reactant and product. The highest interior image and each segment's
- * higher image still come from energies. reference is
+ * reactant and product. out_ks receives n_images - 1 values. The highest
+ * interior image and each segment's higher image still come from
+ * energies. reference is
  * rgsaddle_energy_reference_t. A non-finite reactant or product is
  * RGSADDLE_NON_FINITE. The other failures match
  * rgsaddle_energy_weighted_spring_ks. Added at ABI minor 77.
@@ -1967,8 +1968,10 @@ rgsaddle_status_t rgsaddle_band_set_zoom(RgsaddleBand *band, int32_t enabled,
 
 /**
  * Zoom-NEB for a uniform spring or a live Onsager-Machlup spring
- * (ordinal 2). The arguments match rgsaddle_band_set_zoom. A weighted
- * spring list (ordinal 1) returns RGSADDLE_INVALID_PARAMETER, and so
+ * (ordinal 2). A null band returns RGSADDLE_NULL_BAND. enabled 0
+ * clears the zoom and ignores the spring. The arguments otherwise
+ * match rgsaddle_band_set_zoom. A weighted spring list (ordinal 1)
+ * returns RGSADDLE_INVALID_PARAMETER only when enabled is 1, and so
  * does any other non-uniform spring. rgsaddle_band_set_zoom still
  * refuses every non-uniform spring. Added at ABI minor 77.
  */
