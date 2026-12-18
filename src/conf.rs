@@ -16,7 +16,7 @@ use crate::idpp::IdppConfig;
 use crate::minmode::{FiniteDifference, MinModeConfig, MinModeKind};
 use crate::ocineb::OcinebConfig;
 use crate::saddle_index::{SaddleEscape, SaddleIndexCheck};
-use crate::spring::{EnergyReference, SpringKind};
+use crate::spring::{EnergyEnds, EnergyReference, SpringKind};
 use crate::tangent::TangentKind;
 
 /// Cap'n Proto modules compiled from the `rgconf` schemas.
@@ -1253,13 +1253,14 @@ fn spring_from_kind(
                     "energy-weighted springs do not take a single constant or segment weights",
                 ));
             }
-            let (cur_min, cur_max, cur_ref) = match current {
+            let (cur_min, cur_max, cur_ref, ends) = match current {
                 SpringKind::EnergyWeighted {
                     k_min,
                     k_max,
                     reference,
-                } => (Some(*k_min), Some(*k_max), Some(*reference)),
-                _ => (None, None, None),
+                    ends,
+                } => (Some(*k_min), Some(*k_max), Some(*reference), *ends),
+                _ => (None, None, None, EnergyEnds::default()),
             };
             let k_min = k_min.or(cur_min).ok_or_else(|| {
                 ConfError::Validation("energy-weighted springs need ewKMin".into())
@@ -1278,6 +1279,7 @@ fn spring_from_kind(
                 k_min,
                 k_max,
                 reference,
+                ends,
             })
         }
         band_capnp::SpringKind::ElasticBand | band_capnp::SpringKind::Geometric => {
@@ -1336,6 +1338,7 @@ fn overlay_spring(
                 k_min: slot_min,
                 k_max: slot_max,
                 reference: slot_ref,
+                ..
             } => {
                 if let Some(value) = k_min {
                     *slot_min = value;
@@ -2845,5 +2848,83 @@ mod tests {
         assert_eq!(oci.max_mmf_steps, 40);
         assert_eq!(oci.minmode.kind, MinModeKind::Dimer);
         assert_eq!(bits(oci.minmode.dr), bits(2.0e-3));
+    }
+
+    #[test]
+    fn energy_weighted_patches_keep_the_endpoint_pair() {
+        let ends = EnergyEnds::at_path(0.1, 0.2);
+        let mut cfg = BandConfig::default().with_spring(SpringKind::EnergyWeighted {
+            k_min: 0.5,
+            k_max: 8.0,
+            reference: EnergyReference::HigherEndpoint,
+            ends,
+        });
+        apply_band_patch_bytes(
+            &mut cfg,
+            &empty_root(|message| {
+                let mut spring = message
+                    .init_root::<band_capnp::band_patch::Builder<'_>>()
+                    .init_spring();
+                spring
+                    .reborrow()
+                    .init_kind()
+                    .set_value(band_capnp::SpringKind::EnergyWeighted);
+                spring
+                    .reborrow()
+                    .init_ew_k_min_ev_per_angstrom2()
+                    .set_value(1.0);
+            }),
+        )
+        .expect("kind");
+        assert!(matches!(
+            cfg.spring,
+            SpringKind::EnergyWeighted { k_min, ends: kept, .. }
+                if bits(k_min) == bits(1.0) && kept == ends
+        ));
+        apply_band_patch_bytes(
+            &mut cfg,
+            &empty_root(|message| {
+                message
+                    .init_root::<band_capnp::band_patch::Builder<'_>>()
+                    .init_spring()
+                    .init_ew_k_max_ev_per_angstrom2()
+                    .set_value(9.0);
+            }),
+        )
+        .expect("overlay");
+        assert!(matches!(
+            cfg.spring,
+            SpringKind::EnergyWeighted { k_max, ends: kept, .. }
+                if bits(k_max) == bits(9.0) && kept == ends
+        ));
+        let mut uniform = BandConfig::default();
+        apply_band_patch_bytes(
+            &mut uniform,
+            &empty_root(|message| {
+                let mut spring = message
+                    .init_root::<band_capnp::band_patch::Builder<'_>>()
+                    .init_spring();
+                spring
+                    .reborrow()
+                    .init_kind()
+                    .set_value(band_capnp::SpringKind::EnergyWeighted);
+                spring
+                    .reborrow()
+                    .init_ew_k_min_ev_per_angstrom2()
+                    .set_value(0.5);
+                spring
+                    .reborrow()
+                    .init_ew_k_max_ev_per_angstrom2()
+                    .set_value(8.0);
+            }),
+        )
+        .expect("from uniform");
+        assert!(matches!(
+            uniform.spring,
+            SpringKind::EnergyWeighted {
+                ends: EnergyEnds::Window,
+                ..
+            }
+        ));
     }
 }

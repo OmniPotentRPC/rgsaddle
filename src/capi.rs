@@ -2943,16 +2943,19 @@ mod capnp_conf {
                     k_min,
                     k_max,
                     reference,
+                    ends,
                 },
                 SpringKind::EnergyWeighted {
                     k_min: other_min,
                     k_max: other_max,
                     reference: other_ref,
+                    ends: other_ends,
                 },
             ) => {
                 same_f64(*k_min, *other_min)
                     && same_f64(*k_max, *other_max)
                     && reference == other_ref
+                    && ends == other_ends
             }
             (SpringKind::Weighted { ks }, SpringKind::Weighted { ks: other }) => ks == other,
             _ => false,
