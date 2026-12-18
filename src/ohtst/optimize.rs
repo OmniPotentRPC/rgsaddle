@@ -1095,19 +1095,32 @@ impl<E: HyperplaneSampler> Climb<'_, E> {
                 0.0
             }
         };
-        let zero = |step: f64, error: f64| {
-            step <= self.config.confidence * error || step <= self.config.tolerance
+        // A trust-region-clamped step can be arbitrarily smaller than the
+        // unconstrained Newton step; require both the accepted step and the
+        // gradient at the accepted plane to clear the noise/step criterion.
+        let block_converged = |step: f64, grad: f64, error: f64, curvature: f64| {
+            let step_ok = step <= self.config.confidence * propagated(error, curvature)
+                || step <= self.config.tolerance;
+            let grad_ok = grad <= self.config.confidence * error
+                || (curvature.is_finite()
+                    && curvature > 0.0
+                    && grad <= curvature * self.config.tolerance);
+            step_ok && grad_ok
         };
         let within = self.accepted_step.is_some_and(|step| {
             (!self.layout.translate
-                || zero(
+                || block_converged(
                     step.translation,
-                    propagated(blocks.translation_error, translation_curvature),
+                    blocks.translation,
+                    blocks.translation_error,
+                    translation_curvature,
                 ))
                 && (!self.layout.rotate
-                    || zero(
+                    || block_converged(
                         step.rotation,
-                        propagated(blocks.rotation_error, rotation_curvature),
+                        blocks.rotation,
+                        blocks.rotation_error,
+                        rotation_curvature,
                     ))
         });
         self.streak = if within { self.streak + 1 } else { 0 };
