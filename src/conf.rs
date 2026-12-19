@@ -284,12 +284,7 @@ fn as_count(value: u32, min: u32, field: &str) -> Result<usize, ConfError> {
     as_count_max(value, min, None, field)
 }
 
-fn as_count_max(
-    value: u32,
-    min: u32,
-    max: Option<u32>,
-    field: &str,
-) -> Result<usize, ConfError> {
+fn as_count_max(value: u32, min: u32, max: Option<u32>, field: &str) -> Result<usize, ConfError> {
     if value < min {
         return Err(bad_number(field, &format!("must be at least {min}")));
     }
@@ -2080,10 +2075,7 @@ fn require_refine_ranges(fields: &OciFields) -> Result<(), ConfError> {
     if let Some(tolerance) = fields.lanczos_rel
         && !(tolerance.is_finite() && tolerance > 0.0)
     {
-        return Err(bad_number(
-            "ociNeb.lanczosRelTol",
-            "must be finite and > 0",
-        ));
+        return Err(bad_number("ociNeb.lanczosRelTol", "must be finite and > 0"));
     }
     Ok(())
 }
@@ -3306,7 +3298,6 @@ mod tests {
         ));
     }
 
-
     fn apply_geo(cfg: &mut GeodesicConfig, bytes: &[u8]) -> Result<(), ConfError> {
         let message = read_framed(bytes).expect("read");
         apply_geodesic_patch(
@@ -3357,8 +3348,7 @@ mod tests {
         apply_minmode_patch_bytes(
             &mut minmode,
             &empty_root(|message| {
-                let _root =
-                    message.init_root::<minmode_capnp::saddle_search_patch::Builder<'_>>();
+                let _root = message.init_root::<minmode_capnp::saddle_search_patch::Builder<'_>>();
             }),
         )
         .expect("minmode");
@@ -3376,8 +3366,7 @@ mod tests {
             ..Default::default()
         };
         let bytes = empty_root(|message| {
-            let mut root =
-                message.init_root::<minmode_capnp::saddle_search_patch::Builder<'_>>();
+            let mut root = message.init_root::<minmode_capnp::saddle_search_patch::Builder<'_>>();
             let mut lanczos = root.reborrow().init_lanczos();
             lanczos.reborrow().init_tolerance().set_value(1.0e-4);
             lanczos.reborrow().init_max_iterations().set_value(15u32);
@@ -3405,8 +3394,7 @@ mod tests {
             ..Default::default()
         };
         let bytes = empty_root(|message| {
-            let mut root =
-                message.init_root::<minmode_capnp::saddle_search_patch::Builder<'_>>();
+            let mut root = message.init_root::<minmode_capnp::saddle_search_patch::Builder<'_>>();
             {
                 let mut dimer = root.reborrow().init_dimer();
                 dimer
@@ -3477,7 +3465,11 @@ mod tests {
                 .reborrow()
                 .init_method()
                 .set_value(optimizer_capnp::OptimizerMethod::Lbfgs);
-            optimizer.reborrow().init_lbfgs().init_memory().set_value(12u32);
+            optimizer
+                .reborrow()
+                .init_lbfgs()
+                .init_memory()
+                .set_value(12u32);
         });
         apply_band_patch_bytes(&mut band, &bytes).expect("handoff");
         let refine = band.refine.expect("refine");
@@ -3521,9 +3513,10 @@ mod tests {
         let mut band = BandConfig::default();
         let bytes = empty_root(|message| {
             let root = message.init_root::<band_capnp::band_patch::Builder<'_>>();
-            root.init_optimizer().init_quick_min().init_variant().set_value(
-                optimizer_capnp::QuickMinVariant::EonFixedStep,
-            );
+            root.init_optimizer()
+                .init_quick_min()
+                .init_variant()
+                .set_value(optimizer_capnp::QuickMinVariant::EonFixedStep);
         });
         apply_band_patch_bytes(&mut band, &bytes).expect("variant only");
         assert!(!band.quickmin);
@@ -3538,8 +3531,7 @@ mod tests {
 
         let mut minmode = MinModeConfig::default();
         let bytes = empty_root(|message| {
-            let root =
-                message.init_root::<minmode_capnp::saddle_search_patch::Builder<'_>>();
+            let root = message.init_root::<minmode_capnp::saddle_search_patch::Builder<'_>>();
             root.init_translation_optimizer()
                 .init_quick_min()
                 .init_variant()
@@ -3590,7 +3582,9 @@ mod tests {
             root.reborrow()
                 .init_project_tangent_to_manifold()
                 .set_value(false);
-            root.reborrow().init_max_cart_move_angstrom().set_value(0.07);
+            root.reborrow()
+                .init_max_cart_move_angstrom()
+                .set_value(0.07);
         });
         let message = read_framed(&bytes).expect("read");
         apply_descriptor_metric_patch(
@@ -3681,7 +3675,11 @@ mod tests {
                 .reborrow()
                 .init_method()
                 .set_value(optimizer_capnp::OptimizerMethod::Lbfgs);
-            optimizer.reborrow().init_lbfgs().init_memory().set_value(0u32);
+            optimizer
+                .reborrow()
+                .init_lbfgs()
+                .init_memory()
+                .set_value(0u32);
         });
         assert!(apply_band_patch_bytes(&mut band, &bytes).is_err());
         assert!(matches!(
@@ -3725,16 +3723,14 @@ mod tests {
 
         let mut minmode = MinModeConfig::default();
         let bytes = empty_root(|message| {
-            let root =
-                message.init_root::<minmode_capnp::saddle_search_patch::Builder<'_>>();
+            let root = message.init_root::<minmode_capnp::saddle_search_patch::Builder<'_>>();
             root.init_dimer().init_rotations_max().set_value(0u32);
         });
         assert!(apply_minmode_patch_bytes(&mut minmode, &bytes).is_err());
         assert_eq!(minmode.max_rotations, 20);
 
         let bytes = empty_root(|message| {
-            let root =
-                message.init_root::<minmode_capnp::saddle_search_patch::Builder<'_>>();
+            let root = message.init_root::<minmode_capnp::saddle_search_patch::Builder<'_>>();
             root.init_dimer().init_converged_angle_deg().set_value(0.0);
         });
         apply_minmode_patch_bytes(&mut minmode, &bytes).expect("zero angle");
@@ -3763,8 +3759,7 @@ mod tests {
         let mut oci = OcinebConfig::default();
         let factor = oci.trigger_factor;
         let bytes = empty_root(|message| {
-            let mut root =
-                message.init_root::<refine_capnp::oci_neb_refine_patch::Builder<'_>>();
+            let mut root = message.init_root::<refine_capnp::oci_neb_refine_patch::Builder<'_>>();
             root.reborrow()
                 .init_mode()
                 .set_value(refine_capnp::OciNebMode::PostBandRefinement);
@@ -3788,9 +3783,10 @@ mod tests {
         };
         let bytes = empty_root(|message| {
             let root = message.init_root::<band_capnp::band_patch::Builder<'_>>();
-            root.init_refine().init_oci_neb().init_trigger_relative_factor().set_value(
-                f64::INFINITY,
-            );
+            root.init_refine()
+                .init_oci_neb()
+                .init_trigger_relative_factor()
+                .set_value(f64::INFINITY);
         });
         apply_band_patch_bytes(&mut band, &bytes).expect("inf factor");
         let refine = band.min_mode.expect("refine");

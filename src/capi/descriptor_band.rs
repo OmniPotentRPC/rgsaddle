@@ -1,14 +1,21 @@
 //! C ABI for Riemannian descriptor-space NEB (ABI minor 76).
 
 use std::ffi::c_void;
+use std::mem::size_of;
+use std::panic::AssertUnwindSafe;
+use std::ptr;
 use std::slice;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView2};
 
 use super::{
-    RGSADDLE_ABI_MAJOR, RGSADDLE_ABI_MISMATCH, RGSADDLE_INVALID_PARAMETER, RGSADDLE_OK,
-    RGSADDLE_SURFACE_FAILED, RgsaddleVersion, status_of,
+    RGSADDLE_ABI_MAJOR, RGSADDLE_ABI_MISMATCH, RGSADDLE_INVALID_PARAMETER, RGSADDLE_NON_FINITE,
+    RGSADDLE_OK, RGSADDLE_SOLVER, RGSADDLE_SURFACE_FAILED, RgsaddleVersion, status_of,
 };
+
+/// Minimum ABI minor supporting `RgsaddleDescriptorBandConfig`.
+const DESCRIPTOR_BAND_MIN_MINOR: u32 = 76;
 
 /// C ABI status code alias matching `rgsaddle_status_t` (`int32_t`).
 pub type RgsaddleStatus = i32;
@@ -123,6 +130,67 @@ pub type RgsaddleDescriptorSurfaceFn =
 /// Opaque Riemannian descriptor-space NEB handle.
 pub struct RgsaddleDescriptorBand {
     inner: DescriptorBandSession,
+    stepping: AtomicBool,
+}
+
+struct StepGuard<'a>(&'a AtomicBool);
+
+impl Drop for StepGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn guard_status(body: impl FnOnce() -> RgsaddleStatus) -> RgsaddleStatus {
+    std::panic::catch_unwind(AssertUnwindSafe(body)).unwrap_or(RGSADDLE_SOLVER)
+}
+
+fn checked_band_shape(
+    n_images: i64,
+    n_atoms: i64,
+) -> Result<(usize, usize, usize, usize), RgsaddleStatus> {
+    if n_images < 3 || n_atoms < 1 {
+        return Err(RGSADDLE_INVALID_PARAMETER);
+    }
+    let n_img = usize::try_from(n_images).map_err(|_| RGSADDLE_INVALID_PARAMETER)?;
+    let n_at = usize::try_from(n_atoms).map_err(|_| RGSADDLE_INVALID_PARAMETER)?;
+    let n_dof = n_at.checked_mul(3).ok_or(RGSADDLE_INVALID_PARAMETER)?;
+    let n_elem = n_img.checked_mul(n_dof).ok_or(RGSADDLE_INVALID_PARAMETER)?;
+    let pos_bytes = n_elem
+        .checked_mul(size_of::<f64>())
+        .ok_or(RGSADDLE_INVALID_PARAMETER)?;
+    let z_bytes = n_at
+        .checked_mul(size_of::<u32>())
+        .ok_or(RGSADDLE_INVALID_PARAMETER)?;
+    if pos_bytes > isize::MAX as usize || z_bytes > isize::MAX as usize {
+        return Err(RGSADDLE_INVALID_PARAMETER);
+    }
+    Ok((n_img, n_at, n_dof, n_elem))
+}
+
+fn validate_band_config(c: &RgsaddleDescriptorBandConfig) -> Result<(), RgsaddleStatus> {
+    if c.version.major != RGSADDLE_ABI_MAJOR || c.version.minor < DESCRIPTOR_BAND_MIN_MINOR {
+        return Err(RGSADDLE_ABI_MISMATCH);
+    }
+    if c.flags != 0 {
+        return Err(RGSADDLE_INVALID_PARAMETER);
+    }
+    Ok(())
+}
+
+unsafe fn parse_cell(cell: *const f64) -> Result<Option<Cell>, RgsaddleStatus> {
+    if cell.is_null() {
+        return Ok(None);
+    }
+    let cs = unsafe { slice::from_raw_parts(cell, 9) };
+    if cs.iter().any(|v| !v.is_finite()) {
+        return Err(RGSADDLE_NON_FINITE);
+    }
+    Ok(Some(Cell([
+        [cs[0], cs[1], cs[2]],
+        [cs[3], cs[4], cs[5]],
+        [cs[6], cs[7], cs[8]],
+    ])))
 }
 
 struct CCallbackSurface {
@@ -144,14 +212,33 @@ impl BandSurface for CCallbackSurface {
         gradients: &mut Array2<f64>,
     ) -> Result<(), SaddleError> {
         let (n_img, n_dof) = positions.dim();
+        if n_dof % 3 != 0
+            || energies.len() != n_img
+            || gradients.nrows() != n_img
+            || gradients.ncols() != n_dof
+        {
+            return Err(SaddleError::Shape(
+                "descriptor band surface buffer shape mismatch".into(),
+            ));
+        }
         let n_atoms = n_dof / 3;
+        let Ok(n_img_i64) = i64::try_from(n_img) else {
+            return Err(SaddleError::Shape(
+                "descriptor band image count exceeds i64".into(),
+            ));
+        };
+        let Ok(n_atoms_i64) = i64::try_from(n_atoms) else {
+            return Err(SaddleError::Shape(
+                "descriptor band atom count exceeds i64".into(),
+            ));
+        };
         let flat: Vec<f64> = positions.iter().copied().collect();
         let mut e_buf = vec![0.0; n_img];
         let mut g_buf = vec![0.0; n_img * n_dof];
         let rc = (self.fun)(
             self.user,
-            n_img as i64,
-            n_atoms as i64,
+            n_img_i64,
+            n_atoms_i64,
             flat.as_ptr(),
             e_buf.as_mut_ptr(),
             g_buf.as_mut_ptr(),
@@ -160,6 +247,9 @@ impl BandSurface for CCallbackSurface {
             return Err(SaddleError::Surface(format!(
                 "descriptor band surface callback returned {rc}"
             )));
+        }
+        if e_buf.iter().any(|x| !x.is_finite()) || g_buf.iter().any(|x| !x.is_finite()) {
+            return Err(SaddleError::NonFinite("descriptor band surface callback"));
         }
         for i in 0..n_img {
             energies[i] = e_buf[i];
@@ -210,107 +300,113 @@ pub unsafe extern "C" fn rgsaddle_descriptor_band_create(
     fixed_atoms: *const u8,
     out_band: *mut *mut RgsaddleDescriptorBand,
 ) -> RgsaddleStatus {
-    if cfg.is_null() || spec.is_null() || positions.is_null() || out_band.is_null() {
-        return RGSADDLE_INVALID_PARAMETER;
-    }
-    if n_images < 3 || n_atoms < 1 {
-        return RGSADDLE_INVALID_PARAMETER;
-    }
-    let c = unsafe { &*cfg };
-    if c.version.major != RGSADDLE_ABI_MAJOR {
-        return RGSADDLE_ABI_MISMATCH;
-    }
-    let sp = unsafe { &*spec };
-    let metric = metric_from_c(c);
-    let n_img = n_images as usize;
-    let n_at = n_atoms as usize;
-    let n_dof = 3 * n_at;
-    let pos_slice = unsafe { slice::from_raw_parts(positions, n_img * n_dof) };
-    let Ok(pos_arr) = Array2::from_shape_vec((n_img, n_dof), pos_slice.to_vec()) else {
-        return RGSADDLE_INVALID_PARAMETER;
-    };
-    let z = if atomic_numbers.is_null() {
-        None
-    } else {
-        Some(unsafe { slice::from_raw_parts(atomic_numbers, n_at) }.to_vec())
-    };
-    let mut vocab = z.clone().unwrap_or_else(|| vec![1]);
-    vocab.sort_unstable();
-    vocab.dedup();
-    let agg = if sp.mean_aggregation != 0 {
-        Aggregation::SystemMean
-    } else {
-        Aggregation::PerAtom
-    };
-    let cell_opt = if cell.is_null() {
-        None
-    } else {
-        let cs = unsafe { slice::from_raw_parts(cell, 9) };
-        Some(Cell([
-            [cs[0], cs[1], cs[2]],
-            [cs[3], cs[4], cs[5]],
-            [cs[6], cs[7], cs[8]],
-        ]))
-    };
-    let opt = match sp.kind {
-        RGSADDLE_DESC_SOAP => DescriptorSpaceOptimizer::from_soap(
-            SoapConfig {
-                cutoff: sp.cutoff,
-                max_radial: sp.max_radial as usize,
-                max_angular: sp.max_angular as usize,
-                gaussian_width: sp.gaussian_width,
-                species_vocab: vocab,
-                aggregation: agg,
-                ..Default::default()
-            },
-            metric,
-        ),
-        RGSADDLE_DESC_ACE => DescriptorSpaceOptimizer::from_ace(
-            AceConfig {
-                cutoff: sp.cutoff,
-                max_radial: sp.max_radial as usize,
-                max_angular: sp.max_angular as usize,
-                gaussian_width: sp.gaussian_width,
-                species_vocab: vocab,
-                aggregation: agg,
-                ..Default::default()
-            },
-            metric,
-        ),
-        RGSADDLE_DESC_MORSE_PAIR => DescriptorSpaceOptimizer::from_morse_pair(
-            MorsePairConfig {
-                alpha: sp.morse_alpha,
-                ..Default::default()
-            },
-            metric,
-        ),
-        RGSADDLE_DESC_INV_DIST => {
-            DescriptorSpaceOptimizer::from_inv_dist(InverseDistanceConfig::default(), metric)
+    guard_status(|| {
+        if out_band.is_null() {
+            return RGSADDLE_INVALID_PARAMETER;
         }
-        _ => return RGSADDLE_INVALID_PARAMETER,
-    };
-    let opt = match opt {
-        Ok(o) => o,
-        Err(e) => return status_of(&e),
-    };
-    let mut sess = match opt.build_band(pos_arr, z, cell_opt) {
-        Ok(s) => s
-            .with_lbfgs_history(sp.lbfgs_history as usize)
-            .with_scale_normalized_damping(sp.scale_normalized_damping != 0),
-        Err(e) => return status_of(&e),
-    };
-    if !fixed_atoms.is_null() {
-        let mask_u8 = unsafe { slice::from_raw_parts(fixed_atoms, n_at) };
-        let mask_bool: Vec<bool> = mask_u8.iter().map(|&v| v != 0).collect();
-        sess = match sess.with_frozen_atoms(&mask_bool) {
-            Ok(s) => s,
+        unsafe {
+            *out_band = ptr::null_mut();
+        }
+        if cfg.is_null() || spec.is_null() || positions.is_null() {
+            return RGSADDLE_INVALID_PARAMETER;
+        }
+        let c = unsafe { &*cfg };
+        if let Err(code) = validate_band_config(c) {
+            return code;
+        }
+        let (n_img, n_at, n_dof, n_elem) = match checked_band_shape(n_images, n_atoms) {
+            Ok(shape) => shape,
+            Err(code) => return code,
+        };
+        let sp = unsafe { &*spec };
+        let metric = metric_from_c(c);
+        let pos_slice = unsafe { slice::from_raw_parts(positions, n_elem) };
+        if pos_slice.iter().any(|v| !v.is_finite()) {
+            return RGSADDLE_NON_FINITE;
+        }
+        let Ok(pos_arr) = Array2::from_shape_vec((n_img, n_dof), pos_slice.to_vec()) else {
+            return RGSADDLE_INVALID_PARAMETER;
+        };
+        let z = if atomic_numbers.is_null() {
+            None
+        } else {
+            Some(unsafe { slice::from_raw_parts(atomic_numbers, n_at) }.to_vec())
+        };
+        let mut vocab = z.clone().unwrap_or_else(|| vec![1]);
+        vocab.sort_unstable();
+        vocab.dedup();
+        let agg = if sp.mean_aggregation != 0 {
+            Aggregation::SystemMean
+        } else {
+            Aggregation::PerAtom
+        };
+        let cell_opt = match unsafe { parse_cell(cell) } {
+            Ok(c_opt) => c_opt,
+            Err(code) => return code,
+        };
+        let opt = match sp.kind {
+            RGSADDLE_DESC_SOAP => DescriptorSpaceOptimizer::from_soap(
+                SoapConfig {
+                    cutoff: sp.cutoff,
+                    max_radial: sp.max_radial as usize,
+                    max_angular: sp.max_angular as usize,
+                    gaussian_width: sp.gaussian_width,
+                    species_vocab: vocab,
+                    aggregation: agg,
+                    ..Default::default()
+                },
+                metric,
+            ),
+            RGSADDLE_DESC_ACE => DescriptorSpaceOptimizer::from_ace(
+                AceConfig {
+                    cutoff: sp.cutoff,
+                    max_radial: sp.max_radial as usize,
+                    max_angular: sp.max_angular as usize,
+                    gaussian_width: sp.gaussian_width,
+                    species_vocab: vocab,
+                    aggregation: agg,
+                    ..Default::default()
+                },
+                metric,
+            ),
+            RGSADDLE_DESC_MORSE_PAIR => DescriptorSpaceOptimizer::from_morse_pair(
+                MorsePairConfig {
+                    alpha: sp.morse_alpha,
+                    ..Default::default()
+                },
+                metric,
+            ),
+            RGSADDLE_DESC_INV_DIST => {
+                DescriptorSpaceOptimizer::from_inv_dist(InverseDistanceConfig::default(), metric)
+            }
+            _ => return RGSADDLE_INVALID_PARAMETER,
+        };
+        let opt = match opt {
+            Ok(o) => o,
             Err(e) => return status_of(&e),
         };
-    }
-    unsafe {
-        *out_band = Box::into_raw(Box::new(RgsaddleDescriptorBand { inner: sess }));
-    }
-    RGSADDLE_OK
+        let mut sess = match opt.build_band(pos_arr, z, cell_opt) {
+            Ok(s) => s
+                .with_lbfgs_history(sp.lbfgs_history as usize)
+                .with_scale_normalized_damping(sp.scale_normalized_damping != 0),
+            Err(e) => return status_of(&e),
+        };
+        if !fixed_atoms.is_null() {
+            let mask_u8 = unsafe { slice::from_raw_parts(fixed_atoms, n_at) };
+            let mask_bool: Vec<bool> = mask_u8.iter().map(|&v| v != 0).collect();
+            sess = match sess.with_frozen_atoms(&mask_bool) {
+                Ok(s) => s,
+                Err(e) => return status_of(&e),
+            };
+        }
+        unsafe {
+            *out_band = Box::into_raw(Box::new(RgsaddleDescriptorBand {
+                inner: sess,
+                stepping: AtomicBool::new(false),
+            }));
+        }
+        RGSADDLE_OK
+    })
 }
 
 /// Create a Riemannian descriptor-space NEB session from a framed binary Cap'n Proto
@@ -333,73 +429,64 @@ pub unsafe extern "C" fn rgsaddle_descriptor_band_create_from_capnp(
     cell: *const f64,
     out_band: *mut *mut RgsaddleDescriptorBand,
 ) -> RgsaddleStatus {
-    if cfg.is_null()
-        || capnp_bytes.is_null()
-        || capnp_len == 0
-        || positions.is_null()
-        || out_band.is_null()
-    {
-        return RGSADDLE_INVALID_PARAMETER;
-    }
-    if n_images < 3 || n_atoms < 1 {
-        return RGSADDLE_INVALID_PARAMETER;
-    }
-    let c = unsafe { &*cfg };
-    if c.version.major != RGSADDLE_ABI_MAJOR {
-        return RGSADDLE_ABI_MISMATCH;
-    }
-    let wire = unsafe { slice::from_raw_parts(capnp_bytes, capnp_len) };
-    let metric = DescriptorMetricConfig {
-        damping: c.damping,
-        manifold_tangent_projection: c.manifold_tangent_projection != 0,
-        energy_weighted_springs: c.energy_weighted_springs != 0,
-        spring_k: c.spring_k,
-        k_min: c.k_min,
-        k_max: c.k_max,
-        climbing_image: c.climbing_image != 0,
-        ci_trigger_force: c.ci_trigger_force,
-        trust_radius: c.trust_radius,
-        max_move: c.max_move,
-        force_tol: c.force_tol,
-        remove_translation: c.remove_translation != 0,
-        step_size: c.step_size,
-        ..DescriptorMetricConfig::default()
-    };
-    let n_img = n_images as usize;
-    let n_at = n_atoms as usize;
-    let n_dof = 3 * n_at;
-    let pos_slice = unsafe { slice::from_raw_parts(positions, n_img * n_dof) };
-    let Ok(pos_arr) = Array2::from_shape_vec((n_img, n_dof), pos_slice.to_vec()) else {
-        return RGSADDLE_INVALID_PARAMETER;
-    };
-    let z = if atomic_numbers.is_null() {
-        None
-    } else {
-        Some(unsafe { slice::from_raw_parts(atomic_numbers, n_at) }.to_vec())
-    };
-    let cell_opt = if cell.is_null() {
-        None
-    } else {
-        let cs = unsafe { slice::from_raw_parts(cell, 9) };
-        Some(Cell([
-            [cs[0], cs[1], cs[2]],
-            [cs[3], cs[4], cs[5]],
-            [cs[6], cs[7], cs[8]],
-        ]))
-    };
-    let opt = match DescriptorSpaceOptimizer::from_capnp_bytes(wire, metric) {
-        Ok(o) => o,
-        Err(e) => return status_of(&e),
-    };
-    match opt.build_band(pos_arr, z, cell_opt) {
-        Ok(sess) => {
-            unsafe {
-                *out_band = Box::into_raw(Box::new(RgsaddleDescriptorBand { inner: sess }));
-            }
-            RGSADDLE_OK
+    guard_status(|| {
+        if out_band.is_null() {
+            return RGSADDLE_INVALID_PARAMETER;
         }
-        Err(e) => status_of(&e),
-    }
+        unsafe {
+            *out_band = ptr::null_mut();
+        }
+        if cfg.is_null()
+            || capnp_bytes.is_null()
+            || capnp_len == 0
+            || capnp_len > isize::MAX as usize
+            || positions.is_null()
+        {
+            return RGSADDLE_INVALID_PARAMETER;
+        }
+        let c = unsafe { &*cfg };
+        if let Err(code) = validate_band_config(c) {
+            return code;
+        }
+        let (n_img, n_at, n_dof, n_elem) = match checked_band_shape(n_images, n_atoms) {
+            Ok(shape) => shape,
+            Err(code) => return code,
+        };
+        let wire = unsafe { slice::from_raw_parts(capnp_bytes, capnp_len) };
+        let metric = metric_from_c(c);
+        let pos_slice = unsafe { slice::from_raw_parts(positions, n_elem) };
+        if pos_slice.iter().any(|v| !v.is_finite()) {
+            return RGSADDLE_NON_FINITE;
+        }
+        let Ok(pos_arr) = Array2::from_shape_vec((n_img, n_dof), pos_slice.to_vec()) else {
+            return RGSADDLE_INVALID_PARAMETER;
+        };
+        let z = if atomic_numbers.is_null() {
+            None
+        } else {
+            Some(unsafe { slice::from_raw_parts(atomic_numbers, n_at) }.to_vec())
+        };
+        let cell_opt = match unsafe { parse_cell(cell) } {
+            Ok(c_opt) => c_opt,
+            Err(code) => return code,
+        };
+        let opt = match DescriptorSpaceOptimizer::from_capnp_bytes(wire, metric) {
+            Ok(o) => o,
+            Err(e) => return status_of(&e),
+        };
+        match opt.build_band(pos_arr, z, cell_opt) {
+            Ok(sess) => {
+                unsafe {
+                    *out_band = Box::into_raw(Box::new(RgsaddleDescriptorBand {
+                        inner: sess,
+                        stepping: AtomicBool::new(false),
+                    }));
+                }
+                RGSADDLE_OK
+            }
+            Err(e) => status_of(&e),
+        }
+    })
 }
 
 /// Take one Riemannian descriptor-space NEB step on `band`.
@@ -407,7 +494,8 @@ pub unsafe extern "C" fn rgsaddle_descriptor_band_create_from_capnp(
 /// # Safety
 ///
 /// `band` must be a live handle returned by [`rgsaddle_descriptor_band_create`]
-/// (or `rgsaddle_descriptor_band_create_from_ini` under the `descriptor` feature).
+/// (or `rgsaddle_descriptor_band_create_from_capnp` under the `descriptor` feature).
+/// The surface callback must not destroy `band` or re-enter this function on the same handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rgsaddle_descriptor_band_step(
     band: *mut RgsaddleDescriptorBand,
@@ -415,33 +503,40 @@ pub unsafe extern "C" fn rgsaddle_descriptor_band_step(
     user: *mut c_void,
     out_report: *mut RgsaddleDescriptorBandReport,
 ) -> RgsaddleStatus {
-    if band.is_null() || out_report.is_null() {
-        return RGSADDLE_INVALID_PARAMETER;
-    }
-    let Some(fun) = surface else {
-        return RGSADDLE_SURFACE_FAILED;
-    };
-    let sess = unsafe { &mut (*band).inner };
-    let surf = CCallbackSurface { fun, user };
-    match sess.step(&surf) {
-        Ok(rep) => {
-            unsafe {
-                *out_report = RgsaddleDescriptorBandReport {
-                    version: RgsaddleVersion {
-                        major: RGSADDLE_ABI_MAJOR,
-                        minor: super::RGSADDLE_ABI_MINOR,
-                    },
-                    steps: rep.steps as i64,
-                    max_force: rep.max_force,
-                    climbing_index: rep.climbing_index.map_or(-1, |idx| idx as i64),
-                    converged: u8::from(rep.converged),
-                    _pad0: [0; 7],
-                };
-            }
-            RGSADDLE_OK
+    guard_status(|| {
+        if band.is_null() || out_report.is_null() {
+            return RGSADDLE_INVALID_PARAMETER;
         }
-        Err(e) => status_of(&e),
-    }
+        let Some(fun) = surface else {
+            return RGSADDLE_SURFACE_FAILED;
+        };
+        let stepping = unsafe { &*ptr::addr_of!((*band).stepping) };
+        if stepping.swap(true, Ordering::AcqRel) {
+            return RGSADDLE_INVALID_PARAMETER;
+        }
+        let _reentry = StepGuard(stepping);
+        let sess = unsafe { &mut *ptr::addr_of_mut!((*band).inner) };
+        let surf = CCallbackSurface { fun, user };
+        match sess.step(&surf) {
+            Ok(rep) => {
+                unsafe {
+                    *out_report = RgsaddleDescriptorBandReport {
+                        version: RgsaddleVersion {
+                            major: RGSADDLE_ABI_MAJOR,
+                            minor: super::RGSADDLE_ABI_MINOR,
+                        },
+                        steps: rep.steps as i64,
+                        max_force: rep.max_force,
+                        climbing_index: rep.climbing_index.map_or(-1, |idx| idx as i64),
+                        converged: u8::from(rep.converged),
+                        _pad0: [0; 7],
+                    };
+                }
+                RGSADDLE_OK
+            }
+            Err(e) => status_of(&e),
+        }
+    })
 }
 
 /// Copy current band positions (`n_images * 3 * n_atoms`) into `out_positions`.
@@ -455,18 +550,23 @@ pub unsafe extern "C" fn rgsaddle_descriptor_band_positions(
     out_positions: *mut f64,
     len: usize,
 ) -> RgsaddleStatus {
-    if band.is_null() || out_positions.is_null() {
-        return RGSADDLE_INVALID_PARAMETER;
-    }
-    let pos = unsafe { (*band).inner.positions() };
-    if len != pos.len() {
-        return RGSADDLE_INVALID_PARAMETER;
-    }
-    let dst = unsafe { slice::from_raw_parts_mut(out_positions, len) };
-    for (d, s) in dst.iter_mut().zip(pos.iter()) {
-        *d = *s;
-    }
-    RGSADDLE_OK
+    guard_status(|| {
+        if band.is_null() || out_positions.is_null() {
+            return RGSADDLE_INVALID_PARAMETER;
+        }
+        if unsafe { (&*ptr::addr_of!((*band).stepping)).load(Ordering::Acquire) } {
+            return RGSADDLE_INVALID_PARAMETER;
+        }
+        let pos = unsafe { (&*ptr::addr_of!((*band).inner)).positions() };
+        if len != pos.len() {
+            return RGSADDLE_INVALID_PARAMETER;
+        }
+        let dst = unsafe { slice::from_raw_parts_mut(out_positions, len) };
+        for (d, s) in dst.iter_mut().zip(pos.iter()) {
+            *d = *s;
+        }
+        RGSADDLE_OK
+    })
 }
 
 /// Copy most recent band energies (`n_images`) into `out_energies`.
@@ -480,16 +580,21 @@ pub unsafe extern "C" fn rgsaddle_descriptor_band_energies(
     out_energies: *mut f64,
     len: usize,
 ) -> RgsaddleStatus {
-    if band.is_null() || out_energies.is_null() {
-        return RGSADDLE_INVALID_PARAMETER;
-    }
-    let ene = unsafe { (*band).inner.energies() };
-    if len != ene.len() {
-        return RGSADDLE_INVALID_PARAMETER;
-    }
-    let dst = unsafe { slice::from_raw_parts_mut(out_energies, len) };
-    dst.copy_from_slice(ene);
-    RGSADDLE_OK
+    guard_status(|| {
+        if band.is_null() || out_energies.is_null() {
+            return RGSADDLE_INVALID_PARAMETER;
+        }
+        if unsafe { (&*ptr::addr_of!((*band).stepping)).load(Ordering::Acquire) } {
+            return RGSADDLE_INVALID_PARAMETER;
+        }
+        let ene = unsafe { (&*ptr::addr_of!((*band).inner)).energies() };
+        if len != ene.len() {
+            return RGSADDLE_INVALID_PARAMETER;
+        }
+        let dst = unsafe { slice::from_raw_parts_mut(out_energies, len) };
+        dst.copy_from_slice(ene);
+        RGSADDLE_OK
+    })
 }
 
 /// Destroy a descriptor-space NEB handle (`NULL` is a no-op).
@@ -497,10 +602,12 @@ pub unsafe extern "C" fn rgsaddle_descriptor_band_energies(
 /// # Safety
 ///
 /// `band` must be `NULL` or a live handle from [`rgsaddle_descriptor_band_create`]
-/// (or `rgsaddle_descriptor_band_create_from_ini` under the `descriptor` feature).
+/// (or `rgsaddle_descriptor_band_create_from_capnp` under the `descriptor` feature).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rgsaddle_descriptor_band_free(band: *mut RgsaddleDescriptorBand) {
-    if !band.is_null() {
-        drop(unsafe { Box::from_raw(band) });
-    }
+    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if !band.is_null() {
+            drop(unsafe { Box::from_raw(band) });
+        }
+    }));
 }

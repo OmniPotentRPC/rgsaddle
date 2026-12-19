@@ -9,6 +9,10 @@ permissions:
   contents: write
   pull-requests: write
 
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   refresh-stats:
     name: Fetch public adoption metrics
@@ -35,8 +39,12 @@ jobs:
             echo "No stats changes to commit."
             exit 0
           fi
+          base="$(git branch --show-current)"
           git checkout -B chore/update-stats
           git commit -m "chore(stats): refresh public adoption metrics"
           git push -f origin chore/update-stats
-          gh pr list --head chore/update-stats --state open --json number --jq '.[0].number' | grep -q . || \
-            gh pr create --base main --head chore/update-stats --title "chore(stats): refresh public adoption metrics" --body "Automated weekly Meerkat adoption statistics refresh."
+          if [ -z "$(gh pr list --head chore/update-stats --state open --json number --jq '.[0].number // empty')" ]; then
+            gh pr create --base "${base}" --head chore/update-stats \
+              --title "chore(stats): refresh public adoption metrics" \
+              --body "Automated weekly Meerkat adoption statistics refresh."
+          fi

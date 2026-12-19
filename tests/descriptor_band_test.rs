@@ -351,3 +351,292 @@ fn capi_descriptor_band_round_trip() {
     );
     unsafe { rgsaddle_descriptor_band_free(band) };
 }
+
+#[cfg(feature = "capi")]
+#[test]
+fn capi_descriptor_band_rejects_overflow_abi_flags_and_non_finite_surface() {
+    use rgsaddle::capi::{
+        RGSADDLE_ABI_MAJOR, RGSADDLE_ABI_MINOR, RGSADDLE_ABI_MISMATCH, RGSADDLE_DESC_MORSE_PAIR,
+        RGSADDLE_INVALID_PARAMETER, RGSADDLE_NON_FINITE, RGSADDLE_OK, RgsaddleDescriptorBand,
+        RgsaddleDescriptorBandConfig, RgsaddleDescriptorBandReport, RgsaddleDescriptorSpec,
+        RgsaddleVersion, rgsaddle_descriptor_band_create,
+        rgsaddle_descriptor_band_create_from_capnp, rgsaddle_descriptor_band_free,
+        rgsaddle_descriptor_band_positions, rgsaddle_descriptor_band_step,
+    };
+    use std::ffi::c_void;
+
+    let base_cfg = RgsaddleDescriptorBandConfig {
+        version: RgsaddleVersion {
+            major: RGSADDLE_ABI_MAJOR,
+            minor: RGSADDLE_ABI_MINOR,
+        },
+        flags: 0,
+        damping: 1e-3,
+        spring_k: 5.0,
+        k_min: 1.0,
+        k_max: 10.0,
+        ci_trigger_force: 1.0,
+        trust_radius: 0.25,
+        max_move: 0.08,
+        force_tol: 5e-3,
+        step_size: 0.02,
+        manifold_tangent_projection: 1,
+        energy_weighted_springs: 1,
+        climbing_image: 1,
+        remove_translation: 0,
+        _pad0: [0; 4],
+    };
+    let spec = RgsaddleDescriptorSpec {
+        kind: RGSADDLE_DESC_MORSE_PAIR,
+        max_radial: 3,
+        max_angular: 2,
+        lbfgs_history: 10,
+        cutoff: 5.0,
+        gaussian_width: 0.35,
+        morse_alpha: 1.5,
+        scale_normalized_damping: 1,
+        mean_aggregation: 0,
+        _pad0: [0; 6],
+    };
+    let dummy_pos = [0.0_f64; 27];
+    let dummy_wire = [0u8; 8];
+
+    // 1. Overflow / > isize::MAX atom counts must fail cleanly without touching invalid memory.
+    for bad_atoms in [128_102_389_400_760_776_i64, 6_148_914_691_236_517_206_i64] {
+        let mut band = std::ptr::dangling_mut();
+        let rc = unsafe {
+            rgsaddle_descriptor_band_create(
+                &base_cfg,
+                &spec,
+                3,
+                bad_atoms,
+                dummy_pos.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                &mut band,
+            )
+        };
+        assert_eq!(rc, RGSADDLE_INVALID_PARAMETER);
+        assert!(band.is_null(), "failed create must null out_band");
+
+        let mut band_capnp = std::ptr::dangling_mut();
+        let rc_capnp = unsafe {
+            rgsaddle_descriptor_band_create_from_capnp(
+                &base_cfg,
+                dummy_wire.as_ptr(),
+                dummy_wire.len(),
+                3,
+                bad_atoms,
+                dummy_pos.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                &mut band_capnp,
+            )
+        };
+        assert_eq!(rc_capnp, RGSADDLE_INVALID_PARAMETER);
+        assert!(band_capnp.is_null());
+    }
+
+    // 2. capnp_len > isize::MAX must fail before slice::from_raw_parts.
+    let mut band_big_wire = std::ptr::dangling_mut();
+    assert_eq!(
+        unsafe {
+            rgsaddle_descriptor_band_create_from_capnp(
+                &base_cfg,
+                dummy_wire.as_ptr(),
+                usize::MAX,
+                3,
+                3,
+                dummy_pos.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                &mut band_big_wire,
+            )
+        },
+        RGSADDLE_INVALID_PARAMETER
+    );
+    assert!(band_big_wire.is_null());
+
+    // 3. Old ABI minor (< 76) and non-zero flags must be rejected.
+    let mut old_minor_cfg = base_cfg;
+    old_minor_cfg.version.minor = 75;
+    let mut band_old = std::ptr::dangling_mut();
+    assert_eq!(
+        unsafe {
+            rgsaddle_descriptor_band_create(
+                &old_minor_cfg,
+                &spec,
+                3,
+                3,
+                dummy_pos.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                &mut band_old,
+            )
+        },
+        RGSADDLE_ABI_MISMATCH
+    );
+    assert!(band_old.is_null());
+
+    let mut bad_flags_cfg = base_cfg;
+    bad_flags_cfg.flags = 1;
+    let mut band_flags = std::ptr::dangling_mut();
+    assert_eq!(
+        unsafe {
+            rgsaddle_descriptor_band_create(
+                &bad_flags_cfg,
+                &spec,
+                3,
+                3,
+                dummy_pos.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                &mut band_flags,
+            )
+        },
+        RGSADDLE_INVALID_PARAMETER
+    );
+    assert!(band_flags.is_null());
+
+    // 4. Non-finite surface callback output must return RGSADDLE_NON_FINITE cleanly.
+    extern "C" fn nan_cb(
+        _user: *mut c_void,
+        n_img: i64,
+        n_atoms: i64,
+        _pos: *const f64,
+        e_out: *mut f64,
+        g_out: *mut f64,
+    ) -> i32 {
+        let ni = n_img as usize;
+        let ndof = (3 * n_atoms) as usize;
+        unsafe {
+            std::slice::from_raw_parts_mut(e_out, ni).fill(f64::NAN);
+            std::slice::from_raw_parts_mut(g_out, ni * ndof).fill(0.0);
+        }
+        0
+    }
+
+    let n_img = 5usize;
+    let mut init = vec![0.0; n_img * 9];
+    for i in 0..n_img {
+        let theta = std::f64::consts::PI * (1.0 - (i as f64) / ((n_img - 1) as f64));
+        init[i * 9] = 0.58 + 1.65 * theta.cos();
+        init[i * 9 + 1] = 1.65 * theta.sin() + 0.15 * theta.sin().powi(2);
+        init[i * 9 + 6] = 1.16;
+    }
+    let z = [1u32, 6, 7];
+    let mut band = std::ptr::null_mut();
+    assert_eq!(
+        unsafe {
+            rgsaddle_descriptor_band_create(
+                &base_cfg,
+                &spec,
+                n_img as i64,
+                3,
+                init.as_ptr(),
+                z.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                &mut band,
+            )
+        },
+        RGSADDLE_OK
+    );
+    let mut rep = RgsaddleDescriptorBandReport {
+        version: RgsaddleVersion { major: 0, minor: 0 },
+        steps: 0,
+        max_force: 0.0,
+        climbing_index: -1,
+        converged: 0,
+        _pad0: [0; 7],
+    };
+    let st = unsafe {
+        rgsaddle_descriptor_band_step(band, Some(nan_cb), std::ptr::null_mut(), &mut rep)
+    };
+    assert_eq!(st, RGSADDLE_NON_FINITE);
+
+    // 5. Non-finite initial positions must return RGSADDLE_NON_FINITE before creating a band.
+    let mut nan_pos = init.clone();
+    nan_pos[0] = f64::NAN;
+    let mut band_nan = std::ptr::dangling_mut();
+    assert_eq!(
+        unsafe {
+            rgsaddle_descriptor_band_create(
+                &base_cfg,
+                &spec,
+                n_img as i64,
+                3,
+                nan_pos.as_ptr(),
+                z.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                &mut band_nan,
+            )
+        },
+        RGSADDLE_NON_FINITE
+    );
+    assert!(band_nan.is_null());
+
+    // 6. Re-entrant callback invoking step or positions on the active handle must fail cleanly.
+    struct ReentryState {
+        band: *mut RgsaddleDescriptorBand,
+        step_rc: i32,
+        pos_rc: i32,
+    }
+    extern "C" fn reentry_cb(
+        user: *mut c_void,
+        n_img: i64,
+        n_atoms: i64,
+        _pos: *const f64,
+        e_out: *mut f64,
+        g_out: *mut f64,
+    ) -> i32 {
+        let state = unsafe { &mut *(user as *mut ReentryState) };
+        let mut nested_rep = RgsaddleDescriptorBandReport {
+            version: RgsaddleVersion { major: 0, minor: 0 },
+            steps: 0,
+            max_force: 0.0,
+            climbing_index: -1,
+            converged: 0,
+            _pad0: [0; 7],
+        };
+        state.step_rc = unsafe {
+            rgsaddle_descriptor_band_step(
+                state.band,
+                Some(nan_cb),
+                std::ptr::null_mut(),
+                &mut nested_rep,
+            )
+        };
+        let mut buf = vec![0.0; (n_img as usize) * (3 * n_atoms as usize)];
+        state.pos_rc =
+            unsafe { rgsaddle_descriptor_band_positions(state.band, buf.as_mut_ptr(), buf.len()) };
+        unsafe {
+            std::slice::from_raw_parts_mut(e_out, n_img as usize).fill(0.0);
+            std::slice::from_raw_parts_mut(g_out, (n_img as usize) * (3 * n_atoms as usize))
+                .fill(0.0);
+        }
+        0
+    }
+    let mut reentry = ReentryState {
+        band,
+        step_rc: 0,
+        pos_rc: 0,
+    };
+    let st_re = unsafe {
+        rgsaddle_descriptor_band_step(
+            band,
+            Some(reentry_cb),
+            (&mut reentry as *mut ReentryState).cast::<c_void>(),
+            &mut rep,
+        )
+    };
+    assert_eq!(st_re, RGSADDLE_OK);
+    assert_eq!(reentry.step_rc, RGSADDLE_INVALID_PARAMETER);
+    assert_eq!(reentry.pos_rc, RGSADDLE_INVALID_PARAMETER);
+
+    unsafe { rgsaddle_descriptor_band_free(band) };
+}
