@@ -1813,6 +1813,48 @@ impl DescriptorBandSession {
         self.positions.nrows()
     }
 
+    /// Move interior image `image` to `position` (length `3 * n_atoms`).
+    ///
+    /// Frozen coordinates keep their values. The cached band evaluation and
+    /// the optimizer history are dropped, since both refer to the geometry
+    /// that was replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaddleError::Shape`] for an endpoint, an index past the band
+    /// or a position of the wrong length, and [`SaddleError::NonFinite`] for
+    /// a NaN or infinite coordinate.
+    pub fn set_image(
+        &mut self,
+        image: usize,
+        position: ArrayView1<'_, f64>,
+    ) -> Result<(), SaddleError> {
+        let (n_images, n_dof) = self.positions.dim();
+        if image == 0 || image + 1 >= n_images {
+            return Err(SaddleError::Shape(
+                "set_image moves interior images only".into(),
+            ));
+        }
+        if position.len() != n_dof {
+            return Err(SaddleError::Shape(format!(
+                "set_image needs {n_dof} coordinates, got {}",
+                position.len()
+            )));
+        }
+        if position.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("set_image position"));
+        }
+        for c in 0..n_dof {
+            if !self.state.frozen_coordinates[c] {
+                self.positions[[image, c]] = position[c];
+            }
+        }
+        *lock_guard(&self.state.last_eval) = None;
+        self.solver =
+            build_descriptor_solver(&self.state.config, &self.method, (n_images - 2) * n_dof);
+        Ok(())
+    }
+
     fn interior_flat(&self) -> Array1<f64> {
         let (n_images, n_dof) = self.positions.dim();
         let n_int = n_images - 2;
@@ -2516,6 +2558,81 @@ mod tests {
         assert!(
             (peak_e - 1.5).abs() < 2e-2,
             "climbing image missed analytical saddle energy 1.5: got {peak_e}"
+        );
+    }
+
+    impl crate::minmode::PointSurface for HcnIsomerSurface {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            let row = x.to_owned().insert_axis(ndarray::Axis(0));
+            let mut energy = Array1::<f64>::zeros(1);
+            let mut gradient = Array2::<f64>::zeros((1, x.len()));
+            BandSurface::eval(self, row.view(), &mut energy, &mut gradient)?;
+            Ok((energy[0], gradient.row(0).to_owned()))
+        }
+    }
+
+    fn hcn_soap_optimizer() -> (DescriptorSpaceOptimizer, Array2<f64>) {
+        let soap_cfg = SoapConfig {
+            cutoff: 5.0,
+            max_radial: 3,
+            max_angular: 2,
+            gaussian_width: 0.35,
+            species_vocab: vec![1, 6, 7],
+            aggregation: rgdesc_core::Aggregation::PerAtom,
+            ..Default::default()
+        };
+        let metric = DescriptorMetricConfig {
+            damping: 0.0,
+            energy_weighted_springs: true,
+            climbing_image: true,
+            ci_trigger_force: 1.0,
+            force_tol: 5e-3,
+            max_move: 0.08,
+            step_size: 0.02,
+            remove_translation: false,
+            ..Default::default()
+        };
+        let n_img = 7usize;
+        let mut init = Array2::<f64>::zeros((n_img, 9));
+        for i in 0..n_img {
+            let theta = std::f64::consts::PI * (1.0 - (i as f64) / ((n_img - 1) as f64));
+            init[[i, 0]] = 0.58 + 1.65 * theta.cos();
+            init[[i, 1]] = 1.65 * theta.sin() + 0.25 * (theta.sin()).powi(2);
+            init[[i, 6]] = 1.16;
+        }
+        (
+            DescriptorSpaceOptimizer::from_soap(soap_cfg, metric).unwrap(),
+            init,
+        )
+    }
+
+    #[test]
+    fn metric_ocineb_reaches_the_hcn_saddle() {
+        use crate::descriptor_ocineb::{DescriptorOcinebConfig, DescriptorOcinebSession};
+        use crate::ocineb::OcinebStatus;
+
+        let (opt, init) = hcn_soap_optimizer();
+        let z = Some(vec![1u32, 6, 7]);
+        let band = opt.build_band(init, z.clone(), None).unwrap();
+        let chart = opt.chart(3, z, None).unwrap();
+        let config = DescriptorOcinebConfig::default().with_force_tol(5e-3);
+        let mut session = DescriptorOcinebSession::new(band, chart, config).unwrap();
+        let report = session.run(&HcnIsomerSurface, 800).unwrap();
+        assert_eq!(
+            report.status,
+            OcinebStatus::Converged,
+            "metric OCI-NEB did not converge: max_force={}, steps={}",
+            report.max_force,
+            report.iteration
+        );
+        let peak = session
+            .energies()
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (peak - 1.5).abs() < 2e-2,
+            "the climbing image missed the saddle energy 1.5: got {peak}"
         );
     }
 

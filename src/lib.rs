@@ -80,6 +80,8 @@ pub mod conf;
 pub mod connect;
 #[cfg(feature = "descriptor-core")]
 pub mod descriptor_band;
+#[cfg(feature = "descriptor-core")]
+pub mod descriptor_ocineb;
 pub mod direction_cover;
 pub mod elastic_dipole;
 pub mod error;
