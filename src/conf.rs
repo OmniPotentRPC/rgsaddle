@@ -5,12 +5,18 @@
 //! is `1e-3`, not `0.01`; IDPP stops at 5000 iterations, not 300). Each apply
 //! function starts from the caller's config and writes a field only when the
 //! patch union is `value`. An empty patch is a no-op.
+//!
+//! A failed apply restores the caller struct. A set number must be finite and
+//! inside the range the destination config accepts. `+inf` remains valid for a
+//! climbing-image trigger and for `MinModeRefine.trigger_factor`.
 
 use capnp::message::ReaderOptions;
 use capnp::serialize::{self, OwnedSegments};
 use rgmin::{FireKind, Method};
 
 use crate::band::{BandConfig, CiConfig, MinModeRefine, StepRefine};
+#[cfg(feature = "descriptor-core")]
+use crate::descriptor_band::DescriptorMetricConfig;
 use crate::geodesic::GeodesicConfig;
 use crate::idpp::IdppConfig;
 use crate::minmode::{FiniteDifference, MinModeConfig, MinModeKind};
@@ -27,6 +33,8 @@ pub use rgconf::{
 const TRAVERSAL_LIMIT_IN_WORDS: usize = 8 * 1024 * 1024;
 const NESTING_LIMIT: i32 = 64;
 const LBFGS_MEMORY: usize = 20;
+const LBFGS_MEMORY_MAX: u32 = 500;
+const MAX_SEGMENT_WEIGHTS: u32 = 1000;
 const DEG_TO_RAD: f64 = std::f64::consts::PI / 180.0;
 
 macro_rules! opt_which {
@@ -162,13 +170,75 @@ fn optimizer_method_is_set(
     .is_some())
 }
 
+fn commit_or_restore<T: Clone>(
+    cfg: &mut T,
+    body: impl FnOnce(&mut T) -> Result<(), ConfError>,
+) -> Result<(), ConfError> {
+    let saved = cfg.clone();
+    match body(cfg) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            *cfg = saved;
+            Err(err)
+        }
+    }
+}
+
+fn bad_number(field: &str, detail: &str) -> ConfError {
+    ConfError::Validation(format!("rgconf field `{field}` {detail}"))
+}
+
 fn check_f64(value: Option<f64>, field: &str) -> Result<Option<f64>, ConfError> {
     if let Some(value) = value
-        && value.is_nan()
+        && !value.is_finite()
     {
-        return Err(ConfError::Validation(format!(
-            "rgconf field `{field}` is NaN"
-        )));
+        return Err(bad_number(field, "must be finite"));
+    }
+    Ok(value)
+}
+
+fn check_nonnegative(value: Option<f64>, field: &str) -> Result<Option<f64>, ConfError> {
+    if let Some(value) = value
+        && !(value.is_finite() && value >= 0.0)
+    {
+        return Err(bad_number(field, "must be finite and >= 0"));
+    }
+    Ok(value)
+}
+
+fn check_positive(value: Option<f64>, field: &str) -> Result<Option<f64>, ConfError> {
+    if let Some(value) = value
+        && !(value.is_finite() && value > 0.0)
+    {
+        return Err(bad_number(field, "must be finite and > 0"));
+    }
+    Ok(value)
+}
+
+/// `+inf` is the climbing-image and min-mode "arm immediately" sentinel.
+fn check_pos_inf_ok(value: Option<f64>, field: &str) -> Result<Option<f64>, ConfError> {
+    if let Some(value) = value
+        && !((value.is_finite() && value >= 0.0) || value == f64::INFINITY)
+    {
+        return Err(bad_number(field, "must be >= 0 or +inf"));
+    }
+    Ok(value)
+}
+
+fn check_lower_ratio(value: Option<f64>, field: &str) -> Result<Option<f64>, ConfError> {
+    if let Some(value) = value
+        && !(value.is_finite() && value > 0.0 && value <= 1.0)
+    {
+        return Err(bad_number(field, "must be finite and in (0, 1]"));
+    }
+    Ok(value)
+}
+
+fn check_upper_ratio(value: Option<f64>, field: &str) -> Result<Option<f64>, ConfError> {
+    if let Some(value) = value
+        && !(value.is_finite() && value >= 1.0)
+    {
+        return Err(bad_number(field, "must be finite and >= 1"));
     }
     Ok(value)
 }
@@ -210,6 +280,35 @@ fn as_usize(value: u32, field: &str) -> Result<usize, ConfError> {
         .map_err(|_| ConfError::Validation(format!("rgconf field `{field}` does not fit usize")))
 }
 
+fn as_count(value: u32, min: u32, field: &str) -> Result<usize, ConfError> {
+    as_count_max(value, min, None, field)
+}
+
+fn as_count_max(
+    value: u32,
+    min: u32,
+    max: Option<u32>,
+    field: &str,
+) -> Result<usize, ConfError> {
+    if value < min {
+        return Err(bad_number(field, &format!("must be at least {min}")));
+    }
+    if let Some(max) = max
+        && value > max
+    {
+        return Err(bad_number(field, &format!("must be at most {max}")));
+    }
+    as_usize(value, field)
+}
+
+fn as_even_count(value: u32, min: u32, field: &str) -> Result<usize, ConfError> {
+    let count = as_count(value, min, field)?;
+    if count % 2 != 0 {
+        return Err(bad_number(field, "must be even"));
+    }
+    Ok(count)
+}
+
 fn require_linf(norm: convergence_capnp::ForceNorm) -> Result<(), ConfError> {
     match norm {
         convergence_capnp::ForceNorm::MaxComponentLinf => Ok(()),
@@ -228,9 +327,16 @@ fn require_linf(norm: convergence_capnp::ForceNorm) -> Result<(), ConfError> {
 /// # Errors
 ///
 /// Returns [`ConfError::Validation`] when a set field has no rgsaddle control,
-/// when two set fields disagree, or when a float is NaN. Returns [`ConfError::Capnp`]
+/// when two set fields disagree, or when a set number is non-finite or out of range. Returns [`ConfError::Capnp`]
 /// or [`ConfError::NotInSchema`] when the reader is not a `BandPatch`.
 pub fn apply_band_patch(
+    cfg: &mut BandConfig,
+    patch: band_capnp::band_patch::Reader<'_>,
+) -> Result<(), ConfError> {
+    commit_or_restore(cfg, |cfg| apply_band_patch_in_place(cfg, patch))
+}
+
+fn apply_band_patch_in_place(
     cfg: &mut BandConfig,
     patch: band_capnp::band_patch::Reader<'_>,
 ) -> Result<(), ConfError> {
@@ -302,6 +408,9 @@ pub fn apply_band_patch(
         if let Some(max_move) = effect.max_move {
             cfg.max_move = max_move;
         }
+        if let Some(options) = effect.quickmin_options {
+            cfg.quickmin_options = options;
+        }
     }
     if let Some(force_tol) = force_tol {
         cfg.force_tol = force_tol;
@@ -345,6 +454,13 @@ pub fn apply_minmode_patch(
     cfg: &mut MinModeConfig,
     patch: minmode_capnp::saddle_search_patch::Reader<'_>,
 ) -> Result<(), ConfError> {
+    commit_or_restore(cfg, |cfg| apply_minmode_patch_in_place(cfg, patch))
+}
+
+fn apply_minmode_patch_in_place(
+    cfg: &mut MinModeConfig,
+    patch: minmode_capnp::saddle_search_patch::Reader<'_>,
+) -> Result<(), ConfError> {
     reject_saddle_extras(patch)?;
 
     if let Some(kind) = opt_enum!(
@@ -384,7 +500,7 @@ pub fn apply_minmode_patch(
         cfg.difference = scheme;
     }
     if let Some(rotations) = rotations {
-        cfg.max_rotations = as_usize(rotations, "max_rotations")?;
+        cfg.max_rotations = as_count(rotations, 1, "max_rotations")?;
     }
 
     let mut force_tol = None;
@@ -393,6 +509,9 @@ pub fn apply_minmode_patch(
     }
     if patch.has_translation_optimizer() {
         let effect = read_optimizer(&cfg.method, patch.get_translation_optimizer()?)?;
+        if effect.quickmin_options.is_some() {
+            return Err(ConfError::unused("optimizer.quickMin.variant"));
+        }
         force_tol = merge_f64(force_tol, effect.force_tol, "convergence.forceTolerance")?;
         if let Some(method) = effect.method {
             cfg.method = method;
@@ -433,12 +552,21 @@ pub fn apply_ocineb_patch(
     cfg: &mut OcinebConfig,
     patch: refine_capnp::oci_neb_refine_patch::Reader<'_>,
 ) -> Result<(), ConfError> {
+    commit_or_restore(cfg, |cfg| apply_ocineb_patch_in_place(cfg, patch))
+}
+
+fn apply_ocineb_patch_in_place(
+    cfg: &mut OcinebConfig,
+    patch: refine_capnp::oci_neb_refine_patch::Reader<'_>,
+) -> Result<(), ConfError> {
     let fields = read_oci(patch)?;
+    reject_unsupported_oci_mode(fields.mode)?;
     if let Some(mode) = fields.mode
         && matches!(mode, refine_capnp::OciNebMode::Disabled)
     {
         return Err(ConfError::unused("ociNeb.mode.disabled"));
     }
+    require_ocineb_ranges(&fields)?;
     if let Some(force) = fields.trigger_force {
         cfg.trigger_force = force;
     }
@@ -449,7 +577,7 @@ pub fn apply_ocineb_patch(
         cfg.angle_tol = angle;
     }
     if let Some(steps) = fields.max_steps {
-        cfg.max_mmf_steps = as_usize(steps, "ociNeb.maxSteps")?;
+        cfg.max_mmf_steps = as_count(steps, 1, "ociNeb.maxSteps")?;
     }
     if let Some(kind) = fields.estimator {
         cfg.minmode.kind = kind;
@@ -458,7 +586,7 @@ pub fn apply_ocineb_patch(
         cfg.minmode.rotation_tol = tolerance;
     }
     if let Some(rotations) = fields.rotations {
-        cfg.minmode.max_rotations = as_usize(rotations, "ociNeb.maxRotationIterations")?;
+        cfg.minmode.max_rotations = as_count(rotations, 1, "ociNeb.maxRotationIterations")?;
     }
     if let Some(step) = fields.perturbation {
         cfg.minmode.dr = step;
@@ -476,8 +604,15 @@ pub fn apply_ocineb_patch(
 /// # Errors
 ///
 /// Returns [`ConfError::Validation`] when a non-IDPP arm is set, the optimizer
-/// is not L-BFGS, or a float is NaN.
+/// is not L-BFGS, or a set number is non-finite or out of range.
 pub fn apply_idpp_patch(
+    cfg: &mut IdppConfig,
+    patch: band_capnp::path_init_patch::Reader<'_>,
+) -> Result<(), ConfError> {
+    commit_or_restore(cfg, |cfg| apply_idpp_patch_in_place(cfg, patch))
+}
+
+fn apply_idpp_patch_in_place(
     cfg: &mut IdppConfig,
     patch: band_capnp::path_init_patch::Reader<'_>,
 ) -> Result<(), ConfError> {
@@ -494,7 +629,7 @@ pub fn apply_idpp_patch(
     }
     reject_path_unless_idpp(&fields)?;
     if let Some(iterations) = fields.idpp_max_iterations {
-        cfg.max_iterations = as_usize(iterations, "pathInit.idppMaxIterations")?;
+        cfg.max_iterations = as_count(iterations, 1, "pathInit.idppMaxIterations")?;
     }
     if let Some(tolerance) = fields.idpp_force_tolerance {
         cfg.grad_tol = tolerance;
@@ -511,8 +646,15 @@ pub fn apply_idpp_patch(
 ///
 /// # Errors
 ///
-/// Returns [`ConfError::Validation`] when a non-geodesic arm is set or a float is NaN.
+/// Returns [`ConfError::Validation`] when a non-geodesic arm is set or a set number is non-finite or out of range.
 pub fn apply_geodesic_patch(
+    cfg: &mut GeodesicConfig,
+    patch: band_capnp::path_init_patch::Reader<'_>,
+) -> Result<(), ConfError> {
+    commit_or_restore(cfg, |cfg| apply_geodesic_patch_in_place(cfg, patch))
+}
+
+fn apply_geodesic_patch_in_place(
     cfg: &mut GeodesicConfig,
     patch: band_capnp::path_init_patch::Reader<'_>,
 ) -> Result<(), ConfError> {
@@ -539,22 +681,97 @@ pub fn apply_geodesic_patch(
         cfg.upper_ratio = value;
     }
     if let Some(value) = fields.geodesic_sweeps {
-        cfg.max_sweeps = as_usize(value, "pathInit.geodesicMaxSweeps")?;
+        cfg.max_sweeps = as_count(value, 1, "pathInit.geodesicMaxSweeps")?;
     }
     if let Some(value) = fields.geodesic_iterations {
-        cfg.max_iterations = as_usize(value, "pathInit.geodesicMaxIterations")?;
+        cfg.max_iterations = as_count(value, 1, "pathInit.geodesicMaxIterations")?;
     }
     if let Some(value) = fields.geodesic_memory {
-        cfg.memory = as_usize(value, "pathInit.geodesicLbfgsMemory")?;
+        cfg.memory = as_count(value, 1, "pathInit.geodesicLbfgsMemory")?;
     }
     if let Some(value) = fields.geodesic_samples {
-        cfg.bound_samples = as_usize(value, "pathInit.geodesicBoundSamples")?;
+        cfg.bound_samples = as_even_count(value, 2, "pathInit.geodesicBoundSamples")?;
     }
     if let Some(value) = fields.geodesic_images {
-        cfg.max_images = as_usize(value, "pathInit.geodesicMaxImages")?;
+        cfg.max_images = as_count(value, 2, "pathInit.geodesicMaxImages")?;
     }
     if let Some(value) = fields.geodesic_seed {
         cfg.seed = value;
+    }
+    Ok(())
+}
+
+/// Overlay a `BandMetricPatch` onto descriptor-space NEB controls.
+///
+/// Unset arms keep the caller's damping (`1e-3`, not the schema `0.01`),
+/// manifold projection, and Cartesian max move. `descriptorRiemannian` is the
+/// metric this config already is. Other kinds and `geodesicDescriptorInit`
+/// have no stored control.
+///
+/// # Errors
+///
+/// Returns [`ConfError::Validation`] when a set field has no matching control
+/// or a set number is non-finite or out of range, and the Cap'n Proto errors
+/// of the reader. On error, `cfg` is unchanged.
+#[cfg(feature = "descriptor-core")]
+pub fn apply_descriptor_metric_patch(
+    cfg: &mut DescriptorMetricConfig,
+    patch: band_capnp::band_metric_patch::Reader<'_>,
+) -> Result<(), ConfError> {
+    commit_or_restore(cfg, |cfg| apply_descriptor_metric_in_place(cfg, patch))
+}
+
+#[cfg(feature = "descriptor-core")]
+fn apply_descriptor_metric_in_place(
+    cfg: &mut DescriptorMetricConfig,
+    patch: band_capnp::band_metric_patch::Reader<'_>,
+) -> Result<(), ConfError> {
+    if let Some(kind) = opt_enum!(
+        patch.has_kind(),
+        patch.get_kind(),
+        band_capnp::opt_band_metric_kind
+    )? {
+        match kind {
+            band_capnp::BandMetricKind::DescriptorRiemannian => {}
+            band_capnp::BandMetricKind::Euclidean
+            | band_capnp::BandMetricKind::MassWeighted
+            | band_capnp::BandMetricKind::DescriptorSpaceOptimizer => {
+                return Err(ConfError::unused("band.metric.kind"));
+            }
+        }
+    }
+    reject_set!(
+        patch.has_geodesic_descriptor_init(),
+        patch.get_geodesic_descriptor_init(),
+        common_capnp::opt_bool,
+        "band.metric.geodesicDescriptorInit"
+    );
+    if let Some(damping) = check_nonnegative(
+        opt_which!(
+            patch.has_tikhonov_damping(),
+            patch.get_tikhonov_damping(),
+            common_capnp::opt_float64
+        )?,
+        "band.metric.tikhonovDamping",
+    )? {
+        cfg.damping = damping;
+    }
+    if let Some(project) = opt_which!(
+        patch.has_project_tangent_to_manifold(),
+        patch.get_project_tangent_to_manifold(),
+        common_capnp::opt_bool
+    )? {
+        cfg.manifold_tangent_projection = project;
+    }
+    if let Some(max_move) = check_positive(
+        opt_which!(
+            patch.has_max_cart_move_angstrom(),
+            patch.get_max_cart_move_angstrom(),
+            common_capnp::opt_float64
+        )?,
+        "band.metric.maxCartMoveAngstrom",
+    )? {
+        cfg.max_move = max_move;
     }
     Ok(())
 }
@@ -645,13 +862,17 @@ fn method_for_kind(
 ) -> Result<Method, ConfError> {
     match kind {
         optimizer_capnp::OptimizerMethod::Lbfgs => {
-            let memory = memory.map_or_else(
-                || match current {
+            // Schema LbfgsConfig.memory is 1..=500. rgmin clamps 0 to 1, so a
+            // stored 0 would not be the history the solver runs.
+            let memory = match memory {
+                Some(memory) => {
+                    as_count_max(memory, 1, Some(LBFGS_MEMORY_MAX), "optimizer.lbfgs.memory")?
+                }
+                None => match current {
                     Method::Lbfgs { memory, .. } => *memory,
                     _ => LBFGS_MEMORY,
                 },
-                |memory| memory as usize,
-            );
+            };
             Ok(Method::lbfgs_with_memory(memory))
         }
         optimizer_capnp::OptimizerMethod::Fire => Ok(Method::fire(FireKind::V1)),
@@ -671,6 +892,17 @@ fn method_for_kind(
     }
 }
 
+fn optimizer_methods_agree(left: &Method, right: &Method) -> bool {
+    match (left, right) {
+        (Method::Lbfgs { .. }, Method::Lbfgs { .. }) => true,
+        (Method::Fire { kind: left, .. }, Method::Fire { kind: right, .. }) => left == right,
+        (Method::QuickMin, Method::QuickMin)
+        | (Method::Ode12r, Method::Ode12r)
+        | (Method::Bb, Method::Bb) => true,
+        _ => false,
+    }
+}
+
 fn fire_kind(variant: optimizer_capnp::FireVariant) -> Result<FireKind, ConfError> {
     match variant {
         optimizer_capnp::FireVariant::BitzekStandard => Ok(FireKind::V1),
@@ -686,6 +918,7 @@ struct OptimizerEffect {
     time_step: Option<f64>,
     max_move: Option<f64>,
     force_tol: Option<f64>,
+    quickmin_options: Option<rgmin::QuickMinOptions>,
 }
 
 fn read_optimizer(
@@ -696,7 +929,6 @@ fn read_optimizer(
     reject_group!(patch.has_manifold(), "optimizer.manifold");
     reject_group!(patch.has_constraints(), "optimizer.constraints");
     reject_group!(patch.has_cg(), "optimizer.cg");
-    reject_group!(patch.has_quick_min(), "optimizer.quickMin");
     reject_group!(patch.has_sd(), "optimizer.sd");
     reject_group!(patch.has_ode12r(), "optimizer.ode12r");
     reject_group!(patch.has_rtr(), "optimizer.rtr");
@@ -743,11 +975,17 @@ fn read_optimizer(
     } else {
         None
     };
-    let (time_step, variant) = if patch.has_fire() {
+    let (fire_time, variant) = if patch.has_fire() {
         read_fire(patch.get_fire()?)?
     } else {
         (None, None)
     };
+    let (quick_time, quickmin_options) = if patch.has_quick_min() {
+        read_quick_min(patch.get_quick_min()?)?
+    } else {
+        (None, None)
+    };
+    let time_step = merge_f64(fire_time, quick_time, "optimizer.timeStepFs")?;
     let max_move = check_f64(
         opt_which!(
             patch.has_max_atom_move_angstrom(),
@@ -771,7 +1009,12 @@ fn read_optimizer(
     if let Some(memory) = memory {
         match &method {
             Method::Lbfgs { .. } => {
-                method = Method::lbfgs_with_memory(memory as usize);
+                method = Method::lbfgs_with_memory(as_count_max(
+                    memory,
+                    1,
+                    Some(LBFGS_MEMORY_MAX),
+                    "optimizer.lbfgs.memory",
+                )?);
                 changed = true;
             }
             _ => return Err(ConfError::unused("optimizer.lbfgs.memory")),
@@ -795,12 +1038,21 @@ fn read_optimizer(
         method = Method::fire(want);
         changed = true;
     }
+    if quickmin_options.is_some()
+        && kind.is_some()
+        && !matches!(kind, Some(optimizer_capnp::OptimizerMethod::QuickMin))
+    {
+        return Err(ConfError::conflict(
+            "optimizer.method and optimizer.quickMin.variant disagree",
+        ));
+    }
 
     Ok(OptimizerEffect {
         method: changed.then_some(method),
         time_step,
         max_move,
         force_tol,
+        quickmin_options,
     })
 }
 
@@ -1009,7 +1261,7 @@ fn read_fire(
         common_capnp::opt_bool,
         "optimizer.fire.capTwoStepOvershoot"
     );
-    let time_step = check_f64(
+    let time_step = check_positive(
         opt_which!(
             patch.has_time_step_fs(),
             patch.get_time_step_fs(),
@@ -1023,6 +1275,48 @@ fn read_fire(
         optimizer_capnp::opt_fire_variant
     )?;
     Ok((time_step, variant))
+}
+
+fn map_quickmin_variant(
+    variant: optimizer_capnp::QuickMinVariant,
+) -> Result<rgmin::QuickMinOptions, ConfError> {
+    match variant {
+        optimizer_capnp::QuickMinVariant::EonFixedStep => Ok(rgmin::QuickMinOptions::eon()),
+        optimizer_capnp::QuickMinVariant::RgminAdaptiveStep => Ok(rgmin::QuickMinOptions::rgmin()),
+    }
+}
+
+fn read_quick_min(
+    patch: optimizer_capnp::quick_min_patch::Reader<'_>,
+) -> Result<(Option<f64>, Option<rgmin::QuickMinOptions>), ConfError> {
+    reject_set!(
+        patch.has_steepest_descent_fallback(),
+        patch.get_steepest_descent_fallback(),
+        common_capnp::opt_bool,
+        "optimizer.quickMin.steepestDescentFallback"
+    );
+    reject_set!(
+        patch.has_max_time_step_fs(),
+        patch.get_max_time_step_fs(),
+        common_capnp::opt_float64,
+        "optimizer.quickMin.maxTimeStepFs"
+    );
+    let time_step = check_positive(
+        opt_which!(
+            patch.has_time_step_fs(),
+            patch.get_time_step_fs(),
+            common_capnp::opt_float64
+        )?,
+        "optimizer.quickMin.timeStepFs",
+    )?;
+    let options = opt_enum!(
+        patch.has_variant(),
+        patch.get_variant(),
+        optimizer_capnp::opt_quick_min_variant
+    )?
+    .map(map_quickmin_variant)
+    .transpose()?;
+    Ok((time_step, options))
 }
 
 fn read_convergence(
@@ -1071,7 +1365,7 @@ fn read_convergence(
         common_capnp::opt_u_int32,
         "convergence.maxForceCalls"
     );
-    check_f64(
+    check_nonnegative(
         opt_which!(
             patch.has_force_tolerance_ev_per_angstrom(),
             patch.get_force_tolerance_ev_per_angstrom(),
@@ -1183,12 +1477,17 @@ fn read_f64_list<'a>(
         common_capnp::opt_float64_list::Which::Unset(()) => Ok(None),
         common_capnp::opt_float64_list::Which::Value(list) => {
             let list = list?;
-            let mut out = Vec::with_capacity(list.len() as usize);
+            let len = list.len();
+            if len == 0 || len > MAX_SEGMENT_WEIGHTS {
+                return Err(bad_number(
+                    "spring.segmentWeights",
+                    "must contain 1 to 1000 finite values",
+                ));
+            }
+            let mut out = Vec::with_capacity(as_usize(len, "spring.segmentWeights")?);
             for value in list.iter() {
-                if value.is_nan() {
-                    return Err(ConfError::Validation(
-                        "rgconf field `spring.segmentWeights` contains NaN".into(),
-                    ));
+                if !value.is_finite() {
+                    return Err(bad_number("spring.segmentWeights", "must be finite"));
                 }
                 out.push(value);
             }
@@ -1275,6 +1574,7 @@ fn spring_from_kind(
                 Some(band_capnp::EnergyReference::LowerEndpoint) => EnergyReference::LowerEndpoint,
                 None => cur_ref.unwrap_or(EnergyReference::HigherEndpoint),
             };
+            require_ew_bounds(k_min, k_max)?;
             Ok(SpringKind::EnergyWeighted {
                 k_min,
                 k_max,
@@ -1285,6 +1585,16 @@ fn spring_from_kind(
         band_capnp::SpringKind::ElasticBand | band_capnp::SpringKind::Geometric => {
             Err(ConfError::unused("spring.kind"))
         }
+    }
+}
+
+fn require_ew_bounds(k_min: f64, k_max: f64) -> Result<(), ConfError> {
+    if k_min.is_finite() && k_max.is_finite() && k_min > 0.0 && k_min <= k_max {
+        Ok(())
+    } else {
+        Err(ConfError::Validation(
+            "energy-weighted springs need 0 < ewKMin <= ewKMax".into(),
+        ))
     }
 }
 
@@ -1356,6 +1666,7 @@ fn overlay_spring(
                         }
                     };
                 }
+                require_ew_bounds(*slot_min, *slot_max)?;
             }
             _ => return Err(ConfError::unused("spring.ewKMinEvPerAngstrom2")),
         }
@@ -1415,7 +1726,7 @@ fn apply_climbing(
         patch.get_enabled(),
         common_capnp::opt_bool
     )?;
-    let force = check_f64(
+    let force = check_pos_inf_ok(
         opt_which!(
             patch.has_trigger_force_ev_per_angstrom(),
             patch.get_trigger_force_ev_per_angstrom(),
@@ -1423,7 +1734,7 @@ fn apply_climbing(
         )?,
         "climbingImage.triggerForceEvPerAngstrom",
     )?;
-    let factor = check_f64(
+    let factor = check_pos_inf_ok(
         opt_which!(
             patch.has_trigger_relative_factor(),
             patch.get_trigger_relative_factor(),
@@ -1502,7 +1813,7 @@ fn apply_handoff(
         patch.get_secondary_method(),
         optimizer_capnp::opt_optimizer_method
     )?;
-    let threshold = check_f64(
+    let threshold = check_positive(
         opt_which!(
             patch.has_force_threshold_ev_per_angstrom(),
             patch.get_force_threshold_ev_per_angstrom(),
@@ -1523,7 +1834,10 @@ fn apply_handoff(
         None
     };
     if let Some(effect) = &nested
-        && (effect.time_step.is_some() || effect.max_move.is_some() || effect.force_tol.is_some())
+        && (effect.time_step.is_some()
+            || effect.max_move.is_some()
+            || effect.force_tol.is_some()
+            || effect.quickmin_options.is_some())
     {
         return Err(ConfError::unused("refine.handoff.secondaryOptimizerPatch"));
     }
@@ -1539,23 +1853,31 @@ fn apply_handoff(
         *slot = None;
         return Ok(());
     }
+    let current_method = slot
+        .as_ref()
+        .map(|step| step.method.clone())
+        .unwrap_or_else(|| Method::lbfgs_with_memory(LBFGS_MEMORY));
+    let secondary_method = secondary
+        .map(|kind| method_for_kind(kind, &current_method, None))
+        .transpose()?;
+    let nested_method = nested.as_ref().and_then(|effect| effect.method.clone());
+    if let (Some(left), Some(right)) = (&secondary_method, &nested_method)
+        && !optimizer_methods_agree(left, right)
+    {
+        return Err(ConfError::conflict(
+            "refine.handoff.secondaryMethod and refine.handoff.secondaryOptimizerPatch disagree",
+        ));
+    }
     let touches = secondary.is_some()
         || threshold.is_some()
         || enabled == Some(true)
-        || nested
-            .as_ref()
-            .and_then(|effect| effect.method.clone())
-            .is_some();
+        || nested_method.is_some();
     if !touches {
         return Ok(());
     }
     let step = slot.get_or_insert_with(StepRefine::default);
-    if let Some(kind) = secondary {
-        step.method = method_for_kind(kind, &step.method, None)?;
-    }
-    if let Some(effect) = nested
-        && let Some(method) = effect.method
-    {
+    // Nested LBFGS memory wins when both sides are the same method family.
+    if let Some(method) = nested_method.or(secondary_method) {
         step.method = method;
     }
     if let Some(threshold) = threshold {
@@ -1611,7 +1933,7 @@ fn read_oci(patch: refine_capnp::oci_neb_refine_patch::Reader<'_>) -> Result<Oci
         patch.get_mode(),
         refine_capnp::opt_oci_neb_mode
     )?;
-    let trigger_force = check_f64(
+    let trigger_force = check_nonnegative(
         opt_which!(
             patch.has_trigger_force_ev_per_angstrom(),
             patch.get_trigger_force_ev_per_angstrom(),
@@ -1619,7 +1941,7 @@ fn read_oci(patch: refine_capnp::oci_neb_refine_patch::Reader<'_>) -> Result<Oci
         )?,
         "ociNeb.triggerForceEvPerAngstrom",
     )?;
-    let trigger_factor = check_f64(
+    let trigger_factor = check_pos_inf_ok(
         opt_which!(
             patch.has_trigger_relative_factor(),
             patch.get_trigger_relative_factor(),
@@ -1651,7 +1973,7 @@ fn read_oci(patch: refine_capnp::oci_neb_refine_patch::Reader<'_>) -> Result<Oci
     )?
     .map(map_oci_estimator)
     .transpose()?;
-    let lanczos_rel = check_f64(
+    let lanczos_rel = check_nonnegative(
         opt_which!(
             patch.has_lanczos_rel_tol(),
             patch.get_lanczos_rel_tol(),
@@ -1670,7 +1992,7 @@ fn read_oci(patch: refine_capnp::oci_neb_refine_patch::Reader<'_>) -> Result<Oci
         common_capnp::opt_u_int32
     )?;
     let rotations = merge_u32(lanczos_steps, max_rotations, "ociNeb.maxRotationIterations")?;
-    let perturbation = check_f64(
+    let perturbation = check_positive(
         opt_which!(
             patch.has_perturbation_angstrom(),
             patch.get_perturbation_angstrom(),
@@ -1713,6 +2035,59 @@ fn read_count_limit<'a>(
     }
 }
 
+fn reject_unsupported_oci_mode(mode: Option<refine_capnp::OciNebMode>) -> Result<(), ConfError> {
+    match mode {
+        None
+        | Some(refine_capnp::OciNebMode::Disabled | refine_capnp::OciNebMode::InlinePeakImage) => {
+            Ok(())
+        }
+        Some(
+            refine_capnp::OciNebMode::PostBandRefinement
+            | refine_capnp::OciNebMode::HybridInlineAndPost,
+        ) => Err(ConfError::unused("ociNeb.mode")),
+    }
+}
+
+fn require_ocineb_ranges(fields: &OciFields) -> Result<(), ConfError> {
+    if let Some(factor) = fields.trigger_factor
+        && !factor.is_finite()
+    {
+        return Err(bad_number(
+            "ociNeb.triggerRelativeFactor",
+            "must be finite and >= 0",
+        ));
+    }
+    if let Some(angle) = fields.angle
+        && !(angle <= 1.0 && angle + 1e-4 >= std::f64::consts::FRAC_1_SQRT_2)
+    {
+        return Err(bad_number(
+            "ociNeb.angleToleranceCos",
+            "must be between 1/sqrt(2) and 1",
+        ));
+    }
+    Ok(())
+}
+
+fn require_refine_ranges(fields: &OciFields) -> Result<(), ConfError> {
+    if let Some(angle) = fields.angle
+        && !(0.0..=1.0).contains(&angle)
+    {
+        return Err(bad_number(
+            "ociNeb.angleToleranceCos",
+            "must be in [0, 1] for min-mode refinement",
+        ));
+    }
+    if let Some(tolerance) = fields.lanczos_rel
+        && !(tolerance.is_finite() && tolerance > 0.0)
+    {
+        return Err(bad_number(
+            "ociNeb.lanczosRelTol",
+            "must be finite and > 0",
+        ));
+    }
+    Ok(())
+}
+
 fn oci_touches(fields: &OciFields) -> bool {
     fields.trigger_force.is_some()
         || fields.trigger_factor.is_some()
@@ -1730,6 +2105,7 @@ fn apply_oci_to_min_mode(
     patch: refine_capnp::oci_neb_refine_patch::Reader<'_>,
 ) -> Result<(), ConfError> {
     let fields = read_oci(patch)?;
+    reject_unsupported_oci_mode(fields.mode)?;
     let disables = matches!(fields.mode, Some(refine_capnp::OciNebMode::Disabled));
     if disables {
         if oci_touches(&fields) {
@@ -1743,6 +2119,7 @@ fn apply_oci_to_min_mode(
     if fields.mode.is_none() && !oci_touches(&fields) {
         return Ok(());
     }
+    require_refine_ranges(&fields)?;
     let refine = slot.get_or_insert_with(MinModeRefine::default);
     if let Some(force) = fields.trigger_force {
         refine.trigger_force = force;
@@ -1751,7 +2128,7 @@ fn apply_oci_to_min_mode(
         refine.trigger_factor = factor;
     }
     if let Some(steps) = fields.max_steps {
-        refine.max_steps = as_usize(steps, "ociNeb.maxSteps")?;
+        refine.max_steps = as_count(steps, 1, "ociNeb.maxSteps")?;
     }
     if let Some(angle) = fields.angle {
         refine.alignment_tol = angle;
@@ -1763,7 +2140,7 @@ fn apply_oci_to_min_mode(
         refine.lanczos_rel_tol = tolerance;
     }
     if let Some(rotations) = fields.rotations {
-        refine.max_rotations = as_usize(rotations, "ociNeb.maxRotationIterations")?;
+        refine.max_rotations = as_count(rotations, 1, "ociNeb.maxRotationIterations")?;
     }
     if let Some(step) = fields.perturbation {
         refine.dr = step;
@@ -1813,7 +2190,7 @@ fn apply_saddle_check(
         patch.get_num_modes_to_compute(),
         common_capnp::opt_u_int16
     )?;
-    let residual = check_f64(
+    let residual = check_positive(
         opt_which!(
             patch.has_krylov_tolerance(),
             patch.get_krylov_tolerance(),
@@ -1826,7 +2203,7 @@ fn apply_saddle_check(
         patch.get_max_krylov_iterations(),
         common_capnp::opt_u_int32
     )?;
-    let push = check_f64(
+    let push = check_positive(
         opt_which!(
             patch.has_push_step_angstrom(),
             patch.get_push_step_angstrom(),
@@ -1859,13 +2236,13 @@ fn apply_saddle_check(
     }
     let check = slot.get_or_insert_with(SaddleIndexCheck::default);
     if let Some(modes) = modes {
-        check.lowest = as_usize(u32::from(modes), "saddleCheck.numModesToCompute")?;
+        check.lowest = as_count(u32::from(modes), 1, "saddleCheck.numModesToCompute")?;
     }
     if let Some(residual) = residual {
         check.residual_tol = residual;
     }
     if let Some(actions) = actions {
-        check.max_actions = as_usize(actions, "saddleCheck.maxKrylovIterations")?;
+        check.max_actions = as_count(actions, 1, "saddleCheck.maxKrylovIterations")?;
     }
     if let Some(step) = step {
         check.dr = step;
@@ -1966,7 +2343,7 @@ fn read_dimer(patch: minmode_capnp::dimer_patch::Reader<'_>) -> Result<DimerBits
         patch.get_rotations_max(),
         common_capnp::opt_u_int32
     )?;
-    let converged_angle_deg = check_f64(
+    let converged_angle_deg = check_nonnegative(
         opt_which!(
             patch.has_converged_angle_deg(),
             patch.get_converged_angle_deg(),
@@ -2008,7 +2385,7 @@ fn read_lanczos(patch: minmode_capnp::lanczos_patch::Reader<'_>) -> Result<Lancz
         common_capnp::opt_float64,
         "lanczos.minCosineKeepHistory"
     );
-    let tolerance = check_f64(
+    let tolerance = check_nonnegative(
         opt_which!(
             patch.has_tolerance(),
             patch.get_tolerance(),
@@ -2043,7 +2420,7 @@ fn read_finite_difference(
         common_capnp::opt_u_int8,
         "finiteDifference.extrapolationOrder"
     );
-    let step = check_f64(
+    let step = check_positive(
         opt_which!(
             patch.has_step_angstrom(),
             patch.get_step_angstrom(),
@@ -2236,7 +2613,7 @@ fn read_path(patch: band_capnp::path_init_patch::Reader<'_>) -> Result<PathField
         patch.get_idpp_max_iterations(),
         common_capnp::opt_u_int32
     )?;
-    let idpp_force_tolerance = check_f64(
+    let idpp_force_tolerance = check_positive(
         opt_which!(
             patch.has_idpp_force_tolerance(),
             patch.get_idpp_force_tolerance(),
@@ -2244,7 +2621,7 @@ fn read_path(patch: band_capnp::path_init_patch::Reader<'_>) -> Result<PathField
         )?,
         "pathInit.idppForceTolerance",
     )?;
-    let idpp_max_move = check_f64(
+    let idpp_max_move = check_positive(
         opt_which!(
             patch.has_idpp_max_move_angstrom(),
             patch.get_idpp_max_move_angstrom(),
@@ -2323,7 +2700,7 @@ fn read_path(patch: band_capnp::path_init_patch::Reader<'_>) -> Result<PathField
         patch.get_sidpp_reparameterize(),
         common_capnp::opt_bool
     )?;
-    let geodesic_step = check_f64(
+    let geodesic_step = check_positive(
         opt_which!(
             patch.has_geodesic_step_tolerance(),
             patch.get_geodesic_step_tolerance(),
@@ -2331,7 +2708,7 @@ fn read_path(patch: band_capnp::path_init_patch::Reader<'_>) -> Result<PathField
         )?,
         "pathInit.geodesicStepTolerance",
     )?;
-    let geodesic_grad = check_f64(
+    let geodesic_grad = check_positive(
         opt_which!(
             patch.has_geodesic_grad_tolerance(),
             patch.get_geodesic_grad_tolerance(),
@@ -2339,7 +2716,7 @@ fn read_path(patch: band_capnp::path_init_patch::Reader<'_>) -> Result<PathField
         )?,
         "pathInit.geodesicGradTolerance",
     )?;
-    let geodesic_move = check_f64(
+    let geodesic_move = check_positive(
         opt_which!(
             patch.has_geodesic_max_move_angstrom(),
             patch.get_geodesic_max_move_angstrom(),
@@ -2347,7 +2724,7 @@ fn read_path(patch: band_capnp::path_init_patch::Reader<'_>) -> Result<PathField
         )?,
         "pathInit.geodesicMaxMoveAngstrom",
     )?;
-    let geodesic_lower = check_f64(
+    let geodesic_lower = check_lower_ratio(
         opt_which!(
             patch.has_geodesic_lower_ratio(),
             patch.get_geodesic_lower_ratio(),
@@ -2355,7 +2732,7 @@ fn read_path(patch: band_capnp::path_init_patch::Reader<'_>) -> Result<PathField
         )?,
         "pathInit.geodesicLowerRatio",
     )?;
-    let geodesic_upper = check_f64(
+    let geodesic_upper = check_upper_ratio(
         opt_which!(
             patch.has_geodesic_upper_ratio(),
             patch.get_geodesic_upper_ratio(),
@@ -2496,6 +2873,7 @@ mod tests {
 
     use super::*;
     use crate::projection::ProjectionKind;
+    use rgmin::QuickMinOptions;
 
     fn write_message(message: &Builder<capnp::message::HeapAllocator>) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -2926,5 +3304,496 @@ mod tests {
                 ..
             }
         ));
+    }
+
+
+    fn apply_geo(cfg: &mut GeodesicConfig, bytes: &[u8]) -> Result<(), ConfError> {
+        let message = read_framed(bytes).expect("read");
+        apply_geodesic_patch(
+            cfg,
+            message
+                .get_root::<band_capnp::path_init_patch::Reader<'_>>()
+                .expect("root"),
+        )
+    }
+
+    #[test]
+    fn empty_patch_keeps_nondefault_caller_values() {
+        let mut band = BandConfig {
+            force_tol: 0.123,
+            max_move: -0.4,
+            time_step: 1.7,
+            remove_rotation_and_translation: true,
+            ..Default::default()
+        };
+        apply_band_patch_bytes(
+            &mut band,
+            &empty_root(|message| {
+                let _root = message.init_root::<band_capnp::band_patch::Builder<'_>>();
+            }),
+        )
+        .expect("band");
+        assert_eq!(bits(band.force_tol), bits(0.123));
+        assert_eq!(bits(band.max_move), bits(-0.4));
+        assert_eq!(bits(band.time_step), bits(1.7));
+        assert!(band.remove_rotation_and_translation);
+        assert!(matches!(
+            band.method,
+            Method::Fire {
+                kind: FireKind::V2,
+                ..
+            }
+        ));
+        assert!(!band.quickmin);
+        assert_eq!(band.quickmin_options, QuickMinOptions::rgmin());
+
+        let mut minmode = MinModeConfig {
+            force_tol: 0.2,
+            dr: 0.04,
+            max_rotations: 9,
+            rotation_tol: 0.25,
+            ..Default::default()
+        };
+        apply_minmode_patch_bytes(
+            &mut minmode,
+            &empty_root(|message| {
+                let _root =
+                    message.init_root::<minmode_capnp::saddle_search_patch::Builder<'_>>();
+            }),
+        )
+        .expect("minmode");
+        assert_eq!(bits(minmode.force_tol), bits(0.2));
+        assert_eq!(bits(minmode.dr), bits(0.04));
+        assert_eq!(minmode.max_rotations, 9);
+        assert_eq!(bits(minmode.rotation_tol), bits(0.25));
+        assert_eq!(minmode.kind, MinModeKind::Dimer);
+    }
+
+    #[test]
+    fn lanczos_overlay_writes_only_set_fields() {
+        let mut cfg = MinModeConfig {
+            force_tol: 0.2,
+            ..Default::default()
+        };
+        let bytes = empty_root(|message| {
+            let mut root =
+                message.init_root::<minmode_capnp::saddle_search_patch::Builder<'_>>();
+            let mut lanczos = root.reborrow().init_lanczos();
+            lanczos.reborrow().init_tolerance().set_value(1.0e-4);
+            lanczos.reborrow().init_max_iterations().set_value(15u32);
+            lanczos
+                .reborrow()
+                .init_finite_difference()
+                .init_step_angstrom()
+                .set_value(4.0e-3);
+        });
+        apply_minmode_patch_bytes(&mut cfg, &bytes).expect("lanczos");
+        assert_eq!(bits(cfg.rotation_tol), bits(1.0e-4));
+        assert_eq!(cfg.max_rotations, 15);
+        assert_eq!(bits(cfg.dr), bits(4.0e-3));
+        assert_eq!(bits(cfg.force_tol), bits(0.2));
+        assert_eq!(cfg.kind, MinModeKind::Dimer);
+        assert_eq!(cfg.difference, FiniteDifference::Forward);
+    }
+
+    #[test]
+    fn failed_apply_restores_the_caller() {
+        let mut minmode = MinModeConfig {
+            dr: 0.5,
+            rotation_angle_tol: 0.2,
+            rotation_angle_tol_set: false,
+            ..Default::default()
+        };
+        let bytes = empty_root(|message| {
+            let mut root =
+                message.init_root::<minmode_capnp::saddle_search_patch::Builder<'_>>();
+            {
+                let mut dimer = root.reborrow().init_dimer();
+                dimer
+                    .reborrow()
+                    .init_finite_difference()
+                    .init_step_angstrom()
+                    .set_value(1.0e-3);
+                dimer.reborrow().init_converged_angle_deg().set_value(5.0);
+            }
+            root.reborrow()
+                .init_lanczos()
+                .init_finite_difference()
+                .init_step_angstrom()
+                .set_value(2.0e-3);
+        });
+        assert!(apply_minmode_patch_bytes(&mut minmode, &bytes).is_err());
+        assert_eq!(bits(minmode.dr), bits(0.5));
+        assert_eq!(bits(minmode.rotation_angle_tol), bits(0.2));
+        assert!(!minmode.rotation_angle_tol_set);
+
+        let mut band = BandConfig::default();
+        let bytes = empty_root(|message| {
+            let mut root = message.init_root::<band_capnp::band_patch::Builder<'_>>();
+            root.reborrow()
+                .init_tangent()
+                .set_value(band_capnp::TangentKind::SimpleFiniteDifference);
+            root.reborrow()
+                .init_convergence()
+                .init_force_tolerance_ev_per_angstrom()
+                .set_value(f64::NAN);
+        });
+        assert!(apply_band_patch_bytes(&mut band, &bytes).is_err());
+        assert_eq!(band.tangent, TangentKind::Improved);
+
+        let bytes = empty_root(|message| {
+            let mut root = message.init_root::<band_capnp::band_patch::Builder<'_>>();
+            root.reborrow()
+                .init_tangent()
+                .set_value(band_capnp::TangentKind::SimpleFiniteDifference);
+            let mut handoff = root.reborrow().init_refine().init_handoff();
+            handoff
+                .reborrow()
+                .init_secondary_method()
+                .set_value(optimizer_capnp::OptimizerMethod::Fire);
+            handoff
+                .reborrow()
+                .init_secondary_optimizer_patch()
+                .init_method()
+                .set_value(optimizer_capnp::OptimizerMethod::Lbfgs);
+        });
+        assert!(apply_band_patch_bytes(&mut band, &bytes).is_err());
+        assert_eq!(band.tangent, TangentKind::Improved);
+        assert!(band.refine.is_none());
+    }
+
+    #[test]
+    fn handoff_nested_lbfgs_memory_wins_when_the_family_agrees() {
+        let mut band = BandConfig::default();
+        let bytes = empty_root(|message| {
+            let root = message.init_root::<band_capnp::band_patch::Builder<'_>>();
+            let mut handoff = root.init_refine().init_handoff();
+            handoff
+                .reborrow()
+                .init_secondary_method()
+                .set_value(optimizer_capnp::OptimizerMethod::Lbfgs);
+            let mut optimizer = handoff.reborrow().init_secondary_optimizer_patch();
+            optimizer
+                .reborrow()
+                .init_method()
+                .set_value(optimizer_capnp::OptimizerMethod::Lbfgs);
+            optimizer.reborrow().init_lbfgs().init_memory().set_value(12u32);
+        });
+        apply_band_patch_bytes(&mut band, &bytes).expect("handoff");
+        let refine = band.refine.expect("refine");
+        assert!(matches!(refine.method, Method::Lbfgs { memory: 12, .. }));
+    }
+
+    #[test]
+    fn quickmin_variant_maps_onto_band_options() {
+        let mut band = BandConfig::default();
+        let bytes = empty_root(|message| {
+            let root = message.init_root::<band_capnp::band_patch::Builder<'_>>();
+            let mut optimizer = root.init_optimizer();
+            optimizer
+                .reborrow()
+                .init_method()
+                .set_value(optimizer_capnp::OptimizerMethod::QuickMin);
+            let mut quick = optimizer.reborrow().init_quick_min();
+            quick
+                .reborrow()
+                .init_variant()
+                .set_value(optimizer_capnp::QuickMinVariant::EonFixedStep);
+            quick.reborrow().init_time_step_fs().set_value(0.2);
+        });
+        apply_band_patch_bytes(&mut band, &bytes).expect("quickmin");
+        assert!(band.quickmin);
+        assert!(matches!(band.method, Method::QuickMin));
+        assert_eq!(band.quickmin_options, QuickMinOptions::eon());
+        assert_eq!(bits(band.time_step), bits(0.2));
+
+        let mut band = BandConfig::default();
+        let bytes = empty_root(|message| {
+            let root = message.init_root::<band_capnp::band_patch::Builder<'_>>();
+            root.init_optimizer()
+                .init_method()
+                .set_value(optimizer_capnp::OptimizerMethod::QuickMin);
+        });
+        apply_band_patch_bytes(&mut band, &bytes).expect("method only");
+        assert!(band.quickmin);
+        assert_eq!(band.quickmin_options, QuickMinOptions::rgmin());
+
+        let mut band = BandConfig::default();
+        let bytes = empty_root(|message| {
+            let root = message.init_root::<band_capnp::band_patch::Builder<'_>>();
+            root.init_optimizer().init_quick_min().init_variant().set_value(
+                optimizer_capnp::QuickMinVariant::EonFixedStep,
+            );
+        });
+        apply_band_patch_bytes(&mut band, &bytes).expect("variant only");
+        assert!(!band.quickmin);
+        assert!(matches!(
+            band.method,
+            Method::Fire {
+                kind: FireKind::V2,
+                ..
+            }
+        ));
+        assert_eq!(band.quickmin_options, QuickMinOptions::eon());
+
+        let mut minmode = MinModeConfig::default();
+        let bytes = empty_root(|message| {
+            let root =
+                message.init_root::<minmode_capnp::saddle_search_patch::Builder<'_>>();
+            root.init_translation_optimizer()
+                .init_quick_min()
+                .init_variant()
+                .set_value(optimizer_capnp::QuickMinVariant::EonFixedStep);
+        });
+        assert!(apply_minmode_patch_bytes(&mut minmode, &bytes).is_err());
+        assert!(matches!(
+            minmode.method,
+            Method::Fire {
+                kind: FireKind::V2,
+                ..
+            }
+        ));
+    }
+
+    #[cfg(feature = "descriptor-core")]
+    #[test]
+    fn descriptor_metric_overlay_preserves_unset_fields() {
+        let mut cfg = DescriptorMetricConfig::default();
+        let before = cfg.clone();
+        let bytes = empty_root(|message| {
+            let _root = message.init_root::<band_capnp::band_metric_patch::Builder<'_>>();
+        });
+        let message = read_framed(&bytes).expect("read");
+        apply_descriptor_metric_patch(
+            &mut cfg,
+            message
+                .get_root::<band_capnp::band_metric_patch::Reader<'_>>()
+                .expect("root"),
+        )
+        .expect("empty");
+        assert_eq!(bits(cfg.damping), bits(before.damping));
+        assert_eq!(bits(cfg.damping), bits(0.0));
+        assert_eq!(
+            cfg.manifold_tangent_projection,
+            before.manifold_tangent_projection
+        );
+        assert_eq!(bits(cfg.max_move), bits(before.max_move));
+        assert_eq!(bits(cfg.ci_trigger_force), bits(f64::INFINITY));
+        assert_eq!(bits(cfg.spring_k), bits(before.spring_k));
+
+        let bytes = empty_root(|message| {
+            let mut root = message.init_root::<band_capnp::band_metric_patch::Builder<'_>>();
+            root.reborrow()
+                .init_kind()
+                .set_value(band_capnp::BandMetricKind::DescriptorRiemannian);
+            root.reborrow().init_tikhonov_damping().set_value(2.0e-2);
+            root.reborrow()
+                .init_project_tangent_to_manifold()
+                .set_value(false);
+            root.reborrow().init_max_cart_move_angstrom().set_value(0.07);
+        });
+        let message = read_framed(&bytes).expect("read");
+        apply_descriptor_metric_patch(
+            &mut cfg,
+            message
+                .get_root::<band_capnp::band_metric_patch::Reader<'_>>()
+                .expect("root"),
+        )
+        .expect("set");
+        assert_eq!(bits(cfg.damping), bits(2.0e-2));
+        assert!(!cfg.manifold_tangent_projection);
+        assert_eq!(bits(cfg.max_move), bits(0.07));
+        assert_eq!(bits(cfg.ci_trigger_force), bits(f64::INFINITY));
+
+        let bytes = empty_root(|message| {
+            let mut root = message.init_root::<band_capnp::band_metric_patch::Builder<'_>>();
+            root.reborrow()
+                .init_kind()
+                .set_value(band_capnp::BandMetricKind::Euclidean);
+            root.reborrow().init_tikhonov_damping().set_value(0.5);
+        });
+        let message = read_framed(&bytes).expect("read");
+        assert!(
+            apply_descriptor_metric_patch(
+                &mut cfg,
+                message
+                    .get_root::<band_capnp::band_metric_patch::Reader<'_>>()
+                    .expect("root"),
+            )
+            .is_err()
+        );
+        assert_eq!(bits(cfg.damping), bits(2.0e-2));
+    }
+
+    #[test]
+    fn number_bounds_match_crate_validators() {
+        let mut band = BandConfig::default();
+        let bytes = empty_root(|message| {
+            let root = message.init_root::<band_capnp::band_patch::Builder<'_>>();
+            root.init_convergence()
+                .init_force_tolerance_ev_per_angstrom()
+                .set_value(0.0);
+        });
+        apply_band_patch_bytes(&mut band, &bytes).expect("zero force");
+        assert_eq!(bits(band.force_tol), bits(0.0));
+
+        let bytes = empty_root(|message| {
+            let root = message.init_root::<band_capnp::band_patch::Builder<'_>>();
+            root.init_optimizer()
+                .init_max_atom_move_angstrom()
+                .set_value(0.0);
+        });
+        apply_band_patch_bytes(&mut band, &bytes).expect("zero move");
+        assert_eq!(bits(band.max_move), bits(0.0));
+
+        let bytes = empty_root(|message| {
+            let root = message.init_root::<band_capnp::band_patch::Builder<'_>>();
+            root.init_spring()
+                .init_constant_ev_per_angstrom2()
+                .set_value(-1.0);
+        });
+        apply_band_patch_bytes(&mut band, &bytes).expect("negative k");
+        assert!(matches!(band.spring, SpringKind::Uniform { k } if bits(k) == bits(-1.0)));
+
+        let bytes = empty_root(|message| {
+            let root = message.init_root::<band_capnp::band_patch::Builder<'_>>();
+            root.init_climbing_image()
+                .init_trigger_force_ev_per_angstrom()
+                .set_value(f64::INFINITY);
+        });
+        apply_band_patch_bytes(&mut band, &bytes).expect("inf climb");
+        let climbing = band.climbing.expect("climbing");
+        assert_eq!(bits(climbing.trigger_force), bits(f64::INFINITY));
+
+        let bytes = empty_root(|message| {
+            let root = message.init_root::<band_capnp::band_patch::Builder<'_>>();
+            root.init_optimizer()
+                .init_max_atom_move_angstrom()
+                .set_value(f64::INFINITY);
+        });
+        assert!(apply_band_patch_bytes(&mut band, &bytes).is_err());
+        assert_eq!(bits(band.max_move), bits(0.0));
+
+        let bytes = empty_root(|message| {
+            let root = message.init_root::<band_capnp::band_patch::Builder<'_>>();
+            let mut optimizer = root.init_optimizer();
+            optimizer
+                .reborrow()
+                .init_method()
+                .set_value(optimizer_capnp::OptimizerMethod::Lbfgs);
+            optimizer.reborrow().init_lbfgs().init_memory().set_value(0u32);
+        });
+        assert!(apply_band_patch_bytes(&mut band, &bytes).is_err());
+        assert!(matches!(
+            band.method,
+            Method::Fire {
+                kind: FireKind::V2,
+                ..
+            }
+        ));
+
+        let mut band = BandConfig {
+            spring: SpringKind::EnergyWeighted {
+                k_min: 1.0,
+                k_max: 2.0,
+                reference: EnergyReference::HigherEndpoint,
+                ends: EnergyEnds::Window,
+            },
+            ..Default::default()
+        };
+        let bytes = empty_root(|message| {
+            let root = message.init_root::<band_capnp::band_patch::Builder<'_>>();
+            root.init_spring()
+                .init_ew_k_min_ev_per_angstrom2()
+                .set_value(3.0);
+        });
+        assert!(apply_band_patch_bytes(&mut band, &bytes).is_err());
+        assert!(matches!(
+            band.spring,
+            SpringKind::EnergyWeighted { k_min, k_max, .. }
+                if bits(k_min) == bits(1.0) && bits(k_max) == bits(2.0)
+        ));
+
+        let mut band = BandConfig::default();
+        let bytes = empty_root(|message| {
+            let root = message.init_root::<band_capnp::band_patch::Builder<'_>>();
+            let mut weights = root.init_spring().init_segment_weights().init_value(1);
+            weights.set(0, f64::INFINITY);
+        });
+        assert!(apply_band_patch_bytes(&mut band, &bytes).is_err());
+        assert!(matches!(band.spring, SpringKind::Uniform { .. }));
+
+        let mut minmode = MinModeConfig::default();
+        let bytes = empty_root(|message| {
+            let root =
+                message.init_root::<minmode_capnp::saddle_search_patch::Builder<'_>>();
+            root.init_dimer().init_rotations_max().set_value(0u32);
+        });
+        assert!(apply_minmode_patch_bytes(&mut minmode, &bytes).is_err());
+        assert_eq!(minmode.max_rotations, 20);
+
+        let bytes = empty_root(|message| {
+            let root =
+                message.init_root::<minmode_capnp::saddle_search_patch::Builder<'_>>();
+            root.init_dimer().init_converged_angle_deg().set_value(0.0);
+        });
+        apply_minmode_patch_bytes(&mut minmode, &bytes).expect("zero angle");
+        assert_eq!(bits(minmode.rotation_angle_tol), bits(0.0));
+        assert!(minmode.rotation_angle_tol_set);
+
+        let mut geodesic = GeodesicConfig::default();
+        let sweeps = geodesic.max_sweeps;
+        let bytes = empty_root(|message| {
+            let root = message.init_root::<band_capnp::path_init_patch::Builder<'_>>();
+            root.init_geodesic_bound_samples().set_value(3u32);
+        });
+        assert!(apply_geo(&mut geodesic, &bytes).is_err());
+        assert_eq!(geodesic.max_sweeps, sweeps);
+
+        let bytes = empty_root(|message| {
+            let root = message.init_root::<band_capnp::path_init_patch::Builder<'_>>();
+            root.init_geodesic_lower_ratio().set_value(1.5);
+        });
+        assert!(apply_geo(&mut geodesic, &bytes).is_err());
+        assert_eq!(
+            bits(geodesic.lower_ratio),
+            bits(GeodesicConfig::default().lower_ratio)
+        );
+
+        let mut oci = OcinebConfig::default();
+        let factor = oci.trigger_factor;
+        let bytes = empty_root(|message| {
+            let mut root =
+                message.init_root::<refine_capnp::oci_neb_refine_patch::Builder<'_>>();
+            root.reborrow()
+                .init_mode()
+                .set_value(refine_capnp::OciNebMode::PostBandRefinement);
+            root.init_trigger_relative_factor().set_value(0.2);
+        });
+        let message = read_framed(&bytes).expect("read");
+        assert!(
+            apply_ocineb_patch(
+                &mut oci,
+                message
+                    .get_root::<refine_capnp::oci_neb_refine_patch::Reader<'_>>()
+                    .expect("root"),
+            )
+            .is_err()
+        );
+        assert_eq!(bits(oci.trigger_factor), bits(factor));
+
+        let mut band = BandConfig {
+            min_mode: None,
+            ..Default::default()
+        };
+        let bytes = empty_root(|message| {
+            let root = message.init_root::<band_capnp::band_patch::Builder<'_>>();
+            root.init_refine().init_oci_neb().init_trigger_relative_factor().set_value(
+                f64::INFINITY,
+            );
+        });
+        apply_band_patch_bytes(&mut band, &bytes).expect("inf factor");
+        let refine = band.min_mode.expect("refine");
+        assert_eq!(bits(refine.trigger_factor), bits(f64::INFINITY));
     }
 }
