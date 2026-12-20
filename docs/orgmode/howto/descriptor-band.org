@@ -31,8 +31,12 @@ Frobenius norm of $J(x)^\top J(x)$. The sample count is
 in a free cell, where $F$ is the number of atoms whose three coordinates are
 frozen, and the active-row count when any axis is periodic. There is no
 hand-tuned damping constant when =DescriptorMetricConfig::damping= is left at
-its default =0.0=; $\rho = 1$ falls back to
-$\lambda_{\mathrm{eff}} = \operatorname{tr}(J^\top J)/k$.
+its default =0.0=. At the clip $\rho = 1$ the divided ridge
+$\rho/(1-\rho)$ diverges, and the band takes that limit: the descriptor
+spring and the descriptor-tangent weight vanish, and the fold guard keeps
+the rigid-mode-free chord. Substituting
+$\lambda_{\mathrm{eff}} = \operatorname{tr}(J^\top J)/k$ is a different metric
+and jumps against an image whose $\rho$ is only just below 1.
 An explicit positive =damping= $\lambda$ replaces OAS with the Tikhonov ridge
 $\lambda_{\mathrm{eff}} = \lambda$, or
 $\lambda_{\mathrm{eff}} = \lambda \, \lVert J \rVert_F^2 / n_{\mathrm{free}}$

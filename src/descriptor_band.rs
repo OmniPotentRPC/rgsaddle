@@ -1311,7 +1311,7 @@ impl DescriptorBandState {
             // The sample count is `oas_sample_count`: in a free cell,
             // `min(active rows, N(N-1)/2 - F(F-1)/2)`, with `F` the atoms whose
             // three coordinates are frozen. A periodic cell keeps the active-row count.
-            let eff_damping = if self.config.damping == 0.0 {
+            let (eff_damping, oas_flat) = if self.config.damping == 0.0 {
                 let free_cols: Vec<Vec<f64>> = (0..n_dof)
                     .filter(|&c| !self.frozen_coordinates[c])
                     .map(|c| j_mat.column(c).iter().copied().collect())
@@ -1352,12 +1352,22 @@ impl DescriptorBandState {
                     self.cell_spec.is_periodic(),
                 );
                 let rho = oas_shrinkage(tr_a, tr_a2, k_horiz, n_samples);
-                let ratio = if rho >= 1.0 - mach_eps() {
-                    1.0
-                } else {
-                    rho / (1.0 - rho)
-                };
-                ratio * mean_sv2
+                // The divided ridge λ = (ρ/(1-ρ)) μ is the convex estimator
+                // G = (1-ρ) A + ρ μ I written as (1-ρ)(A + λ I). That identity
+                // holds only for ρ < 1. At the OAS clip ρ = 1 the same estimator
+                // is G = μ I, which is the limit of the divided ridge, not
+                // A + μ I. Images on a band with n_samples = k (three and four
+                // atoms, where the free-cell distance count equals the internal
+                // dimension) sit on both sides of the clip, so substituting
+                // λ = μ makes the tangent, the spring and the fold weight jump.
+                // The clip therefore takes the limit: descriptor spring and
+                // descriptor-tangent weight vanish, and the fold guard keeps
+                // the rigid-mode-free chord. Unclipped images keep λ = (ρ/(1-ρ)) μ.
+                let flat = rho >= 1.0 - mach_eps();
+                let ratio = if flat { 1.0 } else { rho / (1.0 - rho) };
+                // Pullback damping stays finite. On the clip the fold weight
+                // and the spring take the ρ → 1 limit below.
+                (ratio * mean_sv2, flat)
             } else if self.scale_normalized_damping {
                 let mut frob2 = Sum2::new();
                 for c in 0..n_dof {
@@ -1368,9 +1378,12 @@ impl DescriptorBandState {
                         }
                     }
                 }
-                self.config.damping * (frob2.value().max(0.0) / n_free).max(mach_eps())
+                (
+                    self.config.damping * (frob2.value().max(0.0) / n_free).max(mach_eps()),
+                    false,
+                )
             } else {
-                self.config.damping
+                (self.config.damping, false)
             };
             let pb_cfg = PullbackConfig {
                 damping: eff_damping,
@@ -1389,15 +1402,8 @@ impl DescriptorBandState {
             )
             .map_err(|e| SaddleError::Invalid(e.to_string()))?;
 
-            // Optional manifold-tangent projection onto col(J_i): tau_p_proj = J_i * dx_tan
-            if self.config.manifold_tangent_projection {
-                let proj = j_mat.dot(&pb_tan.step);
-                let proj_norm = safe_norm(proj.view());
-                if proj_norm > mach_eps() {
-                    tau_p = proj / proj_norm;
-                }
-            }
-
+            // `dx = G^{-1} J^T tau_p` is already the Cartesian tangent.
+            // `J dx` lies in col(J) and is not fed back into `tau_r`.
             let mut tau_r = pb_tan.step;
             let tau_r_norm = safe_norm(tau_r.view());
             if tau_r_norm > mach_eps() {
@@ -1499,7 +1505,11 @@ impl DescriptorBandState {
                 };
                 let j_tr = j_mat.dot(&tau_r);
                 let j_tr_sq = safe_dot(j_tr.view(), j_tr.view()).max(0.0);
-                let phi_tik = if j_tr_sq + eff_damping > 0.0 {
+                // ρ → 1- sends φ → 0. The clip must take that limit, not the
+                // φ of the λ = μ substitute.
+                let phi_tik = if oas_flat {
+                    0.0
+                } else if j_tr_sq + eff_damping > 0.0 {
                     j_tr_sq / (j_tr_sq + eff_damping)
                 } else {
                     0.0
@@ -1541,7 +1551,14 @@ impl DescriptorBandState {
                 let j_tau = j_mat.dot(&tau_r);
                 let j_tau_sq = safe_dot(j_tau.view(), j_tau.view()).max(0.0);
                 let j_tau_norm = j_tau_sq.sqrt();
-                let spring_cart = spring_mag * j_tau_norm / (j_tau_sq + eff_damping);
+                // Divided-ridge spring. ρ → 1- sends it to 0; the λ = μ
+                // substitute does not, so a clipped image jumps against a
+                // neighbour whose ρ is only just below 1.
+                let spring_cart = if oas_flat {
+                    0.0
+                } else {
+                    spring_mag * j_tau_norm / (j_tau_sq + eff_damping)
+                };
                 let f_spring_par = &tau_r * spring_cart;
                 if self.config.doubly_nudged {
                     // Trygubenko-Wales (2004) doubly-nudged orthogonal descriptor spring pulled back via G_lambda^{-1} J_i^T.
@@ -1945,11 +1962,9 @@ impl DescriptorBandSession {
         let d = interior_jacs[0].nrows();
         let unit_weights = Array1::<f64>::ones(d);
         let damping = self.state.config.damping;
-        // Match `assemble_interior`: when `damping == 0.0`, OAS uses the
-        // unnormalized pullback `J_Z^T J_Z + mean_diag * I_k` (unit_trace =
-        // false) rather than shrinking all the way to flat `I_k` when
-        // `oas_rho == 1.0`. Scale-normalized unit-trace applies only to
-        // explicit positive damping (`damping > 0.0`).
+        // `damping == 0` builds the convex OAS metric
+        // `(1-ρ) J_Z^T J_Z + ρ μ I`, which is `μ I` at the clip. Unit-trace
+        // scaling applies only to an explicit positive damping.
         let use_unit_trace = damping > 0.0 && self.state.scale_normalized_damping;
         let remove_rigid = self.state.config.remove_translation;
         let max_move = self.state.config.max_move;
@@ -2465,6 +2480,55 @@ impl DescriptorSpaceOptimizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Three atoms have `N(N-1)/2 = 3N-6`, so free-cell OAS clips ρ to 1.
+    /// The divided ridge's limit (no descriptor spring, chord tangent) must
+    /// still converge. An explicit positive damping never enters this branch.
+    #[test]
+    fn oas_clip_limit_converges_three_atom_soap_band() {
+        let n_img = 7usize;
+        let mut init = Array2::<f64>::zeros((n_img, 9));
+        for i in 0..n_img {
+            let theta = std::f64::consts::PI * (1.0 - (i as f64) / ((n_img - 1) as f64));
+            init[[i, 0]] = 0.58 + 1.65 * theta.cos();
+            init[[i, 1]] = 1.65 * theta.sin();
+            init[[i, 6]] = 1.16;
+        }
+        let desc: Arc<dyn Descriptor> = Arc::new(
+            SoapDescriptor::new(SoapConfig {
+                cutoff: 5.0,
+                max_radial: 4,
+                max_angular: 3,
+                gaussian_width: 0.35,
+                species_vocab: vec![1, 6, 7],
+                aggregation: rgdesc_core::Aggregation::PerAtom,
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let metric = DescriptorMetricConfig {
+            damping: 0.0,
+            manifold_tangent_projection: true,
+            energy_weighted_springs: true,
+            climbing_image: true,
+            ci_trigger_force: 1.0,
+            force_tol: 5e-2,
+            max_move: 0.08,
+            step_size: 0.03,
+            remove_translation: true,
+            ..Default::default()
+        };
+        let mut sess = DescriptorBandSession::new(desc, metric, init, Some(vec![1, 6, 7]), None)
+            .unwrap()
+            .with_lbfgs_history(10);
+        let rep = sess.run(&HcnIsomerSurface, 400).unwrap();
+        assert!(
+            rep.converged,
+            "OAS clip limit failed: steps={} max_force={}",
+            rep.steps, rep.max_force
+        );
+    }
+
     use crate::geodesic::{GeodesicConfig, geodesic_path};
 
     #[test]
@@ -2477,8 +2541,8 @@ mod tests {
             0,
             "one coordinate is not a frozen atom"
         );
-        for c in 0..6 {
-            mask[c] = true;
+        for slot in &mut mask[..6] {
+            *slot = true;
         }
         assert_eq!(frozen_atom_count(&mask), 2);
         assert_eq!(oas_sample_count(10_000, 6, 0, false), 15);
