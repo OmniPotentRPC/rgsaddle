@@ -72,6 +72,9 @@ pub const PAPER_SV_TOL: f64 = 1.0 / 1_000_000.0;
 /// dummy direction comes from the Cartesian axis rule.
 const PAPER_CROSS_TOL: f64 = 1.0 / 10_000.0;
 
+/// Largest fractional-image window on one axis. Wider than a weld across one cell.
+const MAX_IMAGE_SPAN: i64 = 96;
+
 type Shift = [i32; 3];
 
 /// A neighbour of an atom: the neighbour's index and the lattice image
@@ -195,6 +198,8 @@ pub struct DummyHost {
     pub centre: usize,
     /// The two real atoms of the first bend the dummy replaced.
     pub partners: [usize; 2],
+    /// Lattice image of each partner, in the same order as `partners`.
+    pub partner_shifts: [[i32; 3]; 2],
 }
 
 /// A bend within the near-linear window at build time, left out of the
@@ -517,6 +522,15 @@ fn add_shift(a: Shift, b: Shift) -> Shift {
 
 const ZERO_SHIFT: Shift = [0; 3];
 
+fn image_index(x: f64) -> Result<i32, SaddleError> {
+    if !x.is_finite() || x.abs() >= 1.0e9 {
+        return Err(SaddleError::Solver(
+            "periodic image search is unbounded; the cell or the cutoff is degenerate".into(),
+        ));
+    }
+    Ok(x as i32)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct BondKey {
     i: usize,
@@ -658,6 +672,11 @@ impl<'a> Builder<'a> {
                     det / norm3(cross3(l[2], l[0])),
                     det / norm3(cross3(l[0], l[1])),
                 ];
+                if w.iter().any(|v| !v.is_finite() || *v <= 0.0) {
+                    return Err(SaddleError::Invalid(
+                        "lattice widths must be finite and positive".into(),
+                    ));
+                }
                 (Some(inv), w)
             }
         };
@@ -707,7 +726,12 @@ impl<'a> Builder<'a> {
 
     /// Every image shift `t` of atom `j` whose distance to atom `i` is
     /// under `cut`, with that distance.
-    fn images_within(&self, i: usize, j: usize, cut: f64) -> Vec<(Shift, f64)> {
+    fn images_within(
+        &self,
+        i: usize,
+        j: usize,
+        cut: f64,
+    ) -> Result<Vec<(Shift, f64)>, SaddleError> {
         let d0 = sub3(self.pos[j], self.pos[i]);
         let mut out = Vec::new();
         let (Some(inv), Some(l)) = (self.inv_rows, self.lattice) else {
@@ -715,7 +739,7 @@ impl<'a> Builder<'a> {
             if d < cut {
                 out.push((ZERO_SHIFT, d));
             }
-            return out;
+            return Ok(out);
         };
         let mut frac = [0.0; 3];
         for (k, fk) in frac.iter_mut().enumerate() {
@@ -726,9 +750,25 @@ impl<'a> Builder<'a> {
         let mut lo = [0i32; 3];
         let mut hi = [0i32; 3];
         for k in 0..3 {
+            if !self.widths[k].is_finite() || self.widths[k] <= 0.0 {
+                return Err(SaddleError::Invalid(
+                    "lattice widths must be finite and positive".into(),
+                ));
+            }
             let reach = cut / self.widths[k];
-            lo[k] = (-frac[k] - reach).ceil() as i32;
-            hi[k] = (-frac[k] + reach).floor() as i32;
+            if !frac[k].is_finite() || !reach.is_finite() {
+                return Err(SaddleError::NonFinite("topology fractional coordinate"));
+            }
+            // Extra cell: ceil/floor of a float bound can drop an image
+            // that is still inside the cutoff.
+            lo[k] = image_index((-frac[k] - reach).floor() - 1.0)?;
+            hi[k] = image_index((-frac[k] + reach).ceil() + 1.0)?;
+            if i64::from(hi[k]) - i64::from(lo[k]) > MAX_IMAGE_SPAN {
+                return Err(SaddleError::Solver(
+                    "periodic image search box is too large; the cell or the cutoff is degenerate"
+                        .into(),
+                ));
+            }
         }
         for t0 in lo[0]..=hi[0] {
             for t1 in lo[1]..=hi[1] {
@@ -747,7 +787,7 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     fn components(&self) -> (Vec<usize>, usize) {
@@ -796,7 +836,7 @@ impl<'a> Builder<'a> {
                     }
                     let rsum = self.radii[i] + self.radii[j];
                     let cut = sigma * rsum;
-                    for (t, d) in self.images_within(i, j, cut) {
+                    for (t, d) in self.images_within(i, j, cut)? {
                         if i == j && t == ZERO_SHIFT {
                             continue;
                         }
@@ -1158,12 +1198,23 @@ pub(crate) fn arm_angle(
 /// `ba x bc`, or the Cartesian-axis rule once that cross product is
 /// numerically unstable.
 fn dummy_direction(va: [f64; 3], vc: [f64; 3]) -> [f64; 3] {
-    let cr = cross3(unit3(va), unit3(vc));
+    let na = norm3(va);
+    let nc = norm3(vc);
+    if !(na > 0.0 && nc > 0.0) {
+        return [0.0, 0.0, 1.0];
+    }
+    let cr = cross3(scale3(va, 1.0 / na), scale3(vc, 1.0 / nc));
     let len = norm3(cr);
     if len >= PAPER_CROSS_TOL {
         return scale3(cr, 1.0 / len);
     }
-    let ac = unit3(sub3(vc, va));
+    let ac_raw = sub3(vc, va);
+    let nac = norm3(ac_raw);
+    let ac = if nac > 0.0 {
+        scale3(ac_raw, 1.0 / nac)
+    } else {
+        scale3(va, 1.0 / na)
+    };
     let mut axis = 0;
     for k in 1..3 {
         if ac[k].abs() < ac[axis].abs() {
@@ -1172,7 +1223,13 @@ fn dummy_direction(va: [f64; 3], vc: [f64; 3]) -> [f64; 3] {
     }
     let mut w = [0.0; 3];
     w[axis] = 1.0;
-    unit3(sub3(w, scale3(ac, dot3(ac, w))))
+    let proj = sub3(w, scale3(ac, dot3(ac, w)));
+    let np = norm3(proj);
+    if np > 0.0 {
+        scale3(proj, 1.0 / np)
+    } else {
+        [0.0, 0.0, 1.0]
+    }
 }
 
 impl Primitives {
@@ -1225,6 +1282,7 @@ impl Primitives {
                 frame_index: x,
                 centre: d.centre,
                 partners: [d.partners[0].atom, d.partners[1].atom],
+                partner_shifts: [d.partners[0].shift, d.partners[1].shift],
             });
         }
         let mut dummy_xyz = Array1::zeros(3 * hosts.len());
@@ -1339,6 +1397,28 @@ impl Wilson {
     }
 }
 
+/// Largest `|B w|` for a unit rigid motion. `vert` is the orthogonal
+/// projector onto that space, so this is the operator norm of `B vert`.
+fn max_rigid_leak(b: &Array2<f64>, vert: &Array2<f64>) -> Result<f64, SaddleError> {
+    let m = b.nrows();
+    let p = b.ncols();
+    if m == 0 || p == 0 {
+        return Ok(0.0);
+    }
+    let bp = b.dot(vert);
+    let gram = if m <= p {
+        bp.dot(&bp.t())
+    } else {
+        bp.t().dot(&bp)
+    };
+    if gram.nrows() == 0 {
+        return Ok(0.0);
+    }
+    let (lam, _) = exact_eigh(gram.view())?;
+    let max_l = lam.iter().fold(0.0_f64, |acc, &l| acc.max(l));
+    Ok(max_l.max(0.0).sqrt())
+}
+
 /// Measure `chart` at the Wilson frame `frame` against the rigid
 /// quotient. `n_real` is the number of real atoms; `pins` are the dummy
 /// pins, if any.
@@ -1358,12 +1438,7 @@ pub fn check_chart(
     let (unwrapped, periodic_network) = unwrap_frame(chart, frame)?;
     let rigid = rigid_vertical(&unwrapped, periodic_network);
     let rigid_dof = rigid.1;
-    let mut leak = 0.0_f64;
-    for k in 0..p {
-        let w = rigid.0.column(k).to_owned();
-        let bw = b.dot(&w);
-        leak = leak.max(bw.dot(&bw).sqrt());
-    }
+    let leak = max_rigid_leak(&b, &rigid.0)?;
     let expected_rank = p.saturating_sub(rigid_dof);
 
     let (pin_rank, pinned_rank, pinned_expected) = match pins {
@@ -1387,6 +1462,11 @@ pub fn check_chart(
         _ => (0, rank, expected_rank),
     };
 
+    if 3 * n_real > unwrapped.len() {
+        return Err(SaddleError::Shape(
+            "n_real does not fit the Wilson frame".into(),
+        ));
+    }
     let real_rigid = rigid_vertical(
         &unwrapped.slice(ndarray::s![..3 * n_real]).to_owned(),
         periodic_network,
@@ -1422,6 +1502,11 @@ fn unwrap_frame(
     chart: &Constraints,
     frame: ArrayView1<f64>,
 ) -> Result<(Array1<f64>, bool), SaddleError> {
+    if frame.len() % 3 != 0 {
+        return Err(SaddleError::Shape(
+            "Wilson frame length must be a multiple of 3".into(),
+        ));
+    }
     let n = frame.len() / 3;
     let mut adj: Vec<Vec<(usize, Shift)>> = vec![Vec::new(); n];
     for (idx, eq) in chart.equalities().iter().enumerate() {
@@ -1430,6 +1515,11 @@ fn unwrap_frame(
                 Some(im) => (im[0], im[1]),
                 None => (ZERO_SHIFT, ZERO_SHIFT),
             };
+            if atoms[0] >= n || atoms[1] >= n {
+                return Err(SaddleError::Shape(
+                    "bond atom index is outside the Wilson frame".into(),
+                ));
+            }
             let rel = add_shift(iv, negate(iu));
             adj[atoms[0]].push((atoms[1], rel));
             adj[atoms[1]].push((atoms[0], negate(rel)));
@@ -1480,6 +1570,9 @@ fn unwrap_frame(
 fn rigid_vertical(x: &Array1<f64>, translations_only: bool) -> (Array2<f64>, usize) {
     let p = x.len();
     let n = p / 3;
+    if n == 0 || p != 3 * n {
+        return (Array2::zeros((p, p)), 0);
+    }
     let mut vert = Array2::zeros((p, p));
     for k in 0..p {
         let mut e = Array1::zeros(p);

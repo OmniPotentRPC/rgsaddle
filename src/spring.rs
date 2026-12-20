@@ -260,8 +260,12 @@ pub(crate) fn energy_weighted_constants_into(
 ) {
     let n = energies.len();
     ks.clear();
+    if !k_min.is_finite() {
+        ks.resize(n.saturating_sub(1), 0.0);
+        return;
+    }
     ks.resize(n.saturating_sub(1), k_min);
-    if n < 3 {
+    if !k_max.is_finite() || n < 3 || energies.iter().any(|energy| !energy.is_finite()) {
         return;
     }
     let (left, right) = match ends.carried() {
@@ -284,14 +288,17 @@ pub(crate) fn energy_weighted_constants_into(
         .slice(ndarray::s![1..n - 1])
         .fold(f64::NEG_INFINITY, |m, &e| m.max(e));
     let span = highest - reference;
-    if span.is_nan() || span < 1e-10 {
+    if !span.is_finite() || span < 1e-10 {
         return;
     }
     for (i, k) in ks.iter_mut().enumerate() {
         let e = energies[i].max(energies[i + 1]);
         if e > reference {
             let alpha = ((highest - e) / span).clamp(0.0, 1.0);
-            *k = (1.0 - alpha) * k_max + alpha * k_min;
+            let value = (1.0 - alpha) * k_max + alpha * k_min;
+            if value.is_finite() {
+                *k = value;
+            }
         }
     }
 }
@@ -300,7 +307,7 @@ pub(crate) fn energy_weighted_constants_into(
 /// scale from a gradient to an Onsager-Machlup displacement.
 pub(crate) fn onsager_machlup_scale(k: f64) -> f64 {
     let two_k = 2.0 * k;
-    if two_k.abs() < OM_RECIP_EPS {
+    if !two_k.is_finite() || two_k.abs() < OM_RECIP_EPS {
         0.0
     } else {
         1.0 / two_k

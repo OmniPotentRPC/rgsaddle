@@ -148,7 +148,18 @@ impl ImageInterpolation for LinearInterpolation {
         if let Some(cell) = &self.cell {
             cell.minimum_image(&mut step);
         }
-        Ok(&left + &step * 0.5)
+        if step.iter().any(|v| !v.is_finite()) || step.iter().all(|v| *v == 0.0) {
+            return Err(if step.iter().any(|v| !v.is_finite()) {
+                SaddleError::NonFinite("interpolation")
+            } else {
+                SaddleError::Invalid("interpolation segment has no finite length".into())
+            });
+        }
+        let mid = &left + &step * 0.5;
+        if mid.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("interpolation"));
+        }
+        Ok(mid)
     }
 }
 
@@ -202,8 +213,22 @@ impl ImageInterpolation for IdppInterpolation {
         if let Some(cell) = &self.cell {
             crate::mic::wrap_difference_image(cell, &mut step);
         }
+        if step.iter().any(|v| !v.is_finite()) || step.iter().all(|v| *v == 0.0) {
+            return Err(if step.iter().any(|v| !v.is_finite()) {
+                SaddleError::NonFinite("interpolation")
+            } else {
+                SaddleError::Invalid("interpolation segment has no finite length".into())
+            });
+        }
         let start = &left + &step * 0.5;
-        crate::idpp::idpp_midpoint(left, right, start, self.cell.as_ref(), &self.config)
+        if start.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("interpolation"));
+        }
+        let image = crate::idpp::idpp_midpoint(left, right, start, self.cell.as_ref(), &self.config)?;
+        if image.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("interpolation"));
+        }
+        Ok(image)
     }
 }
 
@@ -242,6 +267,21 @@ impl ImageInterpolation for TricsInterpolation {
                 "TRICS interpolation needs a segment after row {after}"
             )));
         }
+        let dof = chain.ncols();
+        if dof == 0 || !dof.is_multiple_of(3) {
+            return Err(SaddleError::Shape(format!(
+                "TRICS interpolation needs a 3N segment; got {dof} columns"
+            )));
+        }
+        let left = chain.row(after);
+        let right = chain.row(after + 1);
+        if !left.iter().chain(right.iter()).all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("interpolation"));
+        }
+        let step = &right - &left;
+        if step.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("interpolation"));
+        }
         let path = initialize_path(
             chain.row(after),
             chain.row(after + 1),
@@ -249,7 +289,15 @@ impl ImageInterpolation for TricsInterpolation {
             None,
             &PathInitializer::Trics(self.config.clone()),
         )?;
+        if path.nrows() <= TRICS_INSERTION_IMAGES / 2 {
+            return Err(SaddleError::Shape(
+                "TRICS interpolation returned no midpoint".into(),
+            ));
+        }
         let middle = path.row(TRICS_INSERTION_IMAGES / 2);
+        if !middle.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("TRICS interpolation"));
+        }
         if middle == chain.row(after) || middle == chain.row(after + 1) {
             return Err(SaddleError::Solver(
                 "TRICS interpolation produced a degenerate midpoint".into(),
@@ -317,6 +365,9 @@ pub fn worst_segment(
     let emin = energies.iter().copied().fold(f64::INFINITY, f64::min);
     let emax = energies.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let enorm = emax - emin;
+    if !enorm.is_finite() {
+        return Err(SaddleError::NonFinite("worst segment"));
+    }
     if enorm <= 0.0 {
         return Ok(longest);
     }
@@ -324,6 +375,9 @@ pub fn worst_segment(
     for j in 0..lengths.len() {
         let gap = (energies[j + 1] - energies[j]) * (energies[j + 1] + energies[j] - 2.0 * emin)
             / (2.0 * enorm);
+        if !gap.is_finite() {
+            return Err(SaddleError::NonFinite("worst segment"));
+        }
         weights.push(gap.abs());
     }
     let f_r = lengths.iter().copied().fold(0.0_f64, f64::max) / span;

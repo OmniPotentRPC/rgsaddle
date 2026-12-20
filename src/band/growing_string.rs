@@ -155,7 +155,11 @@ impl GrowingStringConfig {
     /// Equal arc-length reparametrization scheme for fragment and full-string placement.
     #[must_use]
     pub fn with_reparametrization(mut self, reparametrization: Reparametrization) -> Self {
-        self.band.string = Some(StringConfig::default().with_reparametrization(reparametrization));
+        let string = match self.band.string {
+            Some(cfg) => cfg.with_reparametrization(reparametrization),
+            None => StringConfig::default().with_reparametrization(reparametrization),
+        };
+        self.band.string = Some(string);
         self
     }
 
@@ -893,8 +897,9 @@ impl GrowingStringSession {
     /// Replace the per-atom fixed mask.
     pub fn set_fixed_atoms(&mut self, fixed: Vec<bool>) -> Result<(), SaddleError> {
         if let Some(joined) = &mut self.joined {
-            self.config.band.fixed_atoms.clone_from(&fixed);
-            return joined.set_fixed_atoms(fixed);
+            joined.set_fixed_atoms(fixed.clone())?;
+            self.config.band.fixed_atoms = fixed;
+            return Ok(());
         }
         let mut candidate = self.config.clone();
         candidate.band.fixed_atoms = fixed;
@@ -1437,6 +1442,12 @@ impl GrowingStringSession {
         surface: &S,
         max_steps: usize,
     ) -> Result<GrowingStringReport, SaddleError> {
+        if max_steps == 0 || self.iteration >= max_steps {
+            return Err(SaddleError::Invalid(
+                "growing string run requires max_steps greater than the steps already taken"
+                    .into(),
+            ));
+        }
         let mut report = self.step(surface)?;
         while report.status == BandStatus::Running && self.iteration < max_steps {
             report = self.step(surface)?;

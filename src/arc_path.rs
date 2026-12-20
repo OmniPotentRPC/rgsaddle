@@ -61,6 +61,57 @@ pub struct PathGeometry {
     pub arc: f64,
 }
 
+fn finite_tangent(tangent: &Array1<f64>) -> Result<(), SaddleError> {
+    if !tangent.iter().all(|v| v.is_finite()) {
+        return Err(SaddleError::NonFinite("PAFI tangent"));
+    }
+    // 1e-10 matches the band tangent cutoff. A turning parabola is far below it.
+    let norm2 = tangent.dot(tangent);
+    if !(norm2.is_finite() && norm2 > 1e-20) {
+        return Err(SaddleError::Invalid("PAFI tangent vanished".into()));
+    }
+    Ok(())
+}
+
+fn finite_row(row: &Array1<f64>) -> bool {
+    row.iter().all(|v| v.is_finite())
+}
+
+/// Chord length. The plain sum of squares is kept when it is finite so
+/// existing arc values stay bit-stable. A separating coordinate past
+/// about 1e154 overflows that sum and takes the scaled norm instead.
+fn chord_length(left: &Array1<f64>, right: &Array1<f64>) -> f64 {
+    let mut scale = 0.0_f64;
+    let mut sumsq = 0.0_f64;
+    let mut naive = 0.0_f64;
+    let mut naive_ok = true;
+    for (a, b) in right.iter().zip(left.iter()) {
+        let d = a - b;
+        if !d.is_finite() {
+            return d;
+        }
+        if naive_ok {
+            naive += d * d;
+            if !naive.is_finite() {
+                naive_ok = false;
+            }
+        }
+        let ax = d.abs();
+        if ax == 0.0 {
+            continue;
+        }
+        if ax > scale {
+            let ratio = if scale == 0.0 { 0.0 } else { scale / ax };
+            sumsq = sumsq * ratio * ratio + 1.0;
+            scale = ax;
+        } else {
+            let ratio = ax / scale;
+            sumsq += ratio * ratio;
+        }
+    }
+    if naive_ok { naive.sqrt() } else { scale * sumsq.sqrt() }
+}
+
 impl ArcPath {
     /// Build the path from ordered frames and their parameters.
     ///
@@ -116,6 +167,11 @@ impl ArcPath {
     /// profile: its forward barrier starts from the other end.
     pub fn reversed(&self) -> Result<Self, SaddleError> {
         let (first, last) = self.bounds();
+        if !(first + last).is_finite() {
+            return Err(SaddleError::Invalid(
+                "PAFI arc bounds are too large to reverse".into(),
+            ));
+        }
         let values = self.spline.values();
         Self::new(
             self.spline
@@ -147,6 +203,12 @@ impl ArcPath {
                 "a PAFI path needs at least two frames".into(),
             ));
         }
+        let width = positions[0].len();
+        if width == 0 || positions.iter().any(|frame| frame.len() != width) {
+            return Err(SaddleError::Shape(
+                "PAFI path frames must share one nonempty length".into(),
+            ));
+        }
         let mut arc = 0.0;
         let mut frames = Vec::with_capacity(positions.len());
         frames.push(PathFrame {
@@ -154,12 +216,7 @@ impl ArcPath {
             arc,
         });
         for pair in positions.windows(2) {
-            let step = pair[1]
-                .iter()
-                .zip(pair[0].iter())
-                .map(|(a, b)| (a - b) * (a - b))
-                .sum::<f64>()
-                .sqrt();
+            let step = chord_length(&pair[0], &pair[1]);
             if !(step.is_finite() && step > 0.0) {
                 return Err(SaddleError::Invalid(
                     "PAFI frames must be finite and distinct".into(),
@@ -189,7 +246,8 @@ impl ArcPath {
 
     /// Spline geometry at `arc`, which must lie in [`ArcPath::bounds`]; a
     /// parameter outside it is [`SaddleError::Invalid`], and a `NaN` or
-    /// infinite `arc` is [`SaddleError::NonFinite`].
+    /// infinite `arc` is [`SaddleError::NonFinite`]. A vanished tangent is
+    /// [`SaddleError::Invalid`]. A non-finite derivative is [`SaddleError::NonFinite`].
     pub fn geometry(&self, arc: f64) -> Result<PathGeometry, SaddleError> {
         if !arc.is_finite() {
             return Err(SaddleError::NonFinite("PAFI arc"));
@@ -201,6 +259,10 @@ impl ArcPath {
             )));
         }
         let [positions, tangent, curvature, jerk] = self.spline.derivatives(arc);
+        finite_tangent(&tangent)?;
+        if !finite_row(&positions) || !finite_row(&curvature) || !finite_row(&jerk) {
+            return Err(SaddleError::NonFinite("PAFI path derivative"));
+        }
         Ok(PathGeometry {
             positions,
             tangent,
@@ -226,6 +288,10 @@ impl PathGeometry {
         // The third derivative is the one-sided value from `derivatives`,
         // the same segment `ArcPath::geometry` reads.
         let jerk = spline.derivatives(arc)[3].clone();
+        finite_tangent(&sample.first)?;
+        if !finite_row(&sample.value) || !finite_row(&sample.second) || !finite_row(&jerk) {
+            return Err(SaddleError::NonFinite("PAFI path derivative"));
+        }
         Ok(Self {
             positions: sample.value,
             tangent: sample.first,
@@ -233,5 +299,43 @@ impl PathGeometry {
             jerk,
             arc,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ndarray::array;
+
+    use super::{ArcPath, PathFrame};
+    use crate::error::SaddleError;
+
+    #[test]
+    fn unequal_frames_are_a_shape_error() {
+        let frames = [array![0.0, 0.0, 0.0], array![0.0, 0.0, 0.0, 1.0]];
+        let err = ArcPath::from_positions(&frames).unwrap_err();
+        assert!(matches!(err, SaddleError::Shape(_)), "{err}");
+    }
+
+    #[test]
+    fn a_turning_parabola_has_no_tangent_at_the_tip() {
+        let frames = vec![
+            PathFrame {
+                positions: array![0.0, 0.0, 0.0],
+                arc: 0.0,
+            },
+            PathFrame {
+                positions: array![1.0, 0.0, 0.0],
+                arc: 1.0,
+            },
+            PathFrame {
+                positions: array![0.0, 0.0, 0.0],
+                arc: 2.0,
+            },
+        ];
+        let path = ArcPath::new(frames).unwrap();
+        let start = path.geometry(0.0).unwrap();
+        assert!(start.tangent[0] > 1.0, "{:?}", start.tangent);
+        let err = path.geometry(1.0).unwrap_err();
+        assert!(matches!(err, SaddleError::Invalid(_)), "{err}");
     }
 }

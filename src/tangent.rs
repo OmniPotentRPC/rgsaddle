@@ -116,10 +116,11 @@ pub struct SplineTangents {
 
 /// Fit [`SplineTangents`] through `positions`.
 ///
-/// `positions` is `(images, 3N)`, at least two images. With `cell` set,
-/// each chord is the minimum image; the spline still interpolates the
-/// Cartesian rows. Three images give the interpolating parabola and four
-/// or more the not-a-knot cubic, the same end condition as ASE's
+/// `positions` is `(images, 3N)`, at least two images. With `cell` set
+/// each chord is the minimum image, and a wrap unwraps the later rows
+/// before the fit so the tangent follows the short periodic path. Three
+/// images give the interpolating parabola and four or more the not-a-knot
+/// cubic, the same end condition as ASE's
 /// `CubicSpline(..., bc_type='not-a-knot')`.
 ///
 /// # Errors
@@ -150,7 +151,7 @@ pub fn spline_tangents(
     positions: ArrayView2<f64>,
     cell: Option<&Cell>,
 ) -> Result<SplineTangents, SaddleError> {
-    let (parameter, spline) = path_spline(positions, cell)?;
+    let (parameter, _unwrapped, spline) = path_spline(positions, cell)?;
     let dof = positions.ncols();
     let mut tangents = Array2::zeros((positions.nrows(), dof));
     let mut curvature = Array2::zeros((positions.nrows(), dof));
@@ -175,9 +176,11 @@ pub fn spline_tangents(
 
 /// Place the interior images at equal steps of the normalized chord length.
 ///
-/// The curve is the same not-a-knot cubic as [`spline_tangents`]. Image
-/// `i` of `n` moves to parameter `i / (n - 1)`. The first and last rows
-/// stay where they are. This is the redistribution of ASE's
+/// The curve is the same not-a-knot cubic as [`spline_tangents`]. Image `i`
+/// of `n` moves to parameter `i / (n - 1)`. Endpoints stay on that curve.
+/// With no wrap they are the input rows. After a wrap they are the unwrapped
+/// endpoints, so a row stored across a periodic boundary shifts by a lattice
+/// vector. This is the redistribution of ASE's
 /// `NEB(method='string')` with the identity preconditioner: uniform in
 /// the chord-length parameter, not equal arc length of the spline.
 ///
@@ -194,8 +197,7 @@ pub fn spline_resample(
             "string redistribution needs at least three images".into(),
         ));
     }
-    let spline = path_spline(positions, cell)?.1;
-    let mut out = positions.to_owned();
+    let (_parameter, mut out, spline) = path_spline(positions, cell)?;
     let last = (positions.nrows() - 1) as f64;
     for i in 1..positions.nrows() - 1 {
         let sample = spline.sample(i as f64 / last)?;
@@ -204,11 +206,11 @@ pub fn spline_resample(
     Ok(out)
 }
 
-/// Normalized chord-length parameter and the Cartesian spline on it.
+/// Normalized minimum-image chord parameter and the spline on the unwrapped rows.
 fn path_spline(
     positions: ArrayView2<f64>,
     cell: Option<&Cell>,
-) -> Result<(Vec<f64>, Spline), SaddleError> {
+) -> Result<(Vec<f64>, Array2<f64>, Spline), SaddleError> {
     let rows = positions.nrows();
     let dof = positions.ncols();
     if rows < 2 || dof == 0 || !dof.is_multiple_of(3) {
@@ -219,10 +221,13 @@ fn path_spline(
     if !positions.iter().all(|value| value.is_finite()) {
         return Err(SaddleError::NonFinite("spline tangent"));
     }
+    let mut unwrapped = positions.to_owned();
     let mut parameter = vec![0.0; rows];
     let mut acc = 0.0;
-    for (i, slot) in parameter.iter_mut().enumerate().skip(1) {
-        let mut step = (&positions.row(i) - &positions.row(i - 1)).to_owned();
+    let mut jumped = false;
+    for i in 1..rows {
+        let raw = (&positions.row(i) - &positions.row(i - 1)).to_owned();
+        let mut step = raw.clone();
         if let Some(cell) = cell {
             cell.minimum_image(&mut step);
         }
@@ -231,12 +236,21 @@ fn path_spline(
             return Err(SaddleError::NonFinite("spline tangent"));
         }
         acc += chord;
-        *slot = acc;
+        parameter[i] = acc;
+        // Once a chord takes the short image, later rows stay on that branch.
+        if jumped || step != raw {
+            jumped = true;
+            let base = unwrapped.row(i - 1).to_owned();
+            unwrapped.row_mut(i).assign(&(&base + &step));
+        }
     }
     if !(acc.is_finite() && acc > 0.0) {
         return Err(SaddleError::Invalid(
             "spline tangent path has no length".into(),
         ));
+    }
+    if !unwrapped.iter().all(|value| value.is_finite()) {
+        return Err(SaddleError::NonFinite("spline tangent"));
     }
     for value in &mut parameter {
         *value /= acc;
@@ -249,8 +263,8 @@ fn path_spline(
             ));
         }
     }
-    let spline = Spline::new(&parameter, &positions.to_owned(), SplineEnds::NotAKnot)?;
-    Ok((parameter, spline))
+    let spline = Spline::new(&parameter, &unwrapped, SplineEnds::NotAKnot)?;
+    Ok((parameter, unwrapped, spline))
 }
 
 #[cfg(test)]
@@ -391,5 +405,22 @@ mod tests {
         let positions = array![[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
         let err = spline_tangents(positions.view(), None).unwrap_err();
         assert!(matches!(err, SaddleError::Invalid(_)), "{err}");
+    }
+
+    #[test]
+    fn periodic_spline_follows_the_short_chord() {
+        let positions = array![
+            [0.1, 0.0, 0.0],
+            [9.95, 0.0, 0.0],
+            [9.7, 0.0, 0.0],
+        ];
+        let cell = Cell([[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]);
+        let frame = spline_tangents(positions.view(), Some(&cell)).unwrap();
+        assert_abs_diff_eq!(frame.tangents[[1, 0]], -1.0, epsilon = 1e-8);
+        assert_abs_diff_eq!(frame.tangents[[1, 1]], 0.0, epsilon = 1e-8);
+        let moved = spline_resample(positions.view(), Some(&cell)).unwrap();
+        assert_abs_diff_eq!(moved[[0, 0]], 0.1, epsilon = 1e-8);
+        assert_abs_diff_eq!(moved[[1, 0]], -0.1, epsilon = 1e-8);
+        assert_abs_diff_eq!(moved[[2, 0]], -0.3, epsilon = 1e-8);
     }
 }

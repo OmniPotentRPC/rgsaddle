@@ -1488,11 +1488,11 @@ impl<S: PointSurface> PointSurface for Counted<'_, S> {
 }
 
 fn angle(a: [f64; 3], b: [f64; 3]) -> f64 {
-    dot3(a, b).clamp(-1.0, 1.0).acos()
+    rgsafemath_core::angle_rad(&a, &b)
 }
 
 fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
-    let n = dot3(v, v).sqrt();
+    let n = rgsafemath_core::blue_norm2(&v);
     (n.is_finite() && n > 1e-12).then(|| [v[0] / n, v[1] / n, v[2] / n])
 }
 

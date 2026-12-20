@@ -714,7 +714,7 @@ fn eigen_step<S: crate::minmode::PointSurface>(
     engine: &mut EigenEngine,
     surface: &S,
 ) -> Result<StencilReport, SaddleError> {
-    let (_energy, gradient) = surface.eval(engine.x.view())?;
+    let (energy0, gradient) = surface.eval(engine.x.view())?;
     let hessian = crate::linalg::finite_difference_hessian(surface, engine.x.view(), engine.dr)?;
     let (values, vectors) = crate::eigensolve::exact_eigh(hessian.view())?;
     let mut mode = vectors.column(0).to_owned();
@@ -735,7 +735,14 @@ fn eigen_step<S: crate::minmode::PointSurface>(
             evaluations: calls.load(Ordering::Relaxed),
         });
     }
-    let turned = previous.dot(&engine.mode).abs().min(1.0).acos();
+    let turned = match (previous.as_slice(), engine.mode.as_slice()) {
+        (Some(a), Some(b)) => rgsafemath_core::acute_angle_rad(a, b),
+        _ => {
+            let a: Vec<f64> = previous.iter().copied().collect();
+            let b: Vec<f64> = engine.mode.iter().copied().collect();
+            rgsafemath_core::acute_angle_rad(&a, &b)
+        }
+    };
     if turned > crate::minmode::MODE_RESET_ANGLE {
         engine.solver.forget();
     } else {
@@ -769,7 +776,7 @@ fn eigen_step<S: crate::minmode::PointSurface>(
     let slot: Mutex<Option<SaddleError>> = Mutex::new(None);
     let eval = |xv: ArrayView1<f64>| {
         let answer = if xv == start.view() {
-            Ok((0.0, gradient.clone()))
+            Ok((energy0, gradient.clone()))
         } else {
             calls.fetch_add(1, Ordering::Relaxed);
             surface.eval(xv)

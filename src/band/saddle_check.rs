@@ -167,6 +167,8 @@ impl BandSession {
                 };
                 self.refine_escape(image, start, saved, push.reaction, tangent)?;
                 self.saddle.escapes += 1;
+                self.saddle.certified = None;
+                report.saddle_index = None;
                 report.status = BandStatus::Running;
             }
         }

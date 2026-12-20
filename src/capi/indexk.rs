@@ -180,6 +180,14 @@ fn search_of(config: &RgsaddleIndexKConfig) -> Result<(MinModeConfig, BlockEigen
     if config.index < 1 || config.max_rotations < 0 || config.max_block_iterations <= 0 {
         return Err(RGSADDLE_INVALID_PARAMETER);
     }
+    if !(config.dr.is_finite() && config.dr > 0.0)
+        || !(config.rotation_tol.is_finite() && config.rotation_tol >= 0.0)
+        || !(config.force_tol.is_finite() && config.force_tol >= 0.0)
+        || !(config.max_move.is_finite() && config.max_move > 0.0)
+        || !(config.residual_tol.is_finite() && config.residual_tol >= 0.0)
+    {
+        return Err(RGSADDLE_INVALID_PARAMETER);
+    }
     let Ok(max_rotations) = usize::try_from(config.max_rotations) else {
         return Err(RGSADDLE_INVALID_PARAMETER);
     };

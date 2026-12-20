@@ -372,6 +372,28 @@ fn check_gradient(gradient: &Array1<f64>, length: usize) -> Result<(), SaddleErr
     Ok(())
 }
 
+fn reject_non_finite<'a>(
+    values: impl IntoIterator<Item = &'a f64>,
+    label: &'static str,
+) -> Result<(), SaddleError> {
+    if values.into_iter().any(|value| !value.is_finite()) {
+        return Err(SaddleError::NonFinite(label));
+    }
+    Ok(())
+}
+
+/// Kinetic pressure after centre-of-mass momentum removal.
+///
+/// `2 KE / (3 V)` averages to `(N - 1) kT / V`. Multiplying by `N / (N - 1)`
+/// restores the thermodynamic pressure `N kT / V`.
+fn thermodynamic_kinetic_pressure(kinetic_energy: f64, volume: f64, atoms: usize) -> f64 {
+    if atoms < 2 || !(volume.is_finite() && volume > 0.0) {
+        return f64::NAN;
+    }
+    let n = atoms as f64;
+    2.0 * kinetic_energy / (3.0 * volume) * (n / (n - 1.0))
+}
+
 /// Refuse every input the sampler cannot integrate, before any step runs
 /// and before `positions` or `cell` are touched.
 fn validate(
@@ -539,11 +561,11 @@ fn advance_checkpoint(
 /// The default barostat is stochastic cell rescaling.  Its log-volume
 /// increment is the Berendsen drift plus the noise of Bernetti and Bussi
 /// (J. Chem. Phys. 153, 114107 (2020), doi:10.1063/5.0020514, eq. 5).
-/// Positions and the cell are scaled by the exponential of one third of
-/// that increment, and the velocities by the inverse, because the pressure
-/// uses the instantaneous kinetic energy.  [`NptBarostat::Berendsen`] keeps
-/// the deterministic rescaling, limited to half a percent, and reports no
-/// ensemble fluctuations.
+/// Positions and the cell are scaled by exp(d ln V / 3). Velocities are
+/// left unchanged: kinetic pressure is already in the log-volume drift,
+/// and an inverse velocity scale heats the system by exp(2*s*s/9) per
+/// step at zero drift (s is the std of d ln V). [`NptBarostat::Berendsen`]
+/// keeps a deterministic volume factor, limited to half a percent.
 ///
 /// # Errors
 ///
@@ -552,8 +574,10 @@ fn advance_checkpoint(
 /// is empty or not a multiple of three, when a control is not finite and
 /// positive (the target pressure only has to be finite), when the run is
 /// too short for two production blocks, when the cell has no volume, when
-/// the cell is not cubic, or when adding `extension_steps` to the step
-/// counter would overflow. [`SaddleError::NonFinite`]
+/// the cell is not cubic, when adding `extension_steps` to the step
+/// counter would overflow, when a mass, timestep, or barostat product
+/// overflows or underflows, or when the sample buffers cannot be allocated.
+/// [`SaddleError::NonFinite`]
 /// when `positions` or `cell` hold a NaN or an infinity, or when the
 /// evaluator or the integration produces one; no partial report is
 /// returned. Invalid input is refused before `evaluate` is called and
@@ -576,43 +600,64 @@ where
     let dt = config.timestep_s * omega;
     let gamma = config.langevin_gamma_per_s / omega;
     let tau = config.berendsen_tau_s * omega;
+    let thermal_over_mass = thermal / mass_amu;
+    let dt_over_mass = dt / mass_amu;
+    let coupling = config.compressibility_per_ev_a3 * dt / tau;
+    if !(thermal_over_mass.is_finite() && thermal_over_mass >= 0.0)
+        || !(dt_over_mass.is_finite() && dt_over_mass > 0.0)
+        || !(coupling.is_finite() && coupling > 0.0)
+    {
+        return Err(SaddleError::Invalid(
+            "NPT mass, timestep, or barostat coupling overflows or underflows in internal units"
+                .into(),
+        ));
+    }
     let mut rng = Rng::new(config.seed);
     let mut velocity = Array1::zeros(positions.len());
-    let sigma = (thermal / mass_amu).sqrt();
+    let sigma = thermal_over_mass.sqrt();
     for value in velocity.iter_mut() {
         *value = sigma * rng.normal();
     }
     zero_mean(&mut velocity);
 
-    let mut lattice_samples = Vec::with_capacity(
-        config
-            .maximum_steps
-            .saturating_sub(config.equilibration_steps),
-    );
-    let mut pressure_samples = Vec::with_capacity(lattice_samples.capacity());
+    fn out_of_memory() -> SaddleError {
+        SaddleError::Invalid("NPT production length does not fit in memory".into())
+    }
+    let initial_samples = config.steps.saturating_sub(config.equilibration_steps);
+    let mut lattice_samples = Vec::new();
+    let mut pressure_samples = Vec::new();
+    lattice_samples
+        .try_reserve(initial_samples)
+        .map_err(|_| out_of_memory())?;
+    pressure_samples
+        .try_reserve(initial_samples)
+        .map_err(|_| out_of_memory())?;
     let mut next_check = config.steps;
     let mut report = None;
 
     for step in 0..config.maximum_steps {
         let (_, gradient, _) = evaluate(positions.view(), *cell)?;
         check_gradient(&gradient, positions.len())?;
-        velocity = &velocity + &(&gradient * (-0.5 * dt / mass_amu));
+        velocity = &velocity + &(&gradient * (-0.5 * dt_over_mass));
         *positions = &*positions + &(&velocity * (0.5 * dt));
 
         let damp = (-gamma * dt).exp();
-        let noise = (thermal / mass_amu * (1.0 - damp * damp)).sqrt();
+        let noise = (thermal_over_mass * (1.0 - damp * damp)).sqrt();
         for value in velocity.iter_mut() {
             *value = damp * *value + noise * rng.normal();
         }
         zero_mean(&mut velocity);
         *positions = &*positions + &(&velocity * (0.5 * dt));
+        reject_non_finite(positions.iter(), "NPT positions")?;
 
         let (_, gradient, stress) = evaluate(positions.view(), *cell)?;
         check_gradient(&gradient, positions.len())?;
         if stress.iter().flatten().any(|value| !value.is_finite()) {
             return Err(SaddleError::NonFinite("NPT stress"));
         }
-        velocity = &velocity + &(&gradient * (-0.5 * dt / mass_amu));
+        velocity = &velocity + &(&gradient * (-0.5 * dt_over_mass));
+        zero_mean(&mut velocity);
+        reject_non_finite(velocity.iter(), "NPT velocity")?;
 
         let configurational_stress = (stress[0][0] + stress[1][1] + stress[2][2]) / 3.0;
         let kinetic_energy = velocity
@@ -623,14 +668,14 @@ where
         if !(volume.is_finite() && volume > 0.0) {
             return Err(SaddleError::NonFinite("NPT cell volume"));
         }
-        let kinetic_pressure = 2.0 * kinetic_energy / (3.0 * volume);
+        let kinetic_pressure =
+            thermodynamic_kinetic_pressure(kinetic_energy, volume, positions.len() / 3);
         let hydrostatic_stress = configurational_stress - kinetic_pressure;
         if !hydrostatic_stress.is_finite() {
             return Err(SaddleError::NonFinite("NPT pressure"));
         }
         let internal_pressure = -hydrostatic_stress;
-        let coupling = config.compressibility_per_ev_a3 * dt / tau;
-        let (length_factor, scale_velocities) = match config.barostat {
+        let length_factor = match config.barostat {
             NptBarostat::StochasticCellRescaling => {
                 // Eq. 5 of Bernetti and Bussi, integrated on the log volume.
                 // The Wiener increment has variance `dt`.
@@ -643,15 +688,16 @@ where
                 if !d_log_volume.is_finite() {
                     return Err(SaddleError::NonFinite("NPT barostat volume factor"));
                 }
-                ((d_log_volume / 3.0).exp(), true)
+                (d_log_volume / 3.0).exp()
             }
             NptBarostat::Berendsen => {
                 let drive = config.target_pressure_ev_a3 - internal_pressure;
-                let volume_factor = (1.0 - coupling * drive).clamp(0.995, 1.005);
-                if !volume_factor.is_finite() || volume_factor <= 0.0 {
+                let raw = 1.0 - coupling * drive;
+                // clamp() maps +/-inf onto a normal half-percent step.
+                if !raw.is_finite() {
                     return Err(SaddleError::NonFinite("NPT barostat volume factor"));
                 }
-                (volume_factor.cbrt(), false)
+                raw.clamp(0.995, 1.005).cbrt()
             }
         };
         if !length_factor.is_finite() || length_factor <= 0.0 {
@@ -663,12 +709,8 @@ where
                 *value *= length_factor;
             }
         }
-        if scale_velocities {
-            velocity *= 1.0 / length_factor;
-            if velocity.iter().any(|value| !value.is_finite()) {
-                return Err(SaddleError::NonFinite("NPT velocity"));
-            }
-        }
+        reject_non_finite(positions.iter(), "NPT positions")?;
+        reject_non_finite(cell.0.iter().flatten(), "NPT cell")?;
 
         let completed = step + 1;
         if completed > config.equilibration_steps {
@@ -687,6 +729,13 @@ where
             report = Some(current);
             next_check =
                 advance_checkpoint(next_check, config.extension_steps, config.maximum_steps)?;
+            let upcoming = next_check.saturating_sub(completed);
+            lattice_samples
+                .try_reserve(upcoming)
+                .map_err(|_| out_of_memory())?;
+            pressure_samples
+                .try_reserve(upcoming)
+                .map_err(|_| out_of_memory())?;
         }
     }
     // A checkpoint that was never visited must not hand back the previous
@@ -892,5 +941,14 @@ mod tests {
             blocked_statistics(&series),
             Err(SaddleError::NonFinite(_))
         ));
+    }
+
+    #[test]
+    fn kinetic_pressure_restores_nkT_after_centre_of_mass_removal() {
+        // <KE> = 3/2 * (N - 1) * kT. N = 2 and kT = 2 => KE = 3, V = 2.
+        // Thermodynamic kinetic pressure is N kT / V = 2.
+        let pressure = thermodynamic_kinetic_pressure(3.0, 2.0, 2);
+        assert!((pressure - 2.0).abs() < 1e-12, "{pressure}");
+        assert!(!thermodynamic_kinetic_pressure(3.0, 2.0, 1).is_finite());
     }
 }

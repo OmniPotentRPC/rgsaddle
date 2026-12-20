@@ -426,8 +426,10 @@ impl PlaneOptimizer {
     }
 
     /// Climb `A` on `surface` until [`PlaneOptimizerConfig::patience`]
-    /// accepted planes in a row are within the confidence. Running out of
-    /// iterations is an error.
+    /// accepted planes in a row are within the confidence. An iteration or
+    /// evaluation cap returns the last finite plane and
+    /// [`PlaneOptimizerStatus::MaxIterations`] or
+    /// [`PlaneOptimizerStatus::MaxEvaluations`].
     pub fn run<S: PointSurface>(&self, surface: &S) -> Result<PlaneOptimum, SaddleError> {
         let config = &self.config;
         let dim = self.plane.dim();
@@ -457,6 +459,7 @@ impl PlaneOptimizer {
                     normal.view(),
                     config.sampler.thermal,
                     rank,
+                    config.max_evaluations,
                     &mut evaluations,
                 )?);
                 let model = Model::Harmonic {
@@ -655,6 +658,11 @@ impl Subspace {
                         "the rotation basis lies in the held modes".into(),
                     ));
                 }
+                if rotate && basis.len() < 2 {
+                    return Err(SaddleError::Invalid(
+                        "the rotation basis leaves the normal no room to turn".into(),
+                    ));
+                }
                 Some(basis)
             }
         };
@@ -685,22 +693,34 @@ impl Subspace {
     /// `v` on the tangent space of `S(U)` at `normal`.
     fn tangent(&self, normal: ArrayView1<f64>, v: ArrayView1<f64>) -> Array1<f64> {
         let mut out = self.project(v);
-        let c = normal.dot(&out);
-        out.scaled_add(-c, &normal);
+        let n2 = normal.dot(&normal);
+        if out.len() == normal.len() && n2.is_finite() && n2 > 0.0 {
+            let c = normal.dot(&out) / n2;
+            out.scaled_add(-c, &normal);
+        }
         out
     }
 
     /// The start normal on `S(U)`.
     fn start(&self, normal: ArrayView1<f64>) -> Result<Array1<f64>, SaddleError> {
+        if normal.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("start normal"));
+        }
         let inside = self.project(normal);
         let outside = &normal - &inside;
-        if outside.dot(&outside).sqrt() > 1.0e-6 {
+        let residual = outside.dot(&outside).sqrt();
+        if !inside.iter().all(|v| v.is_finite()) || !residual.is_finite() || residual > 1.0e-6 {
             return Err(SaddleError::Invalid(match self.within {
                 Some(_) => "the start normal lies outside the rotation basis".into(),
                 None => "the plane normal has a component along a held mode; take Hyperplane::orthogonal_to first".into(),
             }));
         }
         let norm = inside.dot(&inside).sqrt();
+        if !(norm.is_finite() && norm > 1.0e-8) {
+            return Err(SaddleError::Invalid(
+                "the start normal has no component in the free subspace".into(),
+            ));
+        }
         Ok(inside / norm)
     }
 
@@ -825,16 +845,21 @@ impl Model {
         if layout.rotate {
             let s = step.slice(s![..layout.dim]);
             let length = s.dot(&s);
-            let k = -change.slice(s![..layout.dim]).dot(&s) / length;
-            if length > 0.0 && k.is_finite() && k > 0.0 {
-                *rotation = k;
+            if length > 0.0 {
+                let k = -change.slice(s![..layout.dim]).dot(&s) / length;
+                if k.is_finite() && k > 0.0 {
+                    *rotation = k;
+                }
             }
         }
         if layout.translate {
             let last = step.len() - 1;
-            let k = -change[last] / step[last];
-            if step[last] != 0.0 && k.is_finite() && k > 0.0 {
-                *offset = k;
+            let delta = step[last];
+            if delta != 0.0 {
+                let k = -change[last] / delta;
+                if k.is_finite() && k > 0.0 {
+                    *offset = k;
+                }
             }
         }
     }
@@ -842,7 +867,9 @@ impl Model {
     fn curvatures(&self) -> (f64, f64) {
         match self {
             Self::Secant { rotation, offset } => (*rotation, *offset),
-            Self::Harmonic { curvature, .. } => (*curvature, *curvature),
+            // `|lambda_1| * M` has Euclidean scale `kT = |lambda_1| * scale`
+            // on the isotropic part. The offset Hessian is `|lambda_1|`.
+            Self::Harmonic { curvature, metric } => (*curvature * metric.scale, *curvature),
         }
     }
 }
@@ -927,6 +954,12 @@ impl<E: HyperplaneSampler> Climb<'_, E> {
             sample.grad_normal.view(),
             sample.normal_force,
         );
+        if !sample.normal_force.is_finite()
+            || !sample.normal_force_error.is_finite()
+            || gradient.iter().any(|v| !v.is_finite())
+        {
+            return Err(SaddleError::NonFinite("plane gradient"));
+        }
         Ok(Iterate {
             x: x.clone(),
             plane,
@@ -986,6 +1019,9 @@ impl<E: HyperplaneSampler> Climb<'_, E> {
         let current = self.current.as_ref().expect("a current plane");
         let step = x - &current.x;
         let rise = 0.5 * (&current.gradient + &trial.gradient).dot(&step);
+        if !rise.is_finite() {
+            return Err(SaddleError::NonFinite("plane free-energy change"));
+        }
         trial.value = current.value - rise;
         let change = &trial.gradient - &current.gradient;
         self.model.update(&self.layout, &step, &change);
@@ -1062,7 +1098,7 @@ impl<E: HyperplaneSampler> Climb<'_, E> {
             self.tested = true;
             self.test()?;
         }
-        if self.converged {
+        if self.converged || self.status == Some(PlaneOptimizerStatus::MaxEvaluations) {
             return Ok(Array1::zeros(x.len()));
         }
         let current = self.current.as_ref().expect("checked above");
@@ -1072,20 +1108,19 @@ impl<E: HyperplaneSampler> Climb<'_, E> {
     /// Grow the sample by the norm test, test the blocks, and record the
     /// plane.
     fn test(&mut self) -> Result<(), SaddleError> {
-        let mut blocks = self.blocks();
+        let mut blocks = self.blocks()?;
         if let Some(records) = self.grown(&blocks) {
-            if !self.reserve_sample(records) {
-                return Ok(());
+            if self.reserve_sample(records) {
+                self.records = records;
+                let current = self.current.take().expect("an accepted plane");
+                let mut again = self.sample(&current.x)?;
+                again.value = current.value;
+                if self.config.recenter && self.config.translate {
+                    self.recenter(&mut again)?;
+                }
+                self.current = Some(again);
+                blocks = self.blocks()?;
             }
-            self.records = records;
-            let current = self.current.take().expect("an accepted plane");
-            let mut again = self.sample(&current.x)?;
-            again.value = current.value;
-            if self.config.recenter && self.config.translate {
-                self.recenter(&mut again)?;
-            }
-            self.current = Some(again);
-            blocks = self.blocks();
         }
         let (rotation_curvature, translation_curvature) = self.model.curvatures();
         let propagated = |error: f64, curvature: f64| {
@@ -1161,7 +1196,7 @@ impl<E: HyperplaneSampler> Climb<'_, E> {
         (records > self.records).then_some(records)
     }
 
-    fn blocks(&self) -> Blocks {
+    fn blocks(&self) -> Result<Blocks, SaddleError> {
         let current = self.current.as_ref().expect("an accepted plane");
         let sample = &current.sample;
         let mut blocks = Blocks::default();
@@ -1178,21 +1213,34 @@ impl<E: HyperplaneSampler> Climb<'_, E> {
             } else {
                 &sample.block_gradients
             };
+            if rows.ncols() != dim.saturating_mul(2) {
+                return Err(SaddleError::Shape(
+                    "block gradients must hold a point and a torque, each of the plane dimension"
+                        .into(),
+                ));
+            }
             let normal = current.plane.normal();
-            let rows: Vec<Array1<f64>> = rows
+            let tangents: Vec<Array1<f64>> = rows
                 .rows()
                 .into_iter()
                 .map(|row| self.layout.subspace.tangent(normal, row.slice(s![dim..])))
                 .collect();
             let variance: f64 = (0..dim)
                 .map(|i| {
-                    let column: Vec<f64> = rows.iter().map(|row| row[i]).collect();
+                    let column: Vec<f64> = tangents.iter().map(|row| row[i]).collect();
                     mean_and_error(&column).1.powi(2)
                 })
                 .sum();
             blocks.rotation_error = variance.sqrt();
         }
-        blocks
+        if !blocks.translation.is_finite()
+            || !blocks.translation_error.is_finite()
+            || !blocks.rotation.is_finite()
+            || !blocks.rotation_error.is_finite()
+        {
+            return Err(SaddleError::NonFinite("plane gradient block"));
+        }
+        Ok(blocks)
     }
 
     fn hessian(&self, v: &Array1<f64>) -> Array1<f64> {
@@ -1205,7 +1253,13 @@ impl<E: HyperplaneSampler> Climb<'_, E> {
         if self.layout.rotate {
             let turn = v.slice(s![..dim]).to_owned();
             let image = match &self.model {
-                Model::Harmonic { metric, .. } => metric.full(&turn),
+                Model::Harmonic { metric, .. } => {
+                    let normal = match &self.current {
+                        Some(current) => self.layout.normal(&current.x),
+                        None => self.layout.normal.clone(),
+                    };
+                    metric.apply(&normal, &turn)
+                }
                 Model::Secant { .. } => turn,
             };
             out.slice_mut(s![..dim]).assign(&(image * rotation));
@@ -1242,14 +1296,25 @@ impl HarmonicRotation {
         normal: ArrayView1<f64>,
         thermal: f64,
         rank: usize,
+        budget: usize,
         evaluations: &mut usize,
     ) -> Result<Self, SaddleError> {
         let dim = normal.len();
         let at = reference.point.view();
         let step = reference.hvp_step;
         let normal = normal.to_owned();
+        if !(thermal.is_finite() && thermal > 0.0) {
+            return Err(SaddleError::Invalid(
+                "the harmonic metric needs a finite positive temperature".into(),
+            ));
+        }
+        if *evaluations >= budget {
+            return Err(SaddleError::Solver(
+                "the harmonic metric hit the evaluation cap".into(),
+            ));
+        }
         let lambda = normal.dot(&hessian_action(surface, at, &normal, step, evaluations)?);
-        if lambda.is_nan() || lambda >= 0.0 {
+        if *evaluations > budget || !(lambda.is_finite() && lambda < 0.0) {
             return Err(SaddleError::Invalid(format!(
                 "the reference Hessian is not negative along the start normal: {lambda:.3e}"
             )));
@@ -1268,12 +1333,22 @@ impl HarmonicRotation {
         let mut off = Vec::with_capacity(steps);
         let mut q = free(&probe(dim));
         let norm = q.dot(&q).sqrt();
-        if steps > 0 && norm > 0.0 {
+        if steps > 0 && norm.is_finite() && norm > 0.0 {
             q /= norm;
             basis.push(q);
             loop {
+                if *evaluations >= budget {
+                    return Err(SaddleError::Solver(
+                        "the harmonic metric hit the evaluation cap".into(),
+                    ));
+                }
                 let last = basis.last().expect("pushed above");
                 let mut w = free(&hessian_action(surface, at, last, step, evaluations)?);
+                if *evaluations > budget {
+                    return Err(SaddleError::Solver(
+                        "the harmonic metric hit the evaluation cap".into(),
+                    ));
+                }
                 diagonal.push(last.dot(&w));
                 for _ in 0..2 {
                     for b in &basis {
@@ -1283,7 +1358,7 @@ impl HarmonicRotation {
                 }
                 let beta = w.dot(&w).sqrt();
                 let scale = diagonal.iter().fold(lambda.abs(), |m, d| m.max(d.abs()));
-                if basis.len() == steps || beta.is_nan() || beta <= 1.0e-10 * scale {
+                if basis.len() == steps || !beta.is_finite() || beta <= 1.0e-10 * scale {
                     break;
                 }
                 off.push(beta);
@@ -1302,6 +1377,9 @@ impl HarmonicRotation {
                 tridiagonal[(i, i + 1)] = *b;
                 tridiagonal[(i + 1, i)] = *b;
             }
+            if diagonal.iter().any(|d| !d.is_finite()) || off.iter().any(|b| !b.is_finite()) {
+                return Err(SaddleError::NonFinite("in-plane Hessian"));
+            }
             let (theta, vectors) = sym_eigh(tridiagonal.view())?;
             let top = theta.iter().fold(0.0_f64, |m, t| m.max(t.abs()));
             for (k, &value) in theta.iter().enumerate() {
@@ -1318,8 +1396,15 @@ impl HarmonicRotation {
                     y.scaled_add(vectors[(j, k)], b);
                 }
                 let length = y.dot(&y).sqrt();
+                if !(length.is_finite() && length > 0.0) {
+                    continue;
+                }
+                let weight = thermal / value;
+                if !(weight.is_finite() && weight > 0.0) {
+                    continue;
+                }
                 modes.push(y / length);
-                weights.push(thermal / value);
+                weights.push(weight);
             }
         }
         let scale = thermal / lambda.abs();
@@ -1348,6 +1433,14 @@ impl HarmonicRotation {
             subspace: subspace.clone(),
             within,
         })
+    }
+
+    fn isotropic_inverse(&self, r: &Array1<f64>) -> Array1<f64> {
+        if self.scale.is_finite() && self.scale > 0.0 && r.iter().all(|v| v.is_finite()) {
+            r / self.scale
+        } else {
+            Array1::zeros(r.len())
+        }
     }
 
     /// `M v` in the ambient space.
@@ -1382,17 +1475,30 @@ impl TangentMetric for HarmonicRotation {
         let r = self.subspace.tangent(x.view(), r.view());
         match (&self.within, &self.subspace.within) {
             (Some((coords, kernel)), Some(rows)) => {
+                let ambient = r.clone();
                 let to =
                     |v: &Array1<f64>| -> Array1<f64> { rows.iter().map(|b| b.dot(v)).collect() };
                 let inverse = |v: &Array1<f64>| -> Array1<f64> {
                     let z = coords.dot(v);
                     (v - &coords.t().dot(&kernel.dot(&z))) / self.scale
                 };
-                let (normal, r) = (to(x), to(&r));
-                let z = inverse(&r);
+                let (normal, coord) = (to(x), to(&ambient));
+                let z = inverse(&coord);
                 let u = inverse(&normal);
-                let mu = normal.dot(&z) / normal.dot(&u);
-                let y = z - u * mu;
+                let denom = normal.dot(&u);
+                let y = if denom.is_finite() && denom > 0.0 {
+                    &z - &u * (normal.dot(&z) / denom)
+                } else {
+                    let nn = normal.dot(&normal);
+                    if nn.is_finite() && nn > 0.0 {
+                        &z - &normal * (normal.dot(&z) / nn)
+                    } else {
+                        z.clone()
+                    }
+                };
+                if y.iter().any(|c| !c.is_finite()) {
+                    return self.isotropic_inverse(&ambient);
+                }
                 let mut out = Array1::zeros(x.len());
                 for (b, c) in rows.iter().zip(&y) {
                     out.scaled_add(*c, b);
@@ -1413,10 +1519,16 @@ impl TangentMetric for HarmonicRotation {
                         schur[(i, j)] = c.dot(uj);
                     }
                 }
-                let mu = spd_solve(&schur, &rhs).unwrap_or_else(|| Array1::zeros(k));
+                let Some(mu) = spd_solve(&schur, &rhs).filter(|mu| mu.iter().all(|v| v.is_finite()))
+                else {
+                    return self.isotropic_inverse(&r);
+                };
                 let mut y = z;
                 for (m, uj) in mu.iter().zip(&u) {
                     y.scaled_add(-m, uj);
+                }
+                if y.iter().any(|v| !v.is_finite()) {
+                    return self.isotropic_inverse(&r);
                 }
                 y
             }
@@ -1494,6 +1606,11 @@ fn spd_inverse(a: &Array2<f64>) -> Result<Array2<f64>, SaddleError> {
         let mut e = Array1::zeros(n);
         e[i] = 1.0;
         inverse.column_mut(i).assign(&cholesky_solve(&l, &e));
+    }
+    if inverse.iter().any(|v| !v.is_finite()) {
+        return Err(SaddleError::Solver(
+            "the harmonic metric is not positive definite".into(),
+        ));
     }
     Ok(inverse)
 }
@@ -1707,6 +1824,7 @@ mod tests {
                 normal.view(),
                 kt,
                 8,
+                usize::MAX,
                 &mut evaluations,
             )
             .unwrap();

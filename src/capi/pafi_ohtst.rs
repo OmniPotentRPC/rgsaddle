@@ -37,6 +37,9 @@ impl PointSurface for CPointSurface {
         if x.len() != self.n_dof {
             return Err(SaddleError::Shape("point callback shape mismatch".into()));
         }
+        if x.iter().any(|value| !value.is_finite()) {
+            return Err(SaddleError::NonFinite("point surface"));
+        }
         let mut energy = 0.0;
         let mut gradient = vec![0.0; self.n_dof];
         // A non-unit stride would make `as_ptr` skip coordinates. The
@@ -51,6 +54,9 @@ impl PointSurface for CPointSurface {
         );
         if rc != RGSADDLE_OK {
             return Err(SaddleError::Surface(format!("host callback rc={rc}")));
+        }
+        if !energy.is_finite() || gradient.iter().any(|value| !value.is_finite()) {
+            return Err(SaddleError::NonFinite("point surface"));
         }
         Ok((energy, Array1::from_vec(gradient)))
     }
@@ -396,9 +402,19 @@ pub unsafe extern "C" fn rgsaddle_pafi_profile(
     if cap < n {
         return RGSADDLE_INVALID_PARAMETER;
     }
+    let columns = [
+        profile.arc.as_slice(),
+        profile.gradient.as_slice(),
+        profile.gradient_error.as_slice(),
+        profile.free_energy.as_slice(),
+        profile.free_energy_error.as_slice(),
+    ];
+    if columns.iter().any(|src| src.len() != n) {
+        return RGSADDLE_SHAPE;
+    }
     let copy = |ptr: *mut f64, src: &[f64]| {
         if !ptr.is_null() {
-            let out = unsafe { slice::from_raw_parts_mut(ptr, src.len()) };
+            let out = unsafe { slice::from_raw_parts_mut(ptr, n) };
             out.copy_from_slice(src);
         }
     };
@@ -726,6 +742,9 @@ pub unsafe extern "C" fn rgsaddle_ohtst_curve(
         return RGSADDLE_SHAPE;
     };
     let n = transmission.time.len();
+    if transmission.kappa_of_t.len() != n {
+        return RGSADDLE_SHAPE;
+    }
     if !written.is_null() {
         unsafe {
             *written = as_i64_saturated(n);

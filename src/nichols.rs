@@ -805,7 +805,12 @@ impl Index1Session {
             return;
         }
         if rho < 0.25 {
-            self.trust = (self.trust * 0.5).max(1e-4);
+            let shrunk = self.trust * 0.5;
+            self.trust = if shrunk >= 1e-4 || self.trust < 1e-4 {
+                shrunk
+            } else {
+                1e-4
+            };
         } else if rho > 0.75 && step_norm >= 0.9 * self.trust {
             self.trust = (self.trust * 2.0).min(self.trust_max);
         }

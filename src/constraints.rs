@@ -704,7 +704,7 @@ fn bond_value(x: ArrayView1<f64>, atoms: [usize; 2], off: &Offsets) -> Result<f6
     let a = atom3_at(x, atoms[0], off[0])?;
     let b = atom3_at(x, atoms[1], off[1])?;
     let r = norm3(sub3(b, a));
-    if r <= f64::MIN_POSITIVE {
+    if !r.is_finite() || r <= f64::MIN_POSITIVE {
         return Err(SaddleError::NonFinite("constraint bond"));
     }
     Ok(r)
@@ -719,7 +719,7 @@ fn bond_grad(
     let b = atom3_at(x, atoms[1], off[1])?;
     let d = sub3(b, a);
     let r = norm3(d);
-    if r <= f64::MIN_POSITIVE {
+    if !r.is_finite() || r <= f64::MIN_POSITIVE {
         return Err(SaddleError::NonFinite("constraint bond"));
     }
     let u = scale3(d, 1.0 / r);
@@ -737,7 +737,7 @@ fn angle_value(x: ArrayView1<f64>, atoms: [usize; 3], off: &Offsets) -> Result<f
     let v = sub3(c, b);
     let nu = norm3(u);
     let nv = norm3(v);
-    if nu * nv <= f64::MIN_POSITIVE {
+    if !(nu * nv).is_finite() || nu * nv <= f64::MIN_POSITIVE {
         return Err(SaddleError::NonFinite("constraint angle"));
     }
     let uh = scale3(u, 1.0 / nu);
@@ -760,12 +760,12 @@ fn angle_grad(
     let ru = norm3(u);
     let rv = norm3(v);
     let denom = ru * rv;
-    if denom <= f64::MIN_POSITIVE {
+    if !denom.is_finite() || denom <= f64::MIN_POSITIVE {
         return Err(SaddleError::NonFinite("constraint angle"));
     }
     let cos_t = (dot3(u, v) / denom).clamp(-1.0, 1.0);
     let sin2 = 1.0 - cos_t * cos_t;
-    if sin2 <= f64::MIN_POSITIVE {
+    if !sin2.is_finite() || sin2 <= f64::MIN_POSITIVE {
         return Err(SaddleError::NonFinite("constraint angle"));
     }
     let inv_sin = 1.0 / sin2.sqrt();
@@ -800,7 +800,9 @@ fn dihedral_value(
     let n2 = cross3(dx2, dx3);
     let numer = dot3(dx2, cross3(n1, n2));
     let denom = norm3(dx2) * dot3(n1, n2);
-    if numer * numer + denom * denom <= f64::MIN_POSITIVE {
+    if !(numer * numer + denom * denom).is_finite()
+        || numer * numer + denom * denom <= f64::MIN_POSITIVE
+    {
         return Err(SaddleError::NonFinite("constraint dihedral"));
     }
     Ok(numer.atan2(denom))
@@ -821,7 +823,7 @@ fn dihedral_grad(
     let dx2 = sub3(pts[2], pts[1]);
     let dx3 = sub3(pts[3], pts[2]);
     let dx2_norm = norm3(dx2);
-    if dx2_norm <= f64::MIN_POSITIVE {
+    if !dx2_norm.is_finite() || dx2_norm <= f64::MIN_POSITIVE {
         return Err(SaddleError::NonFinite("constraint dihedral"));
     }
     let n1 = cross3(dx1, dx2);
@@ -829,7 +831,7 @@ fn dihedral_grad(
     let numer = dot3(dx2, cross3(n1, n2));
     let denom = dx2_norm * dot3(n1, n2);
     let atan_n2 = numer * numer + denom * denom;
-    if atan_n2 <= f64::MIN_POSITIVE {
+    if !atan_n2.is_finite() || atan_n2 <= f64::MIN_POSITIVE {
         return Err(SaddleError::NonFinite("constraint dihedral"));
     }
     let mut g = Array1::zeros(x.len());

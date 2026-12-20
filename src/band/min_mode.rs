@@ -301,18 +301,30 @@ impl Run {
         max_move: f64,
         cell: Option<&Cell>,
         rigid: Option<ndarray::Array2<f64>>,
+        fixed: &[bool],
     ) -> Result<(), SaddleError> {
         let mut block = self.block(estimate);
         if self.session.krylov_block().is_empty() {
-            let g = &self.current.gradient;
+            let mut g = self.current.gradient.clone();
+            zero_fixed(fixed, &mut g);
             let mode = &estimate.mode;
-            let mut d = g - &(mode * mode.dot(g));
-            let norm = d.dot(&d).sqrt();
-            if norm > 0.0 {
-                d /= norm;
-                let probe = &self.current.x + &(&d * dr);
-                let (_, gp) = surface.eval(probe.view())?;
-                block.push((d, (&gp - g) / dr));
+            let mode_norm2 = mode.dot(mode);
+            if mode_norm2.is_finite() && mode_norm2 > 0.0 && g.iter().all(|v| v.is_finite()) {
+                let mut d = &g - &(mode * (mode.dot(&g) / mode_norm2));
+                zero_fixed(fixed, &mut d);
+                let norm = d.dot(&d).sqrt();
+                // Projection roundoff is ~1e-15 |g|. Below this the column is noise.
+                let floor = 1e-10 * (1.0 + g.dot(&g).sqrt());
+                if norm.is_finite() && norm > floor {
+                    d /= norm;
+                    let probe = &self.current.x + &(&d * dr);
+                    let (_, gp) = surface.eval(probe.view())?;
+                    let mut action = (&gp - &g) / dr;
+                    zero_fixed(fixed, &mut action);
+                    if action.iter().all(|v| v.is_finite()) {
+                        block.push((d, action));
+                    }
+                }
             }
         }
         self.climb = Some(ModelClimb::fitted(
@@ -524,7 +536,7 @@ impl BandSession {
             fixed,
         };
         let gate = force_gate.value(run.current.gradient.view());
-        let mut measured = None;
+        let mut measured: Option<(Array1<f64>, f64)> = None;
         let mut rotations = 0;
         if let Some((x, g)) = run.previous.take() {
             let climb = run.climb.as_mut().expect("climb model");
@@ -545,24 +557,46 @@ impl BandSession {
                 && climb.stale(config.curvature_retained, config.min_overlap)
             {
                 let estimate = run.estimate(&image_surface)?;
-                run.refresh(&estimate);
                 rotations = estimate.rotations;
-                measured = Some(estimate.curvature);
+                if estimate.curvature.is_finite() && estimate.mode.iter().all(|v| v.is_finite()) {
+                    run.refresh(&estimate);
+                    measured = Some((estimate.mode, estimate.curvature));
+                } else {
+                    measured = Some((Array1::zeros(0), f64::NAN));
+                }
             }
         }
         let (mut mode, mut curvature) = run.climb.as_mut().expect("climb model").lowest()?;
-        if let Some(c) = measured {
-            curvature = c;
-        } else if curvature > 0.0 {
+        if let Some((est_mode, est_c)) = measured {
+            if !est_c.is_finite() || est_mode.is_empty() {
+                curvature = f64::NAN;
+            } else {
+                let overlap = mode_alignment(mode.view(), est_mode.view());
+                if !(overlap.is_finite() && overlap >= std::f64::consts::FRAC_1_SQRT_2) {
+                    mode = est_mode;
+                }
+                curvature = est_c;
+            }
+        } else if !curvature.is_finite() || curvature > 0.0 {
             // Near convergence the TS-BFGS update on short steps can lift
             // the model's lowest eigenvalue over zero while the surface
             // curvature is still negative, so only a measured one ends
             // the climb.
             let estimate = run.estimate(&image_surface)?;
-            run.refresh(&estimate);
             rotations = estimate.rotations;
-            curvature = estimate.curvature;
-            mode = run.climb.as_mut().expect("climb model").lowest()?.0;
+            if estimate.curvature.is_finite() && estimate.mode.iter().all(|v| v.is_finite()) {
+                run.refresh(&estimate);
+                let followed = run.climb.as_mut().expect("climb model").lowest()?.0;
+                let overlap = mode_alignment(followed.view(), estimate.mode.view());
+                if overlap.is_finite() && overlap >= std::f64::consts::FRAC_1_SQRT_2 {
+                    mode = followed;
+                } else {
+                    mode = estimate.mode;
+                }
+                curvature = estimate.curvature;
+            } else {
+                curvature = f64::NAN;
+            }
         }
         let climb = run.climb.as_mut().expect("climb model");
         run.alignment = mode_alignment(mode.view(), run.tangent.view());
@@ -574,7 +608,12 @@ impl BandSession {
             fell_back: false,
         };
         self.iteration += 1;
-        if curvature > 0.0 {
+        if !curvature.is_finite()
+            || curvature > 0.0
+            || !alignment.is_finite()
+            || !gate.is_finite()
+            || !mode.iter().all(|v| v.is_finite())
+        {
             let outcome = if run.best.is_some() {
                 Outcome::Leave
             } else {
@@ -617,6 +656,23 @@ impl BandSession {
         }
         let mut delta = climb.step(&run.current.gradient, run.current.energy, max_move)?;
         zero_fixed(fixed, &mut delta);
+        if !delta.iter().all(|v| v.is_finite()) {
+            let outcome = if run.best.is_some() {
+                Outcome::Leave
+            } else {
+                Outcome::Restore
+            };
+            self.refine_finish(&config, outcome);
+            self.refresh_exp(surface)?;
+            return Ok(Some(self.refine_stop(
+                RefineStep {
+                    fell_back: true,
+                    ..step
+                },
+                BandStatus::Running,
+                curvature,
+            )));
+        }
         let next = &run.current.x + &delta;
         let (energy, gradient) = image_surface.eval(next.view())?;
         run.steps += 1;
@@ -664,7 +720,13 @@ impl BandSession {
             fell_back: true,
         };
         self.iteration += 1;
-        if estimate.curvature > 0.0 {
+        let mode_norm2 = estimate.mode.dot(&estimate.mode);
+        let mode_ok = estimate.curvature.is_finite()
+            && alignment.is_finite()
+            && mode_norm2.is_finite()
+            && mode_norm2 > 1e-24
+            && estimate.mode.iter().all(|v| v.is_finite());
+        if !mode_ok || estimate.curvature > 0.0 {
             self.refine_finish(config, Outcome::Restore);
             self.refresh_exp(surface)?;
             return Ok(self.refine_stop(step, BandStatus::Running, estimate.curvature));
@@ -692,6 +754,7 @@ impl BandSession {
             max_move,
             cell.as_ref(),
             rigid,
+            fixed,
         )?;
         Ok(self.refine_stop(step, BandStatus::Running, estimate.curvature))
     }
@@ -892,7 +955,13 @@ impl BandSession {
             last.x = x;
             last.energies[image] = point.energy;
             last.gradients.row_mut(image).assign(&point.gradient);
-            if last.projected.len() == (self.positions.nrows() - 2) * dof {
+            let n_images = self.positions.nrows();
+            if image > 0
+                && n_images >= 2
+                && image + 1 < n_images
+                && projected.len() == dof
+                && last.projected.len() == (n_images - 2) * dof
+            {
                 last.projected
                     .slice_mut(s![(image - 1) * dof..image * dof])
                     .assign(&projected);
@@ -912,7 +981,26 @@ impl BandSession {
         if self.config.tangent == TangentKind::Spline {
             let frame =
                 crate::tangent::spline_tangents(self.positions.view(), self.config.cell.as_ref())?;
-            return Ok(frame.tangents.row(image).to_owned());
+            let mut tangent = frame.tangents.row(image).to_owned();
+            let n_atoms = tangent.len() / 3;
+            let mut projected_fixed = false;
+            if self.config.fixed_atoms.len() == n_atoms
+                && self.config.fixed_atoms.iter().any(|&held| held)
+            {
+                zero_fixed(&self.config.fixed_atoms, &mut tangent);
+                projected_fixed = true;
+            }
+            if self.state.fixed.len() == n_atoms && self.state.fixed.iter().any(|&held| held) {
+                zero_fixed(self.state.fixed.as_slice(), &mut tangent);
+                projected_fixed = true;
+            }
+            if projected_fixed {
+                let n2 = tangent.dot(&tangent);
+                if n2.is_finite() && n2 > 0.0 {
+                    tangent /= n2.sqrt();
+                }
+            }
+            return Ok(tangent);
         }
         let pos = self.positions.row(image);
         let mut next = &self.positions.row(image + 1) - &pos;
@@ -923,6 +1011,11 @@ impl BandSession {
         }
         zero_fixed(&self.config.fixed_atoms, &mut next);
         zero_fixed(&self.config.fixed_atoms, &mut prev);
+        let n_atoms = next.len() / 3;
+        if self.state.fixed.len() == n_atoms {
+            zero_fixed(self.state.fixed.as_slice(), &mut next);
+            zero_fixed(self.state.fixed.as_slice(), &mut prev);
+        }
         compute_tangent(
             self.config.tangent,
             next.view(),
@@ -969,10 +1062,15 @@ impl BandSession {
 
 /// Largest per-atom norm of a flat `3N` vector.
 pub(super) fn max_atom(v: ArrayView1<f64>) -> f64 {
-    v.exact_chunks(3)
-        .into_iter()
-        .map(|a| a.dot(&a).sqrt())
-        .fold(0.0, f64::max)
+    let mut max: f64 = 0.0;
+    for a in v.exact_chunks(3) {
+        let n = a.dot(&a).sqrt();
+        if !n.is_finite() {
+            return f64::INFINITY;
+        }
+        max = max.max(n);
+    }
+    max
 }
 
 /// The default one-row evaluation behind [`BandSurface::eval_image`].
@@ -984,6 +1082,14 @@ pub(super) fn one_row<S: BandSurface + ?Sized>(
     let mut energies = Array1::zeros(1);
     let mut gradients = ndarray::Array2::zeros((1, x.len()));
     surface.eval(row, &mut energies, &mut gradients)?;
+    if gradients.ncols() != x.len() {
+        return Err(SaddleError::Shape(
+            "image gradient length does not match the position".into(),
+        ));
+    }
+    if !energies[0].is_finite() || !gradients.row(0).iter().all(|v| v.is_finite()) {
+        return Err(SaddleError::NonFinite("climbing image"));
+    }
     Ok((energies[0], gradients.row(0).to_owned()))
 }
 

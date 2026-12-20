@@ -20,11 +20,12 @@
 //! symmetric part before the factor and the residual are formed.
 //!
 //! The best-conditioned block is eliminated first. A zero complement of
-//! that rotation is not, by itself, rank deficiency: later rotations are
-//! tried. When every rotation meets a zero complement, the assembled
-//! spectrum is the rank test. [`SaddleError::Singular`] is returned only
-//! when an assembled eigenvalue lies inside the relative zero tolerance,
-//! and the index is the preferred rotation's complement.
+//! that rotation, or a complement that overflows, does not end the search:
+//! later rotations are tried, then the assembled spectrum.
+//! [`SaddleError::Singular`] is returned only when an assembled eigenvalue
+//! lies inside the relative zero tolerance. The index is the caller bead of
+//! the complement that failed on the preferred rotation. If that rotation
+//! overflowed first, the index is the preferred bead.
 
 use ndarray::Array2;
 
@@ -71,9 +72,10 @@ pub struct CyclicFactor {
 
 /// Log-absolute-determinant and inertia of one cyclic block-tridiagonal matrix.
 ///
-/// A pivot inside the relative zero tolerance, or a non-finite pivot, is an
-/// error. Substituting a finite value for that pivot would change every later
-/// Schur complement.
+/// A pivot inside the relative zero tolerance ends that rotation. A non-finite
+/// complement ends it too; later rotations and the assembled spectrum are
+/// still tried. Substituting a finite value for that pivot would change every
+/// later Schur complement of the same rotation.
 ///
 /// # Errors
 ///
@@ -82,9 +84,10 @@ pub struct CyclicFactor {
 /// largest absolute entry, [`SaddleError::Shape`] when a block is not
 /// `n × n`, [`SaddleError::NonFinite`] when an entry or a pivot is
 /// non-finite, and [`SaddleError::Singular`] when the assembled matrix has
-/// an eigenvalue inside that tolerance. A zero complement of one rotation
-/// is not singular when another rotation, or the assembled spectrum, has
-/// full rank. The singular index is the preferred rotation's complement.
+/// an eigenvalue inside that tolerance. A zero or non-finite complement of
+/// one rotation is not final when another rotation, or the assembled
+/// spectrum, has full rank. The index is the caller bead of the preferred
+/// rotation's failed complement.
 pub fn logdet_cyclic_blocks(
     diag: &[Vec<f64>],
     n: usize,
@@ -206,17 +209,22 @@ impl CyclicFactor {
     fn solve_once(&self, rhs: &[f64]) -> Result<Vec<f64>, SaddleError> {
         let n = self.n;
         let p = self.p;
-        if rhs.len() != p * n {
+        let Some(ntot) = p.checked_mul(n) else {
+            return Err(SaddleError::Shape("cyclic dimension overflows".into()));
+        };
+        if rhs.len() != ntot {
             return Err(SaddleError::Shape(format!(
-                "cyclic solve expected {} entries, got {}",
-                p * n,
+                "cyclic solve expected {ntot} entries, got {}",
                 rhs.len()
             )));
         }
         if let Some(inv) = &self.dense_inv {
-            return Ok(matvec(inv, rhs, p * n));
+            if ntot.checked_mul(ntot).is_none() {
+                return Err(SaddleError::Shape("cyclic dimension overflows".into()));
+            }
+            return Ok(matvec(inv, rhs, ntot));
         }
-        let mut rot_rhs = vec![0.0; p * n];
+        let mut rot_rhs = vec![0.0; ntot];
         for k in 0..p {
             let src = (self.start + k) % p;
             for a in 0..n {
@@ -227,16 +235,20 @@ impl CyclicFactor {
         let y_rhs = solve_open_rhs(&self.inv_f, n, self.spring, open_rhs);
         let mut s_rhs = vec![0.0; n];
         for a in 0..n {
-            s_rhs[a] = rot_rhs[(p - 1) * n + a] + self.spring * (y_rhs[a] + y_rhs[(p - 2) * n + a]);
+            s_rhs[a] = rot_rhs[(p - 1) * n + a]
+                + spring_times_sum(self.spring, y_rhs[a], y_rhs[(p - 2) * n + a]);
         }
         let x_last = matvec(&self.inv_s, &s_rhs, n);
         let mut open_corrected = open_rhs.to_vec();
-        for a in 0..n {
-            open_corrected[a] += self.spring * x_last[a];
-            open_corrected[(p - 2) * n + a] += self.spring * x_last[a];
+        if self.spring != 0.0 {
+            for a in 0..n {
+                let coupled = self.spring * x_last[a];
+                open_corrected[a] += coupled;
+                open_corrected[(p - 2) * n + a] += coupled;
+            }
         }
         let x_open = solve_open_rhs(&self.inv_f, n, self.spring, &open_corrected);
-        let mut rot_x = vec![0.0; p * n];
+        let mut rot_x = vec![0.0; ntot];
         rot_x[..(p - 1) * n].copy_from_slice(&x_open);
         for a in 0..n {
             rot_x[(p - 1) * n + a] = x_last[a];
@@ -309,7 +321,8 @@ fn symmetrize_block(block: &mut [f64], n: usize) {
             let upper = block[row * n + col];
             let lower = block[col * n + row];
             if upper != lower {
-                let mean = 0.5 * (upper + lower);
+                // Halve first. `0.5 * (upper + lower)` overflows near f64::MAX.
+                let mean = upper * 0.5 + lower * 0.5;
                 block[row * n + col] = mean;
                 block[col * n + row] = mean;
             }
@@ -378,15 +391,17 @@ fn eliminate(diag: &[Vec<f64>], n: usize, spring: f64) -> Result<Eliminated, Sad
             Ok(eliminated) => return Ok(eliminated),
             Err(SaddleError::Singular(index)) => {
                 if offset == 0 {
-                    preferred_singular = Some(SaddleError::Singular(index));
+                    preferred_singular = Some(SaddleError::Singular((start + index) % p));
                 }
             }
+            // This rotation overflowed. Try the next start, then the spectrum.
+            Err(SaddleError::NonFinite(_)) => {}
             Err(err) => return Err(err),
         }
     }
     match assembled_factor(diag, n, spring, preferred)? {
         Some(eliminated) => Ok(eliminated),
-        None => Err(preferred_singular.unwrap_or(SaddleError::Singular(0))),
+        None => Err(preferred_singular.unwrap_or(SaddleError::Singular(preferred))),
     }
 }
 
@@ -424,6 +439,9 @@ fn assembled_factor(
     let ntot = p
         .checked_mul(n)
         .ok_or_else(|| SaddleError::Shape("cyclic dimension overflows".into()))?;
+    if ntot.checked_mul(ntot).is_none() {
+        return Err(SaddleError::Shape("cyclic dimension overflows".into()));
+    }
     let mut matrix = Array2::zeros((ntot, ntot));
     for bead in 0..p {
         for row in 0..n {
@@ -494,6 +512,9 @@ fn factor_open_logged(
     for index in 1..diag.len() {
         let coupled = scale_by_spring_square(&inv_f[index - 1], spring);
         let fi = sub(&diag[index], &coupled);
+        if fi.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("cyclic pivot"));
+        }
         let (inv, log_i, neg_i) =
             inverse_and_inertia(&fi, n).map_err(|err| renumber(err, index))?;
         log_abs += log_i;
@@ -556,6 +577,9 @@ fn inverse_and_inertia(block: &[f64], n: usize) -> Result<(Vec<f64>, f64, usize)
 
 fn gemm_symmetric_inverse(vectors: &Array2<f64>, inv_lam: &[f64]) -> Result<Vec<f64>, SaddleError> {
     let n = inv_lam.len();
+    let Some(cells) = n.checked_mul(n) else {
+        return Err(SaddleError::Shape("cyclic dimension overflows".into()));
+    };
     let scaled = faer::Mat::from_fn(n, n, |row, col| vectors[(row, col)] * inv_lam[col]);
     let transposed = faer::Mat::from_fn(n, n, |row, col| vectors[(col, row)]);
     let mut product = faer::Mat::<f64>::zeros(n, n);
@@ -567,7 +591,7 @@ fn gemm_symmetric_inverse(vectors: &Array2<f64>, inv_lam: &[f64]) -> Result<Vec<
         1.0,
         faer::Par::Seq,
     );
-    let mut out = vec![0.0; n * n];
+    let mut out = vec![0.0; cells];
     for row in 0..n {
         for col in 0..n {
             let value = product[(row, col)];
@@ -666,6 +690,19 @@ fn scale(matrix: &[f64], factor: f64) -> Vec<f64> {
 // a well-conditioned complement finite.
 fn scale_by_spring_square(matrix: &[f64], spring: f64) -> Vec<f64> {
     scale(&scale(matrix, spring), spring)
+}
+
+// `spring * (left + right)` is NaN when spring is 0 and the sum overflows.
+// A finite sum keeps large-spring cancellation.
+fn spring_times_sum(spring: f64, left: f64, right: f64) -> f64 {
+    let sum = left + right;
+    if sum.is_finite() {
+        spring * sum
+    } else if spring == 0.0 {
+        0.0
+    } else {
+        (spring * left) + (spring * right)
+    }
 }
 
 fn sub(left: &[f64], right: &[f64]) -> Vec<f64> {
@@ -1272,5 +1309,54 @@ mod tests {
         let rhs = cyclic_matvec(&close, 2, 0.2, &x_true);
         let report = factor.solve_report(&rhs).expect("within tolerance solve");
         assert!(report.residual.is_finite());
+    }
+
+    #[test]
+    fn singular_index_follows_the_caller_bead() {
+        let eye = vec![2.0, 0.0, 0.0, 2.0];
+        let ill = vec![1.0, 0.0, 0.0, 50.0];
+        let diag = vec![vec![0.0; 4], eye.clone(), ill, eye];
+        assert_eq!(best_pivot_index(&diag, 2).expect("pivot"), 1);
+        let err = factor_cyclic(&diag, 2, 0.0, 0.0).expect_err("factor");
+        assert!(matches!(err, SaddleError::Singular(0)), "{err}");
+        let err = logdet_cyclic_blocks(&diag, 2, 0.0).expect_err("logdet");
+        assert!(matches!(err, SaddleError::Singular(0)), "{err}");
+    }
+
+    #[test]
+    fn boundary_sum_stays_finite_for_a_small_spring() {
+        let diag = vec![vec![1.0]; 3];
+        for spring in [0.0, 0.25] {
+            let factor = factor_cyclic(&diag, 1, spring, 0.0).expect("factor");
+            let rhs = vec![1.0e308, 1.0e308, 0.0];
+            let report = factor.solve_report(&rhs).expect("solve");
+            assert!(report.solution.iter().all(|v| v.is_finite()), "{spring}");
+            assert!(report.residual / euclidean(&rhs) < 1e-8, "{spring}");
+        }
+    }
+
+    #[test]
+    fn huge_spring_on_unit_diagonals_uses_the_assembled_spectrum() {
+        let diag = vec![vec![1.0]; 3];
+        let spring = 1.0e200_f64;
+        let got = logdet_cyclic_blocks(&diag, 1, spring).expect("logdet");
+        let want = (2.0 * spring).ln() + 2.0 * spring.ln();
+        assert!((got.log_abs_det - want).abs() < 1e-5, "{}", got.log_abs_det);
+        assert_eq!(got.n_negative, 1);
+        let factor = factor_cyclic(&diag, 1, spring, 0.0).expect("factor");
+        let report = factor.solve_report(&[1.0, 0.0, -1.0]).expect("solve");
+        assert!(report.solution.iter().all(|v| v.is_finite()));
+        assert!(report.residual < 1e-6, "{}", report.residual);
+    }
+
+    #[test]
+    fn symmetrize_halves_before_adding_near_the_top_of_the_range() {
+        let lower = f64::MAX * 0.5;
+        let mut block = vec![0.0, f64::MAX, lower, 0.0];
+        symmetrize_block(&mut block, 2);
+        let want = f64::MAX * 0.5 + lower * 0.5;
+        assert!(want.is_finite());
+        assert_eq!(block[1], want);
+        assert_eq!(block[2], want);
     }
 }

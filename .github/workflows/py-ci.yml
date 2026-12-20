@@ -109,6 +109,7 @@ jobs:
           python -m pytest tests/python -ra --timeout=180 -o faulthandler_timeout=120
 
   typing:
+    if: github.event.action != 'labeled'
     uses: OmniPotentRPC/rgpot/.github/workflows/py-typing.yml@10a4dce7a9dc52dbbf043033ac7b9715c812e191
     with:
       package-dir: .
@@ -119,6 +120,7 @@ jobs:
       rust-crate-dir: .
 
   rgbind-sync:
+    if: github.event.action != 'labeled'
     uses: OmniPotentRPC/rgpot/.github/workflows/py-rgbind-sync.yml@10a4dce7a9dc52dbbf043033ac7b9715c812e191
     with:
       vendored-path: include/rgbind/rgbind.hpp

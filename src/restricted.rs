@@ -129,7 +129,8 @@ impl RestrictedKind {
     ///
     /// `evals`, `evecs`, `g` and `order` are as in [`crate::qn::QuasiNewton::new`]
     /// and `delta` is the radius in Angstrom. The result is a length-`n` step in
-    /// Angstrom.
+    /// Angstrom. A non-finite or negative `delta` yields a zero step for
+    /// [`Self::TrustRegion`] and [`Self::MaxInternalStep`].
     pub fn qn_step(
         self,
         evals: &Array1<f64>,
@@ -141,6 +142,9 @@ impl RestrictedKind {
         match self {
             Self::RestrictedAtomicStep => qn_get_s(evals, evecs, g, order, 0.0).0,
             Self::TrustRegion | Self::MaxInternalStep => {
+                if !(delta.is_finite() && delta >= 0.0) {
+                    return Array1::zeros(g.len());
+                }
                 qn_restricted(evals, evecs, g, order, delta)
             }
         }
@@ -160,7 +164,11 @@ impl RestrictedKind {
     /// Euclidean length can grow the radius on a rejected step.
     ///
     /// `s` is a flat `3N` step in Angstrom; the result is in Angstrom.
+    /// A non-finite step returns 0 so a NaN magnitude cannot move `delta`.
     pub fn step_magnitude(self, s: &Array1<f64>) -> f64 {
+        if s.iter().any(|value| !value.is_finite()) {
+            return 0.0;
+        }
         match self {
             Self::RestrictedAtomicStep => ras_cons(s),
             Self::TrustRegion | Self::MaxInternalStep => nrm2(s.view()),
@@ -244,16 +252,27 @@ impl TrustRegion {
     /// # Panics
     ///
     /// Panics when `s` and `dsda` differ in length.
+    /// Non-finite entries return NaN and do not take the zero-step branch.
     pub fn cons_dalpha(&self, s: &Array1<f64>, dsda: &Array1<f64>) -> f64 {
         assert_eq!(s.len(), dsda.len(), "step derivative dimensions must match");
+        if s.iter().any(|value| !value.is_finite()) || dsda.iter().any(|value| !value.is_finite())
+        {
+            return f64::NAN;
+        }
         let scale = nrminf(s.view());
         if scale == 0.0 {
-            return dsda
-                .iter()
-                .fold(0.0_f64, |length, value| length.hypot(*value));
+            return if let Some(slice) = dsda.as_slice() {
+                rgsafemath_core::blue_norm2(slice)
+            } else {
+                let owned: Vec<f64> = dsda.iter().copied().collect();
+                rgsafemath_core::blue_norm2(&owned)
+            };
         }
         let mut direction = s.mapv(|value| value / scale);
         let length = nrm2(direction.view());
+        if !length.is_finite() || length == 0.0 {
+            return f64::NAN;
+        }
         direction.mapv_inplace(|value| value / length);
         let derivative_scale = nrminf(dsda.view());
         if derivative_scale == 0.0 {
@@ -284,6 +303,9 @@ impl TrustRegion {
     /// # Ok::<(), rgsaddle::SaddleError>(())
     /// ```
     pub fn clip(&self, s: &Array1<f64>) -> Array1<f64> {
+        if s.iter().any(|value| !value.is_finite()) {
+            return Array1::zeros(s.len());
+        }
         let n = nrm2(s.view());
         let squared_normal_floor = f64::MIN_POSITIVE.sqrt();
         if !n.is_finite()
@@ -294,6 +316,9 @@ impl TrustRegion {
             if maximum > 0.0 && maximum.is_finite() {
                 let mut scaled = s.mapv(|value| value / maximum);
                 let length = nrm2(scaled.view());
+                if !length.is_finite() || length == 0.0 {
+                    return Array1::zeros(s.len());
+                }
                 if maximum <= self.delta / length {
                     return s.clone();
                 }
@@ -336,6 +361,11 @@ impl TrustRegion {
         if evals.len() != n || evecs.nrows() != n || evecs.ncols() != n {
             return Err(SaddleError::Shape(
                 "TrustRegion QN spectrum must match the gradient".into(),
+            ));
+        }
+        if order > n || !qn_sample_finite(evals, evecs, g) {
+            return Err(SaddleError::Shape(
+                "TrustRegion QN spectrum must be finite and order within range".into(),
             ));
         }
         Ok(qn_restricted(evals, evecs, g, order, self.delta))
@@ -407,12 +437,12 @@ impl RestrictedAtomicStep {
     ///
     /// # Errors
     ///
-    /// [`SaddleError::Shape`] when `delta` is negative. A NaN `delta` is not
-    /// rejected by this check. Zero is allowed.
+    /// [`SaddleError::Shape`] when `delta` is not finite or negative. Zero is
+    /// allowed and clips every step to zero.
     pub fn new(delta: f64) -> Result<Self, SaddleError> {
-        if delta < 0.0 {
+        if !delta.is_finite() || delta < 0.0 {
             return Err(SaddleError::Shape(
-                "RestrictedAtomicStep delta must be non-negative".into(),
+                "RestrictedAtomicStep delta must be finite and non-negative".into(),
             ));
         }
         Ok(Self { delta })
@@ -472,6 +502,9 @@ impl RestrictedAtomicStep {
     /// # Ok::<(), rgsaddle::SaddleError>(())
     /// ```
     pub fn clip(&self, s: &Array1<f64>) -> Array1<f64> {
+        if s.iter().any(|value| !value.is_finite()) {
+            return Array1::zeros(s.len());
+        }
         ras_clip(s, self.delta)
     }
 
@@ -495,6 +528,11 @@ impl RestrictedAtomicStep {
         if evals.len() != n || evecs.nrows() != n || evecs.ncols() != n {
             return Err(SaddleError::Shape(
                 "RestrictedAtomicStep QN spectrum must match the gradient".into(),
+            ));
+        }
+        if order > n || !qn_sample_finite(evals, evecs, g) {
+            return Err(SaddleError::Shape(
+                "RestrictedAtomicStep QN spectrum must be finite and order within range".into(),
             ));
         }
         let (s, _) = qn_get_s(evals, evecs, g, order, 0.0);
@@ -555,8 +593,13 @@ impl RestrictedAtomicStep {
 /// Lengths below 3 use [`nrm2`]. Leftover components after
 /// `3 * (len / 3)` are not a packed atom (same as [`ras_clip`]).
 ///
-/// `s` is a flat `3N` step in Angstrom; the result is in Angstrom.
+/// A non-finite component returns `+inf`.
+///
+/// `s` is a flat step in Angstrom; the result is in Angstrom.
 pub fn ras_cons(s: &Array1<f64>) -> f64 {
+    if s.iter().any(|value| !value.is_finite()) {
+        return f64::INFINITY;
+    }
     let atoms = s.len() / 3;
     if atoms == 0 {
         return nrm2(s.view());
@@ -632,16 +675,16 @@ impl MaxInternalStep {
     ///
     /// # Errors
     ///
-    /// [`SaddleError::Shape`] when `delta` is negative or `counts` describes no
-    /// internals. A NaN `delta` is not rejected by this check.
+    /// [`SaddleError::Shape`] when `delta` is not finite or negative, or
+    /// `counts` describes no internals.
     pub fn new(
         delta: f64,
         counts: InternalCounts,
         weights: InternalWeights,
     ) -> Result<Self, SaddleError> {
-        if delta < 0.0 {
+        if !delta.is_finite() || delta < 0.0 {
             return Err(SaddleError::Shape(
-                "MaxInternalStep delta must be non-negative".into(),
+                "MaxInternalStep delta must be finite and non-negative".into(),
             ));
         }
         let w = pack_weights(counts, weights);
@@ -738,6 +781,11 @@ impl MaxInternalStep {
         if g.len() != n || evals.len() != n || evecs.nrows() != n || evecs.ncols() != n {
             return Err(SaddleError::Shape(
                 "MaxInternalStep QN spectrum must match the internals packing".into(),
+            ));
+        }
+        if order > n || !qn_sample_finite(evals, evecs, g) {
+            return Err(SaddleError::Shape(
+                "MaxInternalStep QN spectrum must be finite and order within range".into(),
             ));
         }
         let (s, _) = qn_get_s(evals, evecs, g, order, 0.0);
@@ -867,33 +915,100 @@ pub fn weights_for_equalities_with(chart: &Constraints, w: InternalWeights) -> A
     out
 }
 
-/// `max_i |s_i w_i|` through vecops `nrminf` so `par` applies.
+/// `max_i |s_i w_i|`. Equal finite inputs use [`nrminf`] so `par` applies.
 ///
-/// If `s` and `w` differ in length the longer one is truncated to the shorter,
-/// and an empty product gives 0.
+/// A longer step is `+inf` so the unweighted tail cannot pass the clip.
+/// Non-finite entries are `+inf`. An empty product is 0.
 pub fn cons_max(s: &Array1<f64>, w: &Array1<f64>) -> f64 {
+    if s.len() > w.len() {
+        return f64::INFINITY;
+    }
+    if s.iter().any(|value| !value.is_finite())
+        || w.iter().take(s.len()).any(|value| !value.is_finite())
+    {
+        return f64::INFINITY;
+    }
     if s.len() == w.len() {
-        return nrminf((s * w).view());
+        let peak = nrminf((s * w).view());
+        if peak.is_finite() {
+            return peak;
+        }
     }
-    let n = s.len().min(w.len());
-    if n == 0 {
-        return 0.0;
+    match weighted_peak(s, w) {
+        None => 0.0,
+        Some((abs_s, abs_w)) => {
+            if abs_w > 0.0 && abs_s > f64::MAX / abs_w {
+                f64::INFINITY
+            } else {
+                abs_s * abs_w
+            }
+        }
     }
-    nrminf((&s.slice(ndarray::s![..n]) * &w.slice(ndarray::s![..n])).view())
+}
+
+fn product_gt(a: f64, b: f64, c: f64, d: f64) -> bool {
+    if c == 0.0 || d == 0.0 {
+        return a > 0.0 && b > 0.0;
+    }
+    let left = a / c;
+    let right = d / b;
+    if left.is_finite() && right.is_finite() {
+        return left > right;
+    }
+    if !left.is_finite() && !right.is_finite() {
+        return b / d > c / a;
+    }
+    !left.is_finite()
+}
+
+fn weighted_peak(s: &Array1<f64>, w: &Array1<f64>) -> Option<(f64, f64)> {
+    let mut best_s = 0.0;
+    let mut best_w = 0.0;
+    for (sv, wv) in s.iter().zip(w.iter()) {
+        let aw = wv.abs();
+        let as_ = sv.abs();
+        if as_ == 0.0 || aw == 0.0 {
+            continue;
+        }
+        if best_s == 0.0 || product_gt(as_, aw, best_s, best_w) {
+            best_s = as_;
+            best_w = aw;
+        }
+    }
+    if best_s == 0.0 { None } else { Some((best_s, best_w)) }
 }
 
 /// Scale `s` so `max |s_i w_i| <= delta`.
 ///
-/// `s` and `w` have equal length and `delta` is the radius. A step with
-/// `max |s_i w_i|` of at most `delta` (or at most `1e-16`) is returned unchanged.
+/// A longer step, a non-finite sample, or a bad `delta` returns zero.
+/// Overflow scales as `(s / s_b) * (delta / |w_b|)`.
 pub fn mis_clip(s: &Array1<f64>, w: &Array1<f64>, delta: f64) -> Array1<f64> {
-    let val = cons_max(s, w);
-    if val <= delta || val <= 1e-16 {
-        return s.clone();
+    if !(delta.is_finite() && delta >= 0.0) || s.len() > w.len() {
+        return Array1::zeros(s.len());
     }
-    let mut out = Array1::zeros(s.len());
-    axpy(delta / val, s.view(), &mut out);
-    out
+    if s.iter().any(|value| !value.is_finite())
+        || w.iter().take(s.len()).any(|value| !value.is_finite())
+    {
+        return Array1::zeros(s.len());
+    }
+    if let Some((abs_s, abs_w)) = weighted_peak(s, w) {
+        let room = delta / abs_w;
+        if !room.is_finite() || abs_s <= room {
+            return s.clone();
+        }
+        let mut out = Array1::zeros(s.len());
+        for (out_i, s_i) in out.iter_mut().zip(s.iter()) {
+            *out_i = (*s_i / abs_s) * room;
+        }
+        return out;
+    }
+    s.clone()
+}
+
+fn qn_sample_finite(evals: &Array1<f64>, evecs: &Array2<f64>, g: &Array1<f64>) -> bool {
+    g.iter().all(|value| value.is_finite())
+        && evals.iter().all(|value| value.is_finite())
+        && evecs.iter().all(|value| value.is_finite())
 }
 
 #[cfg(test)]
