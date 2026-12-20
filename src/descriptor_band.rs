@@ -28,7 +28,7 @@ use rgdesc_core::{
     InverseDistanceConfig, InverseDistanceDescriptor, MorsePairConfig, MorsePairDescriptor,
     NormalCurvatureReport, PullbackConfig, PullbackConstraints, PullbackMetric,
     RiemannianNewtonCgResult, ScalarCurvatureReport, SoapConfig, SoapDescriptor, SystemView,
-    oas_shrinkage, regularized_pullback,
+    oas_sample_count, oas_shrinkage, regularized_pullback,
 };
 use rgmin::{Accept, Control, FireKind, Method, RigidMode, RigidRequest, RigidWorkspace, Solver};
 use rgsafemath_core::{Sum2, blue_norm2, dot2, mgs2_reorthogonalize, unit_roundoff};
@@ -1297,6 +1297,8 @@ impl DescriptorBandState {
             // descriptor-scale-invariant conditioning across SOAP, ACE, Morse, and InvDist.
             // `config.damping == 0.0` selects closed-form parameter-free OAS shrinkage
             // (Chen-Wiesel-Eldar-Hero 2010, Eq. 23) over the horizontal internal subspace.
+            // The sample count is `oas_sample_count`: the free-cell pair cap, or the
+            // active-row count when the cell is periodic.
             let eff_damping = if self.config.damping == 0.0 {
                 let free_cols: Vec<Vec<f64>> = (0..n_dof)
                     .filter(|&c| !self.frozen_coordinates[c])
@@ -1331,7 +1333,9 @@ impl DescriptorBandState {
                         active_rows += 1;
                     }
                 }
-                let rho = oas_shrinkage(tr_a, tr_a2, k_horiz, active_rows);
+                let n_samples =
+                    oas_sample_count(active_rows, n_atoms, self.cell_spec.is_periodic());
+                let rho = oas_shrinkage(tr_a, tr_a2, k_horiz, n_samples);
                 let ratio = if rho >= 1.0 - mach_eps() {
                     1.0
                 } else {
@@ -1981,6 +1985,8 @@ impl DescriptorBandSession {
                 damping,
                 use_unit_trace,
                 GramPrecision::AdaptiveCompensated,
+                n_atoms,
+                self.state.cell_spec.is_periodic(),
             )
             .map_err(|e| SaddleError::Invalid(e.to_string()))?;
             let retract = metric

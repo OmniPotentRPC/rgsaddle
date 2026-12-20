@@ -26,9 +26,12 @@ G(x) = J(x)^\top J(x) + \lambda_{\mathrm{eff}} I,
 which is the OAS shrinkage estimate
 $(1 - \rho) J^\top J + \rho \, \operatorname{tr}(J^\top J)/k \, I$ divided by $1 - \rho$.
 The coefficient $\rho \in (0, 1]$ comes in closed form from the trace and
-Frobenius norm of $J(x)^\top J(x)$ and the number of nonzero descriptor rows,
-with no hand-tuned damping constant, when =DescriptorMetricConfig::damping= is
-left at its default =0.0=; $\rho = 1$ falls back to $\lambda_{\mathrm{eff}} = \operatorname{tr}(J^\top J)/k$.
+Frobenius norm of $J(x)^\top J(x)$. The sample count is
+=rgdesc_core::oas_sample_count=: $\min(n_{\mathrm{active}}, N(N-1)/2)$ in a
+free cell, and the active-row count when any axis is periodic. There is no
+hand-tuned damping constant when =DescriptorMetricConfig::damping= is left at
+its default =0.0=; $\rho = 1$ falls back to
+$\lambda_{\mathrm{eff}} = \operatorname{tr}(J^\top J)/k$.
 An explicit positive =damping= $\lambda$ replaces OAS with the Tikhonov ridge
 $\lambda_{\mathrm{eff}} = \lambda$, or
 $\lambda_{\mathrm{eff}} = \lambda \, \lVert J \rVert_F^2 / n_{\mathrm{free}}$
