@@ -1,1 +1,1 @@
-- Building the test profile no longer exceeds 16 GB: the solvers are stepped through one dynamically dispatched oracle instead of a generic closure per call site, and the test profile uses opt-level 2 with 16 codegen units.
+Building the test profile no longer exceeds 16 GB: the solvers are stepped through one dynamically dispatched oracle instead of a generic closure per call site, and the test profile uses opt-level 2 with 16 codegen units.
