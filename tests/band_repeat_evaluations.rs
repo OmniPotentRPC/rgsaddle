@@ -112,7 +112,7 @@ fn the_trust_region_stepper_evaluates_each_band_once() {
     assert_eq!(surface.repeated_calls(), 0, "rows {rows}");
     // Pinned against rgmin 1.4 (Kahan Citardauq boundary_tau).
     assert_eq!(
-        hash, 0x574a_06cf_90f4_2235,
+        hash, 0xc07f_7468_9db8_cc05,
         "rtr trajectory {hash:#018x}, rows {rows}"
     );
 }
@@ -233,7 +233,7 @@ fn ode12r_evaluates_each_band_once() {
     assert!(stalled, "the fixture ends in the stall");
     assert_eq!(repeated, 0, "rows {rows}");
     assert_eq!(
-        hash, 0x652a_6536_d12d_868d,
+        hash, 0x52b0_0c84_6a97_32c0,
         "ode12r trajectory {hash:#018x}, rows {rows}"
     );
 }

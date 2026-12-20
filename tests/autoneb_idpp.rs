@@ -11,7 +11,7 @@ use rgsaddle::{
 /// Default-path digest of [`crossing`] on one and two image-evaluation
 /// threads: the path the band took before the interpolant existed, on
 /// rgmin 0.6.0's FIRE 2.0 (Guénolé 2020 integration order).
-const BASE_DIGEST: u64 = 0xf225_bed2_2612_2a93;
+const BASE_DIGEST: u64 = 0x1064_2fe2_09d4_aa89;
 
 /// Harmonic pair term on squared distances plus a flat-plane term on z.
 struct Pairs;

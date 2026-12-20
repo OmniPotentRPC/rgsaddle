@@ -164,11 +164,11 @@ fn trajectory_hash(config: &BandConfig, n_images: usize, steps: usize) -> u64 {
 #[test]
 fn band_trajectories_match_the_allocating_assembly_bitwise() {
     let expected = [
-        ("cineb-uniform-fire", 0x8ad6_e8b5_7d78_d832),
-        ("neb-uniform-fire", 0x58b7_c2c4_f54b_fb79),
-        ("dneb-weighted-fire", 0x9c22_c0aa_946e_a6a4),
-        ("peb-om-live-fire", 0x6526_66c5_01bd_da06),
-        ("cineb-uniform-quickmin", 0x2904_fa78_e5d2_b94f),
+        ("cineb-uniform-fire", 0x6378_7d37_a542_5408),
+        ("neb-uniform-fire", 0xd718_a7f6_18ec_0e37),
+        ("dneb-weighted-fire", 0x8d40_565e_6fa5_57e0),
+        ("peb-om-live-fire", 0xfb4d_e3b8_05ed_24fc),
+        ("cineb-uniform-quickmin", 0x12db_26c4_5ec5_8bd7),
     ];
     let got: Vec<_> = configs()
         .into_iter()

@@ -559,10 +559,17 @@ fn apply_basis(force: &[f64], basis: ArrayView2<f64>) -> Result<Vec<f64>, Saddle
 
 fn plane_direction(force: &[f64], pairs: &[DimerLbfgsPair<'_>]) -> Result<Vec<f64>, SaddleError> {
     let n = force.len();
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    // The scalar H0 stays the plain quotient of the newest kept pair: the
+    // dimer tests pass that same quotient to `lbfgs_direction`. The
+    // recursion itself is `LbfgsPairs`, including a positive product below
+    // rgmin's relative-curvature gate, so the direction cannot drift from
+    // the library two-loop by a local copy of the dots.
     let mut scale = DIMER_LBFGS_SCALE;
-    let mut kept_s = Vec::new();
-    let mut kept_y = Vec::new();
-    let mut rho = Vec::new();
+    let mut memory = rgmin::LbfgsPairs::new(n, pairs.len().max(1))
+        .map_err(|err| SaddleError::Solver(err.to_string()))?;
     for pair in pairs {
         if pair.s.len() != n || pair.y.len() != n {
             return Err(SaddleError::Shape("dimer L-BFGS pair".into()));
@@ -584,28 +591,18 @@ fn plane_direction(force: &[f64], pairs: &[DimerLbfgsPair<'_>]) -> Result<Vec<f6
         } else {
             DIMER_LBFGS_SCALE
         };
-        kept_s.push(pair.s.to_owned());
-        kept_y.push(pair.y.to_owned());
-        rho.push(1.0 / sy);
+        memory
+            .push_positive(pair.s, pair.y)
+            .map_err(|err| SaddleError::Solver(err.to_string()))?;
     }
-    let mut q = Array1::from_vec(force.to_vec());
-    let m = kept_s.len();
-    let mut alpha = vec![0.0; m];
-    for k in (0..m).rev() {
-        let a = rho[k] * rgmin::vecops::dot(kept_s[k].view(), q.view());
-        alpha[k] = a;
-        rgmin::vecops::axpy(-a, kept_y[k].view(), &mut q);
-    }
-    q *= scale;
-    for k in 0..m {
-        let b = rho[k] * rgmin::vecops::dot(kept_y[k].view(), q.view());
-        rgmin::vecops::axpy(alpha[k] - b, kept_s[k].view(), &mut q);
-    }
-    q.mapv_inplace(|value| -value);
-    if q.iter().any(|value| !value.is_finite()) {
+    let gradient = Array1::from_vec(force.to_vec());
+    let direction = memory
+        .direction(gradient.view(), rgmin::LbfgsH0::Scale(scale))
+        .map_err(|err| SaddleError::Solver(err.to_string()))?;
+    if direction.iter().any(|value| !value.is_finite()) {
         return Err(SaddleError::NonFinite("dimer L-BFGS direction"));
     }
-    Ok(q.to_vec())
+    Ok(direction.to_vec())
 }
 
 fn unit_axis(orient: &[f64]) -> Result<Vec<f64>, SaddleError> {

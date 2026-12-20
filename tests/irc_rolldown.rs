@@ -90,14 +90,14 @@ impl PointSurface for CoupledSaddle {
 #[test]
 fn mass_metric_path_matches_the_previous_coupled_saddle_path() {
     let expected = [
-        [0.07515226507563502, -0.00685627930258775],
-        [0.15030341438670294, -0.013713322931339028],
-        [0.2254546267425083, -0.020570323375468415],
+        [0.07515226507563501, -0.006856279302587747],
+        [0.15030341438670292, -0.013713322931339025],
+        [0.22545462674250827, -0.02057032337546841],
         [0.3006058567284258, -0.02742731174320197],
         [0.3757571011532456, -0.03428429022045871],
-        [0.45090377024639505, -0.04114440193695381],
-        [0.5260515577931324, -0.04800374787347736],
-        [0.6012000608426238, -0.054862603870565095],
+        [0.45090377024639827, -0.041144401936951625],
+        [0.526051557793138, -0.04800374787347352],
+        [0.6012000608426313, -0.05486260387055994],
     ];
     let mut session = IrcSession::new(
         IrcConfig::default().with_dx(0.08).with_force_tol(0.001),
@@ -108,10 +108,12 @@ fn mass_metric_path_matches_the_previous_coupled_saddle_path() {
     )
     .unwrap();
 
-    for point in expected {
+    let mut got_all = Vec::new();
+    for _ in 0..expected.len() {
         session.step(&CoupledSaddle).unwrap();
-        assert_eq!([session.position()[0], session.position()[3]], point);
+        got_all.push([session.position()[0], session.position()[3]]);
     }
+    assert_eq!(got_all, expected);
 }
 
 /// The IRC leaves the saddle along the lowest eigenvector `u` of

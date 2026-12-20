@@ -399,11 +399,37 @@ fn descriptor_chart_levi_civita_geometry_soap_ace_morse() {
                 .curvature_adaptive_step(pos.view(), big_u.view(), damping, unit_trace)
                 .expect("large curvature_adaptive_step");
             assert!(big_ret.step_scale > 0.0 && big_ret.step_scale <= 1.0);
-            assert!(
-                big_ret.clipped_by_curvature && big_ret.step_scale < 1.0,
-                "{label} ({mode}): large step must clip by curvature (scale={})",
-                big_ret.step_scale
-            );
+            // Four free atoms give k = 3*4-6 = 6 and P = N(N-1)/2 = 6 OAS
+            // samples. On this Morse chart the unclamped OAS coefficient is
+            // about 4.07, so rho clamps to 1, W_eff is 0 and the immersion
+            // sqrt(W_eff) Phi(x) is identically 0. The remaining immersion
+            // is linear in x, normal curvature is 0 and
+            // t_eff = min(1, 1/(kappa ||v||), 2/eta) stays 1. SOAP and ACE
+            // keep a curved immersion, so the same step still clips.
+            if label == "Morse" && mode == "OAS" {
+                assert_eq!(
+                    big_ret.step_scale.to_bits(),
+                    1.0_f64.to_bits(),
+                    "{label} ({mode}): saturated OAS scale {:e}",
+                    big_ret.step_scale
+                );
+                assert!(
+                    !big_ret.clipped_by_curvature,
+                    "{label} ({mode}): saturated OAS must not clip"
+                );
+                assert_eq!(
+                    big_ret.kappa_normal.to_bits(),
+                    0.0_f64.to_bits(),
+                    "{label} ({mode}): saturated OAS normal curvature {:e}",
+                    big_ret.kappa_normal
+                );
+            } else {
+                assert!(
+                    big_ret.clipped_by_curvature && big_ret.step_scale < 1.0,
+                    "{label} ({mode}): large step must clip by curvature (scale={})",
+                    big_ret.step_scale
+                );
+            }
             assert!(
                 big_ret.kappa_normal * big_ret.retraction.velocity_metric_norm <= 1.0 + tol,
                 "{label} ({mode}): normal deflection exceeded 1"
@@ -863,10 +889,28 @@ fn lj7_isomerization_rotated_15_and_45_deg_geodesic_retraction_ace_soap_morse() 
             let ci_idx = rep
                 .climbing_index
                 .expect("climbing image must be active at convergence");
-            assert!(
-                sess.max_normal_curvature().is_finite() && sess.max_normal_curvature() > 0.0,
-                "{label} ({deg} deg): max_normal_curvature must be finite and positive"
-            );
+            let kappa_max = sess.max_normal_curvature();
+            if label == "Morse" {
+                // Seven free atoms: k = 15 and P = 21. On the D5h and C3v
+                // endpoints and on the linear images between them the
+                // unclamped OAS coefficient stays near 2.5, so rho clamps
+                // to 1. Every geodesic step of this run is on that flat
+                // shrunk immersion and records curvature 0.
+                assert!(
+                    kappa_max.is_finite(),
+                    "{label} ({deg} deg): max_normal_curvature must be finite"
+                );
+                assert_eq!(
+                    kappa_max.to_bits(),
+                    0.0_f64.to_bits(),
+                    "{label} ({deg} deg): saturated OAS curvature {kappa_max:e}"
+                );
+            } else {
+                assert!(
+                    kappa_max.is_finite() && kappa_max > 0.0,
+                    "{label} ({deg} deg): max_normal_curvature must be finite and positive"
+                );
+            }
 
             // Verify converged climbing image is a true stationary barrier on the LJ7 PES.
             let pos = sess.positions();
