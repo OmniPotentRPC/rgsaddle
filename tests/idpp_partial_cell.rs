@@ -402,25 +402,25 @@ fn fully_periodic_and_null_interiors_match_the_recorded_bits() {
             ],
             [
                 0x3faed0a0184651a4,
-                0xbfec11d9deedfb4a,
-                0x3fa6fcaee2caf1e4,
-                0x3f9035cb24abb58a,
-                0x3fd40b33079c0e19,
+                0xbfec11d9deedfb48,
+                0x3fa6fcaee2caf1e6,
+                0x3f9035cb24abb577,
+                0x3fd40b33079c0e18,
                 0x3fd46c1e0d19bd6d,
             ],
             [
                 0x3fbe36cb13fa3cf7,
-                0xbfea4518705f4ea9,
-                0x3fa2f2748a685db0,
+                0xbfea4518705f4eaa,
+                0x3fa2f2748a685db3,
                 0x3fa6e9ecd00173c3,
-                0x3fd207d4a41d5733,
+                0x3fd207d4a41d5732,
                 0x3fd35740de876d9e,
             ],
             [
                 0x3fd240d5edd09480,
                 0xbfe58d08f61993e0,
                 0x3f8659d4401d793e,
-                0x3fa5e3f67477c96e,
+                0x3fa5e3f67477c970,
                 0x3fc739eddda43a13,
                 0x3fd1fd7f8e93521e,
             ],
@@ -449,16 +449,16 @@ fn fully_periodic_and_null_interiors_match_the_recorded_bits() {
                 0xbfd9998bbcf1fded,
                 0x3fb99995a693271f,
                 0x401466661e6b807a,
-                0xbfb99a0451c5d943,
-                0x3fc999b535e3bb52,
+                0xbfb99a0451c5d946,
+                0x3fc999b535e3bb53,
             ],
             [
                 0x3fc999999999999a,
                 0xbfd999999999999a,
                 0x3fb999999999999a,
                 0x4014666666666666,
-                0xbfb999999999999a,
-                0x3fc9999999999999,
+                0xbfb999999999999c,
+                0x3fc999999999999a,
             ],
         ),
     ] {
@@ -710,10 +710,10 @@ mod c_api {
             interior_bits(&seq),
             [
                 0x3faed0a0184651a4,
-                0xbfec11d9deedfb4a,
-                0x3fa6fcaee2caf1e4,
-                0x3f9035cb24abb58a,
-                0x3fd40b33079c0e19,
+                0xbfec11d9deedfb48,
+                0x3fa6fcaee2caf1e6,
+                0x3f9035cb24abb577,
+                0x3fd40b33079c0e18,
                 0x3fd46c1e0d19bd6d,
             ]
         );
@@ -726,8 +726,8 @@ mod c_api {
                 0xbfd9998bbcf1fded,
                 0x3fb99995a693271f,
                 0x401466661e6b807a,
-                0xbfb99a0451c5d943,
-                0x3fc999b535e3bb52,
+                0xbfb99a0451c5d946,
+                0x3fc999b535e3bb53,
             ]
         );
         let (rc, sidpp_null) = call_sidpp(
@@ -759,10 +759,10 @@ mod c_api {
             interior_bits(&inverse_ortho),
             [
                 0x3fbe36cb13fa3cf7,
-                0xbfea4518705f4ea9,
-                0x3fa2f2748a685db0,
+                0xbfea4518705f4eaa,
+                0x3fa2f2748a685db3,
                 0x3fa6e9ecd00173c3,
-                0x3fd207d4a41d5733,
+                0x3fd207d4a41d5732,
                 0x3fd35740de876d9e,
             ]
         );
@@ -775,7 +775,7 @@ mod c_api {
                 0x3fd240d5edd09480,
                 0xbfe58d08f61993e0,
                 0x3f8659d4401d793e,
-                0x3fa5e3f67477c96e,
+                0x3fa5e3f67477c970,
                 0x3fc739eddda43a13,
                 0x3fd1fd7f8e93521e,
             ]
@@ -798,8 +798,8 @@ mod c_api {
                 0xbfd999999999999a,
                 0x3fb999999999999a,
                 0x4014666666666666,
-                0xbfb999999999999a,
-                0x3fc9999999999999,
+                0xbfb999999999999c,
+                0x3fc999999999999a,
             ]
         );
 

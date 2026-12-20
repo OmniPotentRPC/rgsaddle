@@ -603,13 +603,12 @@ where
     let thermal_over_mass = thermal / mass_amu;
     let dt_over_mass = dt / mass_amu;
     let coupling = config.compressibility_per_ev_a3 * dt / tau;
-    if !(thermal_over_mass.is_finite() && thermal_over_mass >= 0.0)
-        || !(dt_over_mass.is_finite() && dt_over_mass > 0.0)
-        || !(coupling.is_finite() && coupling > 0.0)
-    {
+    if !thermal_over_mass.is_finite() || !dt_over_mass.is_finite() || !coupling.is_finite() {
+        return Err(SaddleError::NonFinite("NPT barostat coupling"));
+    }
+    if thermal_over_mass < 0.0 || dt_over_mass <= 0.0 || coupling <= 0.0 {
         return Err(SaddleError::Invalid(
-            "NPT mass, timestep, or barostat coupling overflows or underflows in internal units"
-                .into(),
+            "NPT mass, timestep, or barostat coupling underflows in internal units".into(),
         ));
     }
     let mut rng = Rng::new(config.seed);
@@ -944,7 +943,7 @@ mod tests {
     }
 
     #[test]
-    fn kinetic_pressure_restores_nkT_after_centre_of_mass_removal() {
+    fn kinetic_pressure_restores_nkt_after_centre_of_mass_removal() {
         // <KE> = 3/2 * (N - 1) * kT. N = 2 and kT = 2 => KE = 3, V = 2.
         // Thermodynamic kinetic pressure is N kT / V = 2.
         let pressure = thermodynamic_kinetic_pressure(3.0, 2.0, 2);

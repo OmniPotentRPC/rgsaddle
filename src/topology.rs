@@ -503,10 +503,6 @@ pub(crate) fn join_frame(x: ArrayView1<f64>, dummies: ArrayView1<f64>) -> Array1
     f
 }
 
-fn unit3(a: [f64; 3]) -> [f64; 3] {
-    scale3(a, 1.0 / norm3(a))
-}
-
 /// Angle between `u` and `v` in `[0, pi]` without an arccosine domain.
 fn angle_between(u: [f64; 3], v: [f64; 3]) -> f64 {
     norm3(cross3(u, v)).atan2(dot3(u, v))

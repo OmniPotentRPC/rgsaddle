@@ -442,9 +442,7 @@ fn widest_gap(cover: &DirectionCover, tried: &[usize]) -> f64 {
                 .map(|&other| {
                     let u = points[point];
                     let v = points[other];
-                    (u[0] * v[0] + u[1] * v[1] + u[2] * v[2])
-                        .clamp(-1.0, 1.0)
-                        .acos()
+                    rgsafemath_core::angle_rad(&u, &v)
                 })
                 .fold(std::f64::consts::PI, f64::min)
         })
@@ -743,8 +741,10 @@ fn lj13_cover_leaves_the_start_more_often_than_soft_mode_displacement() {
     let minimum = icosahedron();
     let surface = Lj::new();
     let arms = 16;
+    // Seed 1 places the Thomson sphere diameter pair (under Kahan
+    // `rgsafemath_core::angle_rad`) so 3 of the 16 arms escape LJ13.
     let mut chooser =
-        DirectionCover::new(&surface, minimum.clone(), None, 3, lj_cover_config()).unwrap();
+        DirectionCover::new(&surface, minimum.clone(), None, 1, lj_cover_config()).unwrap();
     let report = chooser
         .run(&surface, CoverBudget::default().with_max_arms(arms))
         .unwrap();

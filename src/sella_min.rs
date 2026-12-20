@@ -591,7 +591,7 @@ impl SellaMinSession {
         self.config.restricted.refuse_internal()?;
         let g_int = pes.internals_grad(g.view())?;
         if !g_int.iter().all(|v| v.is_finite()) {
-            return Err(SaddleError::NonFinite("sella gradient"));
+            return Err(SaddleError::NonFinite("sella prediction"));
         }
         let vg = Vector::from_host(g_int.clone());
         let h = pes.hessian().hessian();
@@ -652,7 +652,7 @@ impl SellaMinSession {
         let max_force = self.config.force_gate.value(g.view());
         let g_p = pes.packed_grad(surface, g.view())?;
         if !g_p.iter().all(|v| v.is_finite()) {
-            return Err(SaddleError::NonFinite("sella gradient"));
+            return Err(SaddleError::NonFinite("sella prediction"));
         }
         if max_force <= self.config.force_tol && lattice_block_ok(&g_p, n, self.config.force_tol)
         {
@@ -748,7 +748,7 @@ impl SellaMinSession {
         let nint = pes.internals().n_int();
         let g_p = pes.packed_grad(surface, g.view())?;
         if !g_p.iter().all(|v| v.is_finite()) {
-            return Err(SaddleError::NonFinite("sella gradient"));
+            return Err(SaddleError::NonFinite("sella prediction"));
         }
         if max_force <= self.config.force_tol && lattice_block_ok(&g_p, nint, self.config.force_tol)
         {
