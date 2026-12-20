@@ -255,8 +255,7 @@ impl TrustRegion {
     /// Non-finite entries return NaN and do not take the zero-step branch.
     pub fn cons_dalpha(&self, s: &Array1<f64>, dsda: &Array1<f64>) -> f64 {
         assert_eq!(s.len(), dsda.len(), "step derivative dimensions must match");
-        if s.iter().any(|value| !value.is_finite()) || dsda.iter().any(|value| !value.is_finite())
-        {
+        if s.iter().any(|value| !value.is_finite()) || dsda.iter().any(|value| !value.is_finite()) {
             return f64::NAN;
         }
         let scale = nrminf(s.view());
@@ -975,7 +974,11 @@ fn weighted_peak(s: &Array1<f64>, w: &Array1<f64>) -> Option<(f64, f64)> {
             best_w = aw;
         }
     }
-    if best_s == 0.0 { None } else { Some((best_s, best_w)) }
+    if best_s == 0.0 {
+        None
+    } else {
+        Some((best_s, best_w))
+    }
 }
 
 /// Scale `s` so `max |s_i w_i| <= delta`.

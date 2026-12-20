@@ -139,7 +139,11 @@ impl ModelClimb {
         self.spectrum = None;
         self.follow = self.free(mode);
         self.followed_curvature = curvature;
-        self.overlap = if mode_is_usable(&self.follow) { 1.0 } else { 0.0 };
+        self.overlap = if mode_is_usable(&self.follow) {
+            1.0
+        } else {
+            0.0
+        };
         self.reference = curvature;
     }
 
@@ -158,7 +162,11 @@ impl ModelClimb {
         self.rigid = rigid;
         self.spectrum = None;
         self.follow = self.free(&self.follow);
-        self.overlap = if mode_is_usable(&self.follow) { 1.0 } else { 0.0 };
+        self.overlap = if mode_is_usable(&self.follow) {
+            1.0
+        } else {
+            0.0
+        };
     }
 
     /// `v` off the rigid motions, normalized. A non-finite `v` is

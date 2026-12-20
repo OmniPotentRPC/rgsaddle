@@ -1519,7 +1519,8 @@ impl TangentMetric for HarmonicRotation {
                         schur[(i, j)] = c.dot(uj);
                     }
                 }
-                let Some(mu) = spd_solve(&schur, &rhs).filter(|mu| mu.iter().all(|v| v.is_finite()))
+                let Some(mu) =
+                    spd_solve(&schur, &rhs).filter(|mu| mu.iter().all(|v| v.is_finite()))
                 else {
                     return self.isotropic_inverse(&r);
                 };

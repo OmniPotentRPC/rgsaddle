@@ -182,10 +182,8 @@ pub struct OcinebReport {
 /// trigger, `absolute` the absolute trigger and `force_tol` the band tolerance, all
 /// forces in eV/Angstrom. The result is in eV/Angstrom.
 pub fn initial_threshold(baseline: f64, factor: f64, absolute: f64, force_tol: f64) -> f64 {
-    let basic_ok = absolute.is_finite()
-        && absolute >= 0.0
-        && force_tol.is_finite()
-        && force_tol >= 0.0;
+    let basic_ok =
+        absolute.is_finite() && absolute >= 0.0 && force_tol.is_finite() && force_tol >= 0.0;
     if !basic_ok {
         return f64::NAN;
     }
@@ -202,7 +200,11 @@ pub fn initial_threshold(baseline: f64, factor: f64, absolute: f64, force_tol: f
     if !ok {
         return f64::NAN;
     }
-    let relative = if factor == 0.0 { 0.0 } else { baseline * factor };
+    let relative = if factor == 0.0 {
+        0.0
+    } else {
+        baseline * factor
+    };
     let floor = 2.0 * force_tol;
     if !relative.is_finite() || !floor.is_finite() {
         return f64::NAN;

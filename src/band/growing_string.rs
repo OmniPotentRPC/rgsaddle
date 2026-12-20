@@ -1444,8 +1444,7 @@ impl GrowingStringSession {
     ) -> Result<GrowingStringReport, SaddleError> {
         if max_steps == 0 || self.iteration >= max_steps {
             return Err(SaddleError::Invalid(
-                "growing string run requires max_steps greater than the steps already taken"
-                    .into(),
+                "growing string run requires max_steps greater than the steps already taken".into(),
             ));
         }
         let mut report = self.step(surface)?;

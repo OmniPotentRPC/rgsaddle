@@ -464,9 +464,11 @@ impl<'a, S: PointSurface> Dynamics<'a, S> {
             }
         }
         self.wall_hits += hits;
-        if self.walls.iter().any(|wall| {
-            wall.scale > 0.0 && dot(slice(&wall.normal), q) > wall.offset
-        }) {
+        if self
+            .walls
+            .iter()
+            .any(|wall| wall.scale > 0.0 && dot(slice(&wall.normal), q) > wall.offset)
+        {
             return Err(SaddleError::Solver(
                 "wall reflection left the dividing surface".into(),
             ));
@@ -562,9 +564,10 @@ impl<'a, S: PointSurface> Dynamics<'a, S> {
             axpy(tq, h, slice(&trial_v));
             self.constrain(tq);
         }
-        let mut blocked = self.walls.iter().any(|wall| {
-            wall.scale > 0.0 && dot(slice(&wall.normal), slice(&trial)) > wall.offset
-        });
+        let mut blocked = self
+            .walls
+            .iter()
+            .any(|wall| wall.scale > 0.0 && dot(slice(&wall.normal), slice(&trial)) > wall.offset);
         if let Some(region) = self.region {
             match region.contains(trial.view()) {
                 Ok(inside) => blocked |= !inside,

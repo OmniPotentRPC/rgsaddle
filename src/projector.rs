@@ -715,7 +715,9 @@ fn check_plane(point: &Array1<f64>, normal: &Array1<f64>) -> Result<(), SaddleEr
     if !point.iter().chain(normal).all(|value| value.is_finite()) {
         return Err(SaddleError::NonFinite("hyperplane"));
     }
-    let scale = normal.iter().fold(0.0_f64, |max, value| max.max(value.abs()));
+    let scale = normal
+        .iter()
+        .fold(0.0_f64, |max, value| max.max(value.abs()));
     if !(scale.is_finite() && scale > 0.0) {
         return Err(SaddleError::Invalid("hyperplane normal vanishes".into()));
     }

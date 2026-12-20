@@ -409,11 +409,7 @@ mod tests {
 
     #[test]
     fn periodic_spline_follows_the_short_chord() {
-        let positions = array![
-            [0.1, 0.0, 0.0],
-            [9.95, 0.0, 0.0],
-            [9.7, 0.0, 0.0],
-        ];
+        let positions = array![[0.1, 0.0, 0.0], [9.95, 0.0, 0.0], [9.7, 0.0, 0.0],];
         let cell = Cell([[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]);
         let frame = spline_tangents(positions.view(), Some(&cell)).unwrap();
         assert_abs_diff_eq!(frame.tangents[[1, 0]], -1.0, epsilon = 1e-8);

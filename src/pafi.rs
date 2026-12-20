@@ -573,14 +573,11 @@ pub fn average_hyperplane<S: PointSurface>(
     }
     let mut trajectories = Vec::with_capacity(config.trajectories);
     for index in 0..config.trajectories {
-        let local = config
-            .clone()
-            .with_trajectories(1)
-            .with_seed(
-                config
-                    .seed
-                    .wrapping_add((index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
-            );
+        let local = config.clone().with_trajectories(1).with_seed(
+            config
+                .seed
+                .wrapping_add((index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+        );
         trajectories.push(average_trajectory(surface, geometry, &local)?);
     }
     let count = trajectories.len() as f64;

@@ -1082,9 +1082,7 @@ fn row_major_cell_volume(cell: &[f64; 9]) -> f64 {
 
 fn nonnegative_usize(value: f64) -> Result<usize, SaddleError> {
     let invalid = || {
-        SaddleError::Invalid(
-            "effective_degrees_of_freedom must be a nonnegative integer".into(),
-        )
+        SaddleError::Invalid("effective_degrees_of_freedom must be a nonnegative integer".into())
     };
     if !(value.is_finite()
         && value >= 0.0

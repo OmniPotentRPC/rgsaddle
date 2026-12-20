@@ -224,7 +224,8 @@ impl ImageInterpolation for IdppInterpolation {
         if start.iter().any(|v| !v.is_finite()) {
             return Err(SaddleError::NonFinite("interpolation"));
         }
-        let image = crate::idpp::idpp_midpoint(left, right, start, self.cell.as_ref(), &self.config)?;
+        let image =
+            crate::idpp::idpp_midpoint(left, right, start, self.cell.as_ref(), &self.config)?;
         if image.iter().any(|v| !v.is_finite()) {
             return Err(SaddleError::NonFinite("interpolation"));
         }

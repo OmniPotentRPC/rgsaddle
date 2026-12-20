@@ -878,7 +878,9 @@ fn unit_column(vector: ArrayView1<f64>) -> Result<Array1<f64>, SaddleError> {
     if !vector.iter().all(|v| v.is_finite()) {
         return Err(SaddleError::NonFinite("unstable eigenvector"));
     }
-    let scale = vector.iter().fold(0.0_f64, |max, value| max.max(value.abs()));
+    let scale = vector
+        .iter()
+        .fold(0.0_f64, |max, value| max.max(value.abs()));
     if !(scale.is_finite() && scale > 0.0) {
         return Err(SaddleError::Solver(
             "certified unstable eigenvector has no length".into(),

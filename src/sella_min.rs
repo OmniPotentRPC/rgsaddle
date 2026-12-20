@@ -654,8 +654,7 @@ impl SellaMinSession {
         if !g_p.iter().all(|v| v.is_finite()) {
             return Err(SaddleError::NonFinite("sella prediction"));
         }
-        if max_force <= self.config.force_tol && lattice_block_ok(&g_p, n, self.config.force_tol)
-        {
+        if max_force <= self.config.force_tol && lattice_block_ok(&g_p, n, self.config.force_tol) {
             return Ok(SellaMinReport {
                 energy,
                 max_force,
@@ -712,8 +711,8 @@ impl SellaMinSession {
         }
         let g1_cart = g1p.slice(s![..n]).to_owned();
         let max_force = self.config.force_gate.value(g1_cart.view());
-        let stationary = max_force <= self.config.force_tol
-            && lattice_block_ok(&g1p, n, self.config.force_tol);
+        let stationary =
+            max_force <= self.config.force_tol && lattice_block_ok(&g1p, n, self.config.force_tol);
         (self.rho, self.delta) = accepted_trust(
             self.delta,
             pred,
@@ -797,8 +796,8 @@ impl SellaMinSession {
             return Err(SaddleError::NonFinite("sella gradient"));
         }
         let max_force = self.config.force_gate.value(g1.view());
-        let stationary =
-            max_force <= self.config.force_tol && lattice_block_ok(&g1p, nint, self.config.force_tol);
+        let stationary = max_force <= self.config.force_tol
+            && lattice_block_ok(&g1p, nint, self.config.force_tol);
         (self.rho, self.delta) = accepted_trust(
             self.delta,
             pred,

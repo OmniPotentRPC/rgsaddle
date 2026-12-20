@@ -748,7 +748,11 @@ fn axis_curvature(g0: &[f64], g1: &[f64], orient: &[f64], separation: f64) -> f6
     let mut finite = true;
     for ((&image, &mid), &axis) in g1.iter().zip(g0).zip(orient) {
         let delta = image - mid;
-        let term = if delta.is_finite() { delta * axis } else { delta };
+        let term = if delta.is_finite() {
+            delta * axis
+        } else {
+            delta
+        };
         if !term.is_finite() {
             finite = false;
             break;
@@ -1920,7 +1924,10 @@ mod tests {
             &[],
             |_| Ok((0.0, array![0.0, 0.0])),
         );
-        assert!(matches!(err, Err(SaddleError::NonFinite("dimer image position"))));
+        assert!(matches!(
+            err,
+            Err(SaddleError::NonFinite("dimer image position"))
+        ));
     }
 
     #[test]

@@ -109,7 +109,11 @@ fn chord_length(left: &Array1<f64>, right: &Array1<f64>) -> f64 {
             sumsq += ratio * ratio;
         }
     }
-    if naive_ok { naive.sqrt() } else { scale * sumsq.sqrt() }
+    if naive_ok {
+        naive.sqrt()
+    } else {
+        scale * sumsq.sqrt()
+    }
 }
 
 impl ArcPath {

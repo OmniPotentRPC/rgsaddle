@@ -1125,18 +1125,14 @@ fn hessian_action<S: PointSurface>(
     }
     let dr = config.dr;
     if vector.len() != x.len() || gradient.len() != x.len() {
-        return Err(SaddleError::Shape(
-            "surface gradient length changed".into(),
-        ));
+        return Err(SaddleError::Shape("surface gradient length changed".into()));
     }
     let mut plus = x.to_owned();
     plus.scaled_add(dr, &vector);
     calls.fetch_add(1, Ordering::Relaxed);
     let (_, forward) = surface.eval(plus.view())?;
     if forward.len() != x.len() {
-        return Err(SaddleError::Shape(
-            "surface gradient length changed".into(),
-        ));
+        return Err(SaddleError::Shape("surface gradient length changed".into()));
     }
     if !forward.iter().all(|value| value.is_finite()) {
         return Err(SaddleError::NonFinite("index-k force"));
@@ -1155,9 +1151,7 @@ fn hessian_action<S: PointSurface>(
             calls.fetch_add(1, Ordering::Relaxed);
             let (_, backward) = surface.eval(minus.view())?;
             if backward.len() != x.len() {
-                return Err(SaddleError::Shape(
-                    "surface gradient length changed".into(),
-                ));
+                return Err(SaddleError::Shape("surface gradient length changed".into()));
             }
             if !backward.iter().all(|value| value.is_finite()) {
                 return Err(SaddleError::NonFinite("index-k force"));

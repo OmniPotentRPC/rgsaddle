@@ -365,9 +365,7 @@ pub fn basin_density<S: PointSurface>(
         loop {
             k += 1;
             let reach = k as f64 * config.spacing;
-            if reach.is_finite()
-                && reach > previous_reach
-                && reach > config.width * (1.0 + 1.0e-12)
+            if reach.is_finite() && reach > previous_reach && reach > config.width * (1.0 + 1.0e-12)
             {
                 break;
             }

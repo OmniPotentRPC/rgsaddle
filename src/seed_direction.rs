@@ -250,7 +250,11 @@ pub fn hessian_mode_sweep_directions<S: PointSurface>(
         directions,
         minimum_squared_mode_weight: {
             let ratio = carrier / (1.0 + carrier);
-            if ratio.is_finite() { ratio * ratio } else { 1.0 }
+            if ratio.is_finite() {
+                ratio * ratio
+            } else {
+                1.0
+            }
         },
     })
 }
@@ -752,10 +756,7 @@ mod tests {
 
 fn fix_sign(v: &mut Array1<f64>) {
     let largest = peak(v);
-    let first = v
-        .iter()
-        .position(|x| x.abs() == largest)
-        .unwrap_or(0);
+    let first = v.iter().position(|x| x.abs() == largest).unwrap_or(0);
     if largest > 0.0 && v[first] < 0.0 {
         v.mapv_inplace(|x| -x);
     }
