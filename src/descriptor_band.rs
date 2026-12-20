@@ -292,6 +292,17 @@ fn center_cloud(pos: ArrayView1<'_, f64>) -> Vec<f64> {
     out
 }
 
+/// Atoms whose three Cartesian coordinates are frozen.
+///
+/// Distances among those atoms do not vary, so this is `F` in
+/// [`oas_sample_count`].
+fn frozen_atom_count(frozen_coordinates: &[bool]) -> usize {
+    frozen_coordinates
+        .chunks_exact(3)
+        .filter(|chunk| chunk.iter().all(|&frozen| frozen))
+        .count()
+}
+
 /// Exact horizontal dimension (free Cartesian DOFs minus rigid-body modes)
 /// for a molecular or periodic configuration.
 fn horizontal_dof_count(
@@ -1297,8 +1308,9 @@ impl DescriptorBandState {
             // descriptor-scale-invariant conditioning across SOAP, ACE, Morse, and InvDist.
             // `config.damping == 0.0` selects closed-form parameter-free OAS shrinkage
             // (Chen-Wiesel-Eldar-Hero 2010, Eq. 23) over the horizontal internal subspace.
-            // The sample count is `oas_sample_count`: the free-cell pair cap, or the
-            // active-row count when the cell is periodic.
+            // The sample count is `oas_sample_count`: in a free cell,
+            // `min(active rows, N(N-1)/2 - F(F-1)/2)`, with `F` the atoms whose
+            // three coordinates are frozen. A periodic cell keeps the active-row count.
             let eff_damping = if self.config.damping == 0.0 {
                 let free_cols: Vec<Vec<f64>> = (0..n_dof)
                     .filter(|&c| !self.frozen_coordinates[c])
@@ -1333,8 +1345,12 @@ impl DescriptorBandState {
                         active_rows += 1;
                     }
                 }
-                let n_samples =
-                    oas_sample_count(active_rows, n_atoms, self.cell_spec.is_periodic());
+                let n_samples = oas_sample_count(
+                    active_rows,
+                    n_atoms,
+                    frozen_atom_count(&self.frozen_coordinates),
+                    self.cell_spec.is_periodic(),
+                );
                 let rho = oas_shrinkage(tr_a, tr_a2, k_horiz, n_samples);
                 let ratio = if rho >= 1.0 - mach_eps() {
                     1.0
@@ -1986,6 +2002,7 @@ impl DescriptorBandSession {
                 use_unit_trace,
                 GramPrecision::AdaptiveCompensated,
                 n_atoms,
+                frozen_atom_count(&self.state.frozen_coordinates),
                 self.state.cell_spec.is_periodic(),
             )
             .map_err(|e| SaddleError::Invalid(e.to_string()))?;
@@ -2449,6 +2466,86 @@ impl DescriptorSpaceOptimizer {
 mod tests {
     use super::*;
     use crate::geodesic::{GeodesicConfig, geodesic_path};
+
+    #[test]
+    fn frozen_atoms_shrink_the_band_sample_count_and_morse_stays_put() {
+        let mut mask = vec![false; 18];
+        assert_eq!(frozen_atom_count(&mask), 0);
+        mask[0] = true;
+        assert_eq!(
+            frozen_atom_count(&mask),
+            0,
+            "one coordinate is not a frozen atom"
+        );
+        for c in 0..6 {
+            mask[c] = true;
+        }
+        assert_eq!(frozen_atom_count(&mask), 2);
+        assert_eq!(oas_sample_count(10_000, 6, 0, false), 15);
+        assert_eq!(oas_sample_count(10_000, 6, 2, false), 14);
+        assert_eq!(oas_sample_count(15, 6, 0, false), 15);
+        assert_eq!(oas_sample_count(14, 6, 2, false), 14);
+        // A Morse chart has one row per pair. With no frozen atoms the cap is
+        // that row count, so the stored rho matches the active-row formula.
+        let pos = [
+            [0.00, 0.00, 0.00],
+            [1.10, 0.15, -0.05],
+            [-0.40, 1.25, 0.20],
+            [0.30, -0.55, 1.40],
+        ];
+        let n_atoms = pos.len();
+        let flat: Vec<f64> = pos.iter().flat_map(|p| *p).collect();
+        let opt = DescriptorSpaceOptimizer::from_morse_pair(
+            MorsePairConfig::default(),
+            DescriptorMetricConfig::default(),
+        )
+        .unwrap();
+        let chart = opt.chart(n_atoms, None, None).unwrap();
+        let metric = chart
+            .pullback_metric(ArrayView1::from(&flat), 0.0, false)
+            .unwrap();
+        let jz = metric.reduced_jacobian();
+        let (d, k) = jz.dim();
+        assert_eq!(d, n_atoms * (n_atoms - 1) / 2);
+        let mut cols = Vec::with_capacity(k);
+        for c in 0..k {
+            cols.push(jz.column(c).to_vec());
+        }
+        let mut tr = Sum2::new();
+        let mut tr2 = Sum2::new();
+        for i in 0..k {
+            let diag = dot2(&cols[i], &cols[i]).max(0.0);
+            tr.add(diag);
+            tr2.add_prod(diag, diag);
+            for j in (i + 1)..k {
+                let v = dot2(&cols[i], &cols[j]);
+                tr2.add_prod(2.0 * v, v);
+            }
+        }
+        let tr = tr.value();
+        let tr2 = tr2.value();
+        let mean = tr / (k as f64);
+        let thresh = mach_eps() * mean.max(0.0);
+        let mut active = 0usize;
+        for r in 0..d {
+            let mut rn2 = 0.0_f64;
+            for c in 0..k {
+                let v = jz[[r, c]];
+                rn2 += v * v;
+            }
+            if rn2 > thresh {
+                active += 1;
+            }
+        }
+        assert!(active <= d);
+        let n_samples = oas_sample_count(active, n_atoms, 0, false);
+        assert_eq!(n_samples, active, "Morse cap must not bind");
+        let rho_cap = oas_shrinkage(tr, tr2, k, n_samples);
+        let rho_rows = oas_shrinkage(tr, tr2, k, active);
+        let got = metric.oas_rho().unwrap();
+        assert!((got - rho_cap).abs() <= 1e-9, "{got} vs {rho_cap}");
+        assert!((rho_cap - rho_rows).abs() <= 1e-12);
+    }
 
     /// Smooth 3-atom HCN-like isomerization surface:
     /// C pinned softly near origin, N pinned softly near (1.16, 0, 0),

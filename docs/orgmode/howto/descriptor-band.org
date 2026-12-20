@@ -27,8 +27,9 @@ which is the OAS shrinkage estimate
 $(1 - \rho) J^\top J + \rho \, \operatorname{tr}(J^\top J)/k \, I$ divided by $1 - \rho$.
 The coefficient $\rho \in (0, 1]$ comes in closed form from the trace and
 Frobenius norm of $J(x)^\top J(x)$. The sample count is
-=rgdesc_core::oas_sample_count=: $\min(n_{\mathrm{active}}, N(N-1)/2)$ in a
-free cell, and the active-row count when any axis is periodic. There is no
+=rgdesc_core::oas_sample_count=: $\min(n_{\mathrm{active}}, N(N-1)/2 - F(F-1)/2)$
+in a free cell, where $F$ is the number of atoms whose three coordinates are
+frozen, and the active-row count when any axis is periodic. There is no
 hand-tuned damping constant when =DescriptorMetricConfig::damping= is left at
 its default =0.0=; $\rho = 1$ falls back to
 $\lambda_{\mathrm{eff}} = \operatorname{tr}(J^\top J)/k$.
