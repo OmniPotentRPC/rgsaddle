@@ -1,0 +1,2 @@
+The lock omitted the ~ndarray~ edge of ~rgsafemath-core~ 0.6.0.
+~cargo --locked~ on rustc 1.89.0 refused that file.
