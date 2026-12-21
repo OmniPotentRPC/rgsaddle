@@ -3,6 +3,86 @@
 
 # towncrier release notes start
 
+* 2.0.0 (2026-12-20)
+
+** Breaking
+
+- =SpringKind::EnergyWeighted= takes =ends: EnergyEnds=.
+  =EnergyEnds::Window=, the default, reads =E_ref= from the end
+  images being evaluated, which is the pair an AutoNEB window and a
+  zoomed band already used.
+  =EnergyEnds::Path= carries the reactant and product when a window or
+  a zoom no longer has those images at its ends.
+  That pair is the energy-weighted rule of Henkelman, Uberuaga and
+  Jonsson, J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672, with
+  =E_ref= the higher-energy endpoint, max(E_0, E_n).
+  Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026),
+  doi:10.3389/fchem.2026.1807063, use this spring, and so do Ásgeirsson
+  et al., J. Chem. Theory Comput. 17, 4929 (2021),
+  doi:10.1021/acs.jctc.1c00462.
+  AutoNEB copies the chain endpoint energies onto each window, and zoom
+  copies the reactant and product from before the rebuild.
+  =EnergyReference= still chooses the higher or the lower of that pair.
+  The highest interior image and each segment's higher image stay the
+  images being evaluated.
+  A caller that writes the struct literal adds
+  =ends: EnergyEnds::Window= to keep the previous constants.
+  =rgsaddle_energy_weighted_spring_ks_ends= (ABI minor 77) is that path
+  pair for C.
+  A non-finite reactant or product returns =RGSADDLE_NON_FINITE=.
+  =rgsaddle_energy_weighted_spring_ks= still reads the ends of the
+  energy array.
+
+** Added
+
+- =AutoNebTuning::energy_weighted_density= chooses how an energy-weighted interval follows image insertion.
+  =EnergyWeightedDensity::Fixed=, the default, keeps =k_min= and =k_max=.
+  =EnergyWeightedDensity::SegmentCount= multiplies both by =n/n_0= when a window is built.
+  =n_0= is the segment count of the path passed to =AutoNeb::new=, before the initial fill.
+  =n= is the segment count of the full path at that window.
+  Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063, use one interval for this spring.
+  Henkelman and Jónsson, J. Chem. Phys. 113, 9978 (2000), doi:10.1063/1.1323224, write the parallel spring as =k= times the difference of the neighbouring segment lengths, so on a path of fixed length the same fractional spacing error is shorter by =n_0/n= unless =k= grows as =n/n_0=.
+  Scaling both ends keeps that dimensionless weight and applies the factor to every segment.
+  A uniform spring and a live Onsager-Machlup spring ignore the setting.
+- =descriptor_ocineb::DescriptorOcinebSession= runs the off-path climbing image on a descriptor-metric band. The band phase is the Riemannian descriptor band; the climbing image then follows the minimum mode in coordinates spanned by the metric-orthonormal basis that =rgdesc= builds at that image, so the hand-off and the climb measure steps in the metric of the band. Convergence is tested on the Cartesian force. =DescriptorBandSession::set_image= moves one interior image and resets the solver.
+- =rgsaddle_band_set_zoom_live= (ABI minor 77) accepts a uniform spring or live Onsager-Machlup spring ordinal 2.
+  =rgsaddle_band_set_zoom= still refuses every non-uniform spring.
+  A weighted spring list stays refused, and so do stored Onsager-Machlup displacements.
+- Feature-gated =rgconf= Cap'n Proto patch bridge for the solver configuration.
+- ~DescriptorBandSession~ builds an explicit orthonormal horizontal basis that removes rigid translations and, for isolated molecules, the two or three infinitesimal rotations about the centroid, and works on the rgdesc 0.2.0 pullback metric. Descriptor-space geodesic interpolation and the Levi-Civita geometry of that metric are available to the band. The ~descriptor~ feature now requires rgdesc-core and rgdesc-conf 0.2.0.
+- ~MinModeRefine::keep_unaligned~ stores the lowest-force point of an OCI climb even when the mode overlap with the band tangent is under ~alignment_tol~.
+  The flag is off by default, so a default refinement still keeps an aligned point or an escape climb.
+  The climb still starts only when that overlap meets ~alignment_tol~, unless the climb is an escape.
+  With the flag on, the mode cached from that point can be unaligned, which is safe but may refuse more climb starts.
+  Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063, set that tolerance to 0.85, above the alignment bound \(1/\sqrt{2}\).
+
+** Developer
+
+- The C ABI module imports ~MinModeRefine~ only when the ~conf~ feature is on.
+
+** Changed
+
+- AutoNEB carries an energy-weighted spring and a live Onsager-Machlup spring into each window and resolves them from that window's images on every evaluation, so an inserted image is not given the cut segment's constant.
+  - Zoom-NEB keeps those springs and resolves them again from the rebuilt images.
+  - A host-supplied weighted list and stored Onsager-Machlup displacements stay refused on both, because an inserted or rebuilt image has no constant of its own.
+  - A uniform spring is still rescaled as before.
+  - The C =rgsaddle_band_set_zoom= still refuses a non-uniform spring, as its header states.
+- Building the test profile no longer exceeds 16 GB: the solvers are stepped through one dynamically dispatched oracle instead of a generic closure per call site, and the test profile uses opt-level 2 with 16 codegen units.
+- Descriptor-band OAS shrinkage takes its sample count from ~rgdesc_core::oas_sample_count~: ~min(active rows, N(N-1)/2 - F(F-1)/2)~ in a free cell, where ~F~ counts atoms whose three coordinates are frozen, and the active-row count when any cell axis is periodic. ~PullbackMetric::from_jacobian_with_basis~ is called with ~n_atoms~, that frozen-atom count, and ~cell_spec.is_periodic()~, and the band force no longer passes the raw active-row count to ~oas_shrinkage~.
+- The crate requires ~rgmin~ 1.6, and the ~descriptor~ features require ~rgdesc-core~ and ~rgdesc-conf~ 0.3.0.
+- ~DescriptorMetricConfig~ defaults to ~damping = 0.0~, which takes the ridge from closed-form Oracle Approximating Shrinkage (OAS) of the pullback Gram matrix over the horizontal subspace (3N-5 for linear, 3N-6 for nonlinear isolated systems, 3N-3 for periodic cells): lambda_eff = rho/(1 - rho) tr(J^T J)/k. A positive ~damping~ keeps the explicit Tikhonov ridge.
+  - ~DescriptorBandSession~ Kabsch-aligns the neighbor images onto each image before forming the configuration-space chords of the chart-fold guard, for isolated systems without frozen atoms, so band forces no longer change under a rigid rotation and translation of an endpoint.
+  - The chart-fold blend weight is parameter-free: the product of clip(1 + cos theta_fold), clip(2 phi_Tik) and clip(2 psi_align) with psi_align = (tau_pb . tau_int)^2, replacing the fixed 0.15/0.35/0.5 thresholds.
+
+** Fixed
+
+- A configuration patch is bound-checked as a whole before any field is applied, and a zero descriptor damping, which selects OAS shrinkage, is accepted.
+- Descriptor-band OAS at $\rho = 1$ takes the limit of the divided ridge $\rho/(1-\rho)$, not the substitute $\lambda = \operatorname{tr}(J^\top J)/k$. On a free cell with $N(N-1)/2 = 3N-6$ the sample count equals the internal dimension, $\rho$ clips on some images and not others, and the substitute made the tangent weight and the spring jump between those images.
+- Dimer rotation memory now steps through ~rgmin::LbfgsPairs::push_positive~, so its direction is the library two-loop. Morse OAS on the four-atom chart and the LJ7 band clamps to a flat immersion (rho = 1); those tests require that scale and curvature. Trajectory pins were refreshed against rgmin's compensated reductions. The eOn quick-min contact is unchanged: that option keeps plain sums.
+- OH-TST leaves the hyperplane normal out of the restricted block Lanczos and reports convergence only on a converged gradient.
+- The crate depends on ~rgsafemath-core~ 0.6.0 from crates.io.
+  The 1.2.3 tag pinned ~rgsafemath-core =0.2.0~ from git, which ~cargo publish~ cannot resolve, so 1.2.x never reached crates.io.
+
 * 1.2.3 (2026-12-17)
 
 ** Changed

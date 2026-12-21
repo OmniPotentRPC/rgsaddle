@@ -1,9 +1,0 @@
-=AutoNebTuning::energy_weighted_density= chooses how an energy-weighted interval follows image insertion.
-=EnergyWeightedDensity::Fixed=, the default, keeps =k_min= and =k_max=.
-=EnergyWeightedDensity::SegmentCount= multiplies both by =n/n_0= when a window is built.
-=n_0= is the segment count of the path passed to =AutoNeb::new=, before the initial fill.
-=n= is the segment count of the full path at that window.
-Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063, use one interval for this spring.
-Henkelman and Jónsson, J. Chem. Phys. 113, 9978 (2000), doi:10.1063/1.1323224, write the parallel spring as =k= times the difference of the neighbouring segment lengths, so on a path of fixed length the same fractional spacing error is shorter by =n_0/n= unless =k= grows as =n/n_0=.
-Scaling both ends keeps that dimensionless weight and applies the factor to every segment.
-A uniform spring and a live Onsager-Machlup spring ignore the setting.

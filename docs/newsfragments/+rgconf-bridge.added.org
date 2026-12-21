@@ -1,1 +1,0 @@
-Feature-gated =rgconf= Cap'n Proto patch bridge for the solver configuration.
