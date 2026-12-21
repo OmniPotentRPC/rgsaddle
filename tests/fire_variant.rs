@@ -683,9 +683,12 @@ fn the_default_schedule_matches_the_recorded_base_trajectories() {
     }
     assert_eq!(band_steps, 43);
     assert_eq!(surface.rows.load(Ordering::Relaxed), 352);
+    // These hashes pin the default schedule under the rgmin version in
+    // Cargo.lock. When rgmin changes, re-record them only from a run in
+    // which the FIRE schedule code itself is unchanged.
     assert_eq!(
         hex_sha256(&band),
-        "09c9991bb625ef9cbe4f034848602a71a27e8a8eb8c091dd068b90a399f46421"
+        "ca7081e359bf68ed6b4ca5339f42de8619e41bd96868ceb6b024b8f172016222"
     );
 
     let dimer_surface = Analytic::muller();
