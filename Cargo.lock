@@ -2035,22 +2035,6 @@ dependencies = [
 
 [[package]]
 name = "rgconf"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2c1e78b7e2cb5b288290145490ed1bb3001f327300eac0c94131a55067880ca"
-dependencies = [
- "capnp",
- "capnpc",
- "ed25519-dalek",
- "rfc9162",
- "rfc9162-log",
- "rfc9162-tiles",
- "serde_json",
- "toml 0.8.23",
-]
-
-[[package]]
-name = "rgconf"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f7e133cf638d30f85707ffed6ea98ca2927d5174021d98df822062c3631c731c"
@@ -2067,21 +2051,21 @@ dependencies = [
 
 [[package]]
 name = "rgdesc-conf"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9cf4dd5e2a9b1682f48493415e7f9d3a4e71694fde2c7ee7cec2f03afa5875e"
+checksum = "0cffb67d18091c6a8bab4bccb3378e14d70dc0f08597817e771e9cb2004f29a1"
 dependencies = [
  "capnp",
- "rgconf 0.3.0",
+ "rgconf",
  "rgdesc-core",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "rgdesc-core"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aaab2ee8a9686161f17fe5245dc75ee75fd9206ad77c63c54cfee5d407a7a48c"
+checksum = "f5dc64437a01c0b29a580a267050fcc35de7c672980bd993d252f3d3ad3b1b9c"
 dependencies = [
  "faer",
  "libm",
@@ -2097,9 +2081,9 @@ dependencies = [
 
 [[package]]
 name = "rgmin"
-version = "1.4.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2558355a4a9811033fbc408bb137f67eaf376341038e04fdfd4d43e01514cf4e"
+checksum = "227d99047592f420c6ad7888f306850002b64afe7dfb70b7100f2d92d24e3347"
 dependencies = [
  "dlpk",
  "eindir-core",
@@ -2156,7 +2140,7 @@ dependencies = [
  "rayon",
  "readcon-core",
  "readcon-db",
- "rgconf 0.6.0",
+ "rgconf",
  "rgdesc-conf",
  "rgdesc-core",
  "rgmin",
@@ -2174,6 +2158,9 @@ name = "rgsafemath-core"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "211033e69f9db0b923ecbaece998e45d74c61405461b1f45ec2f546c7b709814"
+dependencies = [
+ "ndarray",
+]
 
 [[package]]
 name = "rug"

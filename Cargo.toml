@@ -56,8 +56,9 @@ readcon-core = { version = "=0.17.1", optional = true }
 readcon-db = { version = "=0.2.0", optional = true }
 # Free-end bands retract their terminal image through rgmin’s LevelSetConstraint,
 # and the rate methods that moved to rgflux use pcg_solve with partial
-# results; rgmin 1.4 carries both.
-rgmin = "1.4"
+# results; rgmin 1.4 carries both. The dimer rotation memory uses
+# LbfgsPairs::push_positive, which rgmin 1.6 adds.
+rgmin = "1.6"
 eindir-core = "0.6.0"
 ndarray = "0.17"
 rgsafemath-core = { version = "=0.6.0", features = ["ndarray"] }
@@ -83,8 +84,8 @@ rug = { version = "1.27", optional = true }
 capnp = { version = "0.20", optional = true }
 libloading = { version = "0.8.9", optional = true }
 rgpot-core = { version = "=3.7.0", features = ["profile"], optional = true }
-rgdesc-core = { version = "0.2.0", optional = true }
-rgdesc-conf = { version = "0.2.0", optional = true }
+rgdesc-core = { version = "0.3.0", optional = true }
+rgdesc-conf = { version = "0.3.0", optional = true }
 rgconf = { version = "0.6.0", optional = true, features = ["capnp-wire"] }
 
 [package.metadata.rgsaddle-lammps]
