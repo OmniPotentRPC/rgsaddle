@@ -225,7 +225,7 @@ fn path_spline(
     let mut parameter = vec![0.0; rows];
     let mut acc = 0.0;
     let mut jumped = false;
-    for i in 1..rows {
+    for (i, slot) in parameter.iter_mut().enumerate().skip(1) {
         let raw = (&positions.row(i) - &positions.row(i - 1)).to_owned();
         let mut step = raw.clone();
         if let Some(cell) = cell {
@@ -236,7 +236,7 @@ fn path_spline(
             return Err(SaddleError::NonFinite("spline tangent"));
         }
         acc += chord;
-        parameter[i] = acc;
+        *slot = acc;
         // Once a chord takes the short image, later rows stay on that branch.
         if jumped || step != raw {
             jumped = true;

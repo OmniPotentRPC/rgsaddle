@@ -1337,7 +1337,7 @@ impl DescriptorBandState {
                     spring_mag * j_tau_norm / (j_tau_sq + eff_damping)
                 };
                 let f_spring_par = &tau_r * spring_cart;
-                if self.config.doubly_nudged {
+                if self.config.doubly_nudged && !oas_flat {
                     // Trygubenko-Wales (2004) doubly-nudged orthogonal descriptor spring pulled back via G_lambda^{-1} J_i^T.
                     let f_spring_desc = &dp_plus * spring_ks[i] - &dp_minus * spring_ks[i - 1];
                     let dneb_step = pull_back(f_spring_desc.view())?;

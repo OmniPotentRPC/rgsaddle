@@ -811,7 +811,13 @@ impl Layout {
                 Some(metric) => sphere.with_metric(metric),
                 None => {
                     let arm = config.max_translation / config.max_rotation;
-                    sphere.with_weight(arm * arm)
+                    let weight = arm * arm;
+                    if !weight.is_finite() {
+                        return Err(SaddleError::Invalid(
+                            "the ratio of max_translation to max_rotation overflows".into(),
+                        ));
+                    }
+                    sphere.with_weight(weight)
                 }
             });
         }
@@ -1042,6 +1048,7 @@ impl<E: HyperplaneSampler> Climb<'_, E> {
     fn try_gauge(&mut self, x: &mut Array1<f64>) -> Result<(), SaddleError> {
         let mut trial = match self.trial.take() {
             Some(trial) if trial.x == *x => trial,
+            None if self.current.as_ref().is_some_and(|c| c.x == *x) => return Ok(()),
             _ => {
                 return Err(SaddleError::Solver(
                     "the trust region accepted a plane that was not sampled".into(),
@@ -1109,18 +1116,18 @@ impl<E: HyperplaneSampler> Climb<'_, E> {
     /// plane.
     fn test(&mut self) -> Result<(), SaddleError> {
         let mut blocks = self.blocks()?;
-        if let Some(records) = self.grown(&blocks) {
-            if self.reserve_sample(records) {
-                self.records = records;
-                let current = self.current.take().expect("an accepted plane");
-                let mut again = self.sample(&current.x)?;
-                again.value = current.value;
-                if self.config.recenter && self.config.translate {
-                    self.recenter(&mut again)?;
-                }
-                self.current = Some(again);
-                blocks = self.blocks()?;
+        if let Some(records) = self.grown(&blocks)
+            && self.reserve_sample(records)
+        {
+            self.records = records;
+            let current = self.current.take().expect("an accepted plane");
+            let mut again = self.sample(&current.x)?;
+            again.value = current.value;
+            if self.config.recenter && self.config.translate {
+                self.recenter(&mut again)?;
             }
+            self.current = Some(again);
+            blocks = self.blocks()?;
         }
         let (rotation_curvature, translation_curvature) = self.model.curvatures();
         let propagated = |error: f64, curvature: f64| {
@@ -1289,6 +1296,7 @@ struct HarmonicRotation {
 }
 
 impl HarmonicRotation {
+    #[allow(clippy::too_many_arguments)]
     fn new<S: PointSurface>(
         surface: &S,
         reference: &HarmonicReference,
@@ -1314,7 +1322,12 @@ impl HarmonicRotation {
             ));
         }
         let lambda = normal.dot(&hessian_action(surface, at, &normal, step, evaluations)?);
-        if *evaluations > budget || !(lambda.is_finite() && lambda < 0.0) {
+        if *evaluations > budget {
+            return Err(SaddleError::Solver(
+                "the harmonic metric hit the evaluation cap".into(),
+            ));
+        }
+        if !(lambda.is_finite() && lambda < 0.0) {
             return Err(SaddleError::Invalid(format!(
                 "the reference Hessian is not negative along the start normal: {lambda:.3e}"
             )));

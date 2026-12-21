@@ -293,6 +293,7 @@ impl Run {
     /// The climb model fit to the estimate's block, off the `rigid`
     /// directions. Without a Krylov block (a dimer estimate) one Hessian
     /// action along the force perpendicular to the mode joins the mode.
+    #[allow(clippy::too_many_arguments)]
     fn start_climb<P: PointSurface>(
         &mut self,
         surface: &P,

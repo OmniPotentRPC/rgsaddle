@@ -365,16 +365,42 @@ where
     let Some(plane) = plane else {
         return Err(SaddleError::NonFinite("dimer rotation plane"));
     };
+    if omega_est == 0.0 {
+        return Ok(DimerNewtonStep {
+            orient: Array1::from_vec(axis),
+            curvature: if estimate_curvature { c0 } else { 0.0 },
+            converged: true,
+            evaluated: false,
+            image_position: None,
+            image_energy: None,
+            image_gradient: None,
+        });
+    }
     let orient_est = combine_axis(&axis, &plane, omega_est, true)?;
     let theta_est = combine_axis(&axis, &plane, omega_est, false)?;
     let mut position = Vec::with_capacity(n);
+    let mut recovered = Vec::with_capacity(n);
+    let mut step_err = Vec::with_capacity(n);
     for (origin, axis) in mid.iter().zip(&orient_est) {
         let delta = axis * separation;
         let value = origin + delta;
-        if !value.is_finite() || !step_kept(*origin, delta, value) {
+        let rec = value - origin;
+        if !value.is_finite() || !rec.is_finite() {
             return Err(SaddleError::NonFinite("dimer image position"));
         }
         position.push(value);
+        recovered.push(rec);
+        step_err.push(rec - delta);
+    }
+    let rec_norm = euclidean_norm(&recovered);
+    let err_norm = euclidean_norm(&step_err);
+    if !rec_norm.is_finite()
+        || !err_norm.is_finite()
+        || rec_norm <= 0.0
+        || rec_norm < 0.5 * separation
+        || err_norm > 0.5 * separation
+    {
+        return Err(SaddleError::NonFinite("dimer image position"));
     }
     let (energy, gradient) = image(ArrayView1::from(position.as_slice()))?;
     if !energy.is_finite() || gradient.len() != n || !gradient.iter().all(|value| value.is_finite())
@@ -396,13 +422,9 @@ where
     if !a1.is_finite() || !b1.is_finite() || !f_omega.is_finite() {
         return Err(SaddleError::NonFinite("dimer Fourier coefficient"));
     }
-    let mut omega = 0.5 * (b1 / a1).atan();
-    if !omega.is_finite() {
-        return Err(SaddleError::NonFinite("dimer rotation angle"));
-    }
-    if omega < 0.0 {
-        omega += std::f64::consts::FRAC_PI_2;
-    }
+    // b1 = -0.5 * f0 <= 0; atan2(-b1, -a1) avoids b1/a1 division and signed-zero
+    // underflow leaving the dimer at a curvature maximum when a1 > 0.
+    let omega = 0.5 * (-b1).atan2(-a1);
     if !omega.is_finite() {
         return Err(SaddleError::NonFinite("dimer rotation angle"));
     }
@@ -444,14 +466,6 @@ fn separated_difference(left: f64, right: f64, separation: f64) -> f64 {
         (left / separation) - (right / separation)
     };
     if value == 0.0 { 0.0 } else { value }
-}
-
-fn step_kept(origin: f64, delta: f64, value: f64) -> bool {
-    if delta == 0.0 {
-        return true;
-    }
-    let recovered = value - origin;
-    recovered.is_finite() && recovered.abs() >= delta.abs() * 0.5
 }
 
 fn endpoint_forces(g0: &[f64], g1: &[f64]) -> Result<(Vec<f64>, Vec<f64>), SaddleError> {
@@ -693,17 +707,29 @@ fn oriented_force(
     direction: &[f64],
     orient: &[f64],
 ) -> Result<(Vec<f64>, Option<Vec<f64>>), SaddleError> {
+    let dir_norm = euclidean_norm(direction);
+    if !dir_norm.is_finite() {
+        return Err(SaddleError::NonFinite("dimer rotation plane"));
+    }
+    if dir_norm == 0.0 {
+        return Ok((vec![0.0; force.len()], None));
+    }
     let along = dot_slice(orient, direction);
-    let theta_raw: Vec<f64> = direction
+    let mut theta_raw: Vec<f64> = direction
         .iter()
         .zip(orient)
         .map(|(component, axis)| component - along * axis)
         .collect();
+    // Second Gram-Schmidt pass removes parallel rounding dust when direction || orient.
+    let along2 = dot_slice(orient, &theta_raw);
+    for (component, &axis) in theta_raw.iter_mut().zip(orient) {
+        *component -= along2 * axis;
+    }
     let theta_norm = euclidean_norm(&theta_raw);
     if !theta_norm.is_finite() {
         return Err(SaddleError::NonFinite("dimer rotation plane"));
     }
-    if theta_norm == 0.0 {
+    if theta_norm <= 64.0 * f64::EPSILON * dir_norm {
         return Ok((vec![0.0; force.len()], None));
     }
     let mut theta = Vec::with_capacity(force.len());

@@ -67,16 +67,28 @@ pairs never distort saddle ascent.
 =DescriptorBandSession= supports frozen substrate constraints via
 =with_frozen_atoms= and =with_frozen_coordinates=, configurable L-BFGS curvature
 memory via =with_lbfgs_history=, explicit scale-normalized Frobenius
-Tikhonov damping via =with_scale_normalized_damping=, and optional
-parameter-free curvature-adaptive second-order Levi-Civita geodesic step
-retraction via =with_geodesic_retraction= (queried with
-=geodesic_retraction_enabled=).
+Tikhonov damping via =with_scale_normalized_damping=, descriptor pullback-metric
+preconditioning via =with_metric_optimizer= (installing
+=rgmin::PreconSpec::DescriptorBand= on the band solver; bands with frozen
+coordinates are refused), and optional parameter-free curvature-adaptive
+second-order Levi-Civita geodesic step retraction via
+=with_geodesic_retraction= (queried with =geodesic_retraction_enabled=).
 
 Configurations can be constructed directly from a boxed =Descriptor= or decoded
 from a single-source Cap'n Proto =RgDescConfig= wire message via
 =DescriptorSpaceOptimizer::from_capnp_bytes= (=rgdesc-conf= + =rgconf::descriptor_capnp=).
 The lighter =descriptor-core= Cargo feature enables the full descriptor-space
 engine without requiring Cap'n Proto.
+
+* Off-path climbing image in descriptor space
+
+The =descriptor_ocineb= module exports =DescriptorOcinebConfig=,
+=DescriptorOcinebSession=, and =DescriptorOcinebReport= for off-path climbing
+image refinement on a descriptor-metric band. Once the climbing image is stable
+and the band force falls below the hand-off threshold, the climbing image leaves
+the band and climbs by minimum-mode following in a $G_\lambda$-orthonormal basis
+of the constraint-free subspace, preserving Morse indices (Sylvester) while
+checking convergence on the Cartesian force.
 
 * C ABI (ABI minor 76)
 

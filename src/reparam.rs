@@ -893,8 +893,8 @@ pub fn segment_lengths(
     let arcs = spline.knot_arcs();
     let mut prev = spline_arc_at(&spline, &arcs, t[0]);
     let mut lengths = Vec::with_capacity(n - 1);
-    for i in 1..n {
-        let here = spline_arc_at(&spline, &arcs, t[i]);
+    for &ti in &t[1..n] {
+        let here = spline_arc_at(&spline, &arcs, ti);
         lengths.push(here - prev);
         prev = here;
     }

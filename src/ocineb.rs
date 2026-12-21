@@ -275,7 +275,7 @@ pub fn mode_alignment(mode: ArrayView1<f64>, tangent: ArrayView1<f64>) -> f64 {
         if mn <= 1e-14 || tn <= 1e-14 {
             return 0.0;
         }
-        return (mode.dot(&tangent) / (mn * tn)).abs();
+        return (mode.dot(&tangent) / (mn * tn)).abs().min(1.0);
     }
     scaled_cosine(mode, tangent)
 }

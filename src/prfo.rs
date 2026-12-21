@@ -202,8 +202,15 @@ pub fn restricted_partitioned_rfo(
         }
         Ok(step)
     };
+    let within = |v: ArrayView1<f64>| {
+        if l2(v) > trust_radius {
+            return false;
+        }
+        let naive = v.dot(&v).sqrt();
+        !naive.is_finite() || naive <= trust_radius
+    };
     let pure = at(1.0)?;
-    if l2(pure.view()) <= trust_radius {
+    if within(pure.view()) {
         return Ok(pure);
     }
     let mut lo = 1.0;
@@ -211,7 +218,7 @@ pub fn restricted_partitioned_rfo(
     let mut bracketed = false;
     for _ in 0..40 {
         let trial = at(hi)?;
-        if l2(trial.view()) <= trust_radius {
+        if within(trial.view()) {
             bracketed = true;
             break;
         }
@@ -225,10 +232,10 @@ pub fn restricted_partitioned_rfo(
     for _ in 0..70 {
         let mid = 0.5 * (lo + hi);
         let trial = at(mid)?;
-        if l2(trial.view()) > trust_radius {
-            lo = mid;
-        } else {
+        if within(trial.view()) {
             hi = mid;
+        } else {
+            lo = mid;
         }
     }
     at(hi)

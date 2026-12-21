@@ -1498,7 +1498,7 @@ fn unwrap_frame(
     chart: &Constraints,
     frame: ArrayView1<f64>,
 ) -> Result<(Array1<f64>, bool), SaddleError> {
-    if frame.len() % 3 != 0 {
+    if !frame.len().is_multiple_of(3) {
         return Err(SaddleError::Shape(
             "Wilson frame length must be a multiple of 3".into(),
         ));

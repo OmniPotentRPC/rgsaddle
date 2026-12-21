@@ -743,7 +743,7 @@ fn eigen_step<S: crate::minmode::PointSurface>(
             rgsafemath_core::acute_angle_rad(&a, &b)
         }
     };
-    if turned > crate::minmode::MODE_RESET_ANGLE {
+    if !turned.is_finite() || turned > crate::minmode::MODE_RESET_ANGLE {
         engine.solver.forget();
     } else {
         engine.solver.forget_evaluation();

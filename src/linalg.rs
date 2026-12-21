@@ -219,7 +219,7 @@ pub fn retract_hvp<M: Manifold>(
     sign: f64,
 ) -> Array1<f64> {
     let vn = nrm2(v.view());
-    if vn < 1e-12 {
+    if !vn.is_finite() || vn < 1e-12 {
         return x.clone();
     }
     let mut s = Array1::zeros(v.len());

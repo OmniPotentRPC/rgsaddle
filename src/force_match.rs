@@ -492,14 +492,14 @@ fn newton_increment(h: &Array2<f64>, f: &Array1<f64>) -> Array1<f64> {
         for i in 0..n {
             a[(i, i)] += eps;
         }
-        if let Ok(s) = solve_dense(a.view(), f.view()) {
-            if s.iter().all(|v| v.is_finite()) {
-                let sn = nrm2(s.view());
-                if sn <= cap {
-                    return s;
-                }
-                last = s;
+        if let Ok(s) = solve_dense(a.view(), f.view())
+            && s.iter().all(|v| v.is_finite())
+        {
+            let sn = nrm2(s.view());
+            if sn <= cap {
+                return s;
             }
+            last = s;
         }
         eps *= 100.0;
     }
@@ -1269,13 +1269,13 @@ fn fit_linear(j: &Array2<f64>, target: Array1<f64>) -> Result<Array1<f64>, Saddl
         ));
     }
     let mut col_scale = vec![1.0; nlin];
-    for i in 0..nlin {
+    for (i, scale) in col_scale.iter_mut().enumerate() {
         let nrm = nrm2(j.column(i));
         if !nrm.is_finite() {
             return Err(SaddleError::NonFinite("force_match least squares"));
         }
         if nrm > 1e-30 {
-            col_scale[i] = nrm;
+            *scale = nrm;
         }
     }
     let mut a = Array2::<f64>::zeros((nlin, nlin));
