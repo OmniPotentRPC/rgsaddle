@@ -70,3 +70,5 @@ rgsaddle is system-agnostic and unit-agnostic: surfaces supply energies, gradien
 - [Cyclic block factorization](https://rgsaddle.rgoswami.me/explanation/cyclic-block.html): Rotation fallback, singular criterion, symmetric part, and residual norm of the cyclic block factor (`docs/orgmode/explanation/cyclic-block.org`)
 - [Cyclic block factor](https://rgsaddle.rgoswami.me/reference/block-cyclic.html): Cyclic block-tridiagonal factor, inertia, and the solve residual (`docs/orgmode/reference/block-cyclic.org`)
 - [Contributing](https://rgsaddle.rgoswami.me/contributing/index.html): Build, test, MSRV, Python stub, documentation, and release workflow (`docs/orgmode/contributing/index.org`)
+- [Citation and license](https://rgsaddle.rgoswami.me/citation.html): Citation metadata, BibTeX entry, and MIT license (`docs/orgmode/citation.org`)
+- [Usage & Adoption Statistics](https://rgsaddle.rgoswami.me/stats.html): Public adoption and documentation usage statistics (`docs/orgmode/stats.org`)

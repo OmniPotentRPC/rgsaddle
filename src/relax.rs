@@ -19,7 +19,7 @@
 //! cap.
 
 use ndarray::{Array1, ArrayView1};
-use rgmin::{Control, FireKind, Method, Oracle, Solver, StopNorm};
+use rgmin::{Control, FireKind, Method, Solver, StopNorm};
 
 use crate::cell_log::{M3, m3_to_row9};
 use crate::error::SaddleError;
@@ -161,14 +161,14 @@ pub fn relax_to_tolerance<S: PointSurface>(
         positions.len(),
     );
     solver.set_atom_maxmove(config.max_atom_move);
-    let oracle = Oracle::unbounded(positions.len(), |x: ArrayView1<f64>| {
+    let dim = positions.len();
+    let eval = |x: ArrayView1<f64>| {
         surface
             .eval_in_cell(x, &flat)
             .unwrap_or_else(|_| (f64::NAN, Array1::from_elem(x.len(), f64::NAN)))
-    });
+    };
     let mut positions = positions;
-    let report = solver
-        .run(&oracle, &mut positions)
+    let report = crate::solver_run_dyn(&mut solver, dim, &mut positions, &eval)
         .map_err(|error| SaddleError::Solver(error.to_string()))?;
     let (energy, gradient) = surface.eval_in_cell(positions.view(), &flat)?;
     let max_force = max_atom_force(gradient.view());

@@ -1,0 +1,1 @@
+OH-TST leaves the hyperplane normal out of the restricted block Lanczos and reports convergence only on a converged gradient.

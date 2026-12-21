@@ -21,6 +21,32 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Tag matches Cargo.toml and pyproject.toml
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import sys
+          import tomllib
+
+          ref_type = os.environ["REF_TYPE"]
+          tag = os.environ["REF_NAME"]
+          with open("Cargo.toml", "rb") as handle:
+              cargo = tomllib.load(handle)["package"]["version"]
+          with open("pyproject.toml", "rb") as handle:
+              python = tomllib.load(handle)["project"]["version"]
+          if python != cargo:
+              print(f"::error::Cargo.toml {cargo} and pyproject.toml {python} disagree")
+              sys.exit(1)
+          if ref_type == "tag" and tag != f"v{cargo}":
+              print(f"::error::tag {tag} does not match Cargo.toml version {cargo}")
+              sys.exit(1)
+          print(f"version {cargo} ref {ref_type} {tag}")
+          PY
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1.0.5
         id: auth

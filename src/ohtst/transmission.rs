@@ -49,7 +49,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1, Zip};
 use rayon::prelude::*;
-use rgmin::{Control, Method, Oracle, Solver, StopNorm};
+use rgmin::{Control, Method, Solver, StopNorm};
 
 use crate::bennett::Transmission;
 use crate::error::SaddleError;
@@ -351,14 +351,14 @@ fn quench<S: PointSurface>(
         n,
     );
     solver.set_atom_maxmove(config.max_move);
-    let oracle = Oracle::unbounded(n, |x: ArrayView1<f64>| {
+    let eval = |x: ArrayView1<f64>| {
         calls.fetch_add(1, Ordering::Relaxed);
         surface
             .eval(x)
             .unwrap_or_else(|_| (f64::NAN, Array1::from_elem(x.len(), f64::NAN)))
-    });
+    };
     let mut x = start.to_owned();
-    if solver.run(&oracle, &mut x).is_err() {
+    if crate::solver_run_dyn(&mut solver, n, &mut x, &eval).is_err() {
         return Ok((None, calls.into_inner()));
     }
     let (energy, gradient) = surface.eval(x.view())?;

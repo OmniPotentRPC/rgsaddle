@@ -28,7 +28,7 @@ extern "C" {
 #endif
 
 #define RGSADDLE_ABI_MAJOR 2u
-#define RGSADDLE_ABI_MINOR 76u
+#define RGSADDLE_ABI_MINOR 77u
 
 /**
  * Band config flags bit 0. When set, each evaluation calls the surface
@@ -681,6 +681,33 @@ RgsaddleMinMode *rgsaddle_minmode_create(
     const rgsaddle_minmode_config_t *config, int64_t n_atoms,
     const double *position, const double *mode);
 
+/**
+ * Overlay one framed rgconf BandPatch onto `config`.
+ * Fields the patch leaves unset are unchanged. A null pointer, an empty
+ * buffer, a message that is not a BandPatch, or a set field the flat
+ * struct cannot store (energy-weighted or weighted springs, FIRE 1.0,
+ * a time step, rotation removal, handoff, or OCI numeric controls)
+ * returns RGSADDLE_INVALID_PARAMETER and leaves `config` unchanged.
+ * An unknown config major returns RGSADDLE_ABI_MISMATCH.
+ * Linked when the library is built with the `capi` and `conf` features.
+ */
+rgsaddle_status_t rgsaddle_band_config_apply_capnp(rgsaddle_band_config_t *config,
+                                                   const uint8_t *bytes,
+                                                   size_t len);
+
+/**
+ * Overlay one framed rgconf SaddleSearchPatch onto `config`.
+ * Fields the patch leaves unset are unchanged. A null pointer, an empty
+ * buffer, a message that is not a SaddleSearchPatch, or a set field the
+ * flat struct cannot store (including L-BFGS memory other than 20)
+ * returns RGSADDLE_INVALID_PARAMETER and leaves `config` unchanged.
+ * An unknown config major returns RGSADDLE_ABI_MISMATCH.
+ * Linked when the library is built with the `capi` and `conf` features.
+ */
+rgsaddle_status_t
+rgsaddle_minmode_config_apply_capnp(rgsaddle_minmode_config_t *config,
+                                    const uint8_t *bytes, size_t len);
+
 /** Refresh the lowest mode, invert along it, take one step. */
 rgsaddle_status_t rgsaddle_minmode_step(RgsaddleMinMode *session,
                                         rgsaddle_surface_fn surface, void *user,
@@ -1089,6 +1116,18 @@ rgsaddle_status_t rgsaddle_energy_weighted_spring_ks(const double *energies, int
                                                      double k_min, double k_max,
                                                      rgsaddle_energy_reference_t reference,
                                                      double *out_ks);
+/**
+ * Energy-weighted spring constants whose E_ref is the higher or lower of
+ * reactant and product. out_ks receives n_images - 1 values. The highest
+ * interior image and each segment's higher image still come from
+ * energies. reference is
+ * rgsaddle_energy_reference_t. A non-finite reactant or product is
+ * RGSADDLE_NON_FINITE. The other failures match
+ * rgsaddle_energy_weighted_spring_ks. Added at ABI minor 77.
+ */
+rgsaddle_status_t rgsaddle_energy_weighted_spring_ks_ends(
+    const double *energies, int64_t n_images, double k_min, double k_max,
+    rgsaddle_energy_reference_t reference, double reactant, double product, double *out_ks);
 /** Defaults remain LINF. These setters change the norm without changing config layouts. */
 rgsaddle_status_t rgsaddle_band_set_force_gate(RgsaddleBand *band,
                                                rgsaddle_force_gate_t gate);
@@ -1926,6 +1965,20 @@ rgsaddle_status_t rgsaddle_band_set_zoom(RgsaddleBand *band, int32_t enabled,
                                          double alpha, int64_t offset,
                                          double after, int64_t stability,
                                          int32_t cubic);
+
+/**
+ * Zoom-NEB for a uniform spring or a live Onsager-Machlup spring
+ * (ordinal 2). A null band returns RGSADDLE_NULL_BAND. enabled 0
+ * clears the zoom and ignores the spring. The arguments otherwise
+ * match rgsaddle_band_set_zoom. A weighted spring list (ordinal 1)
+ * returns RGSADDLE_INVALID_PARAMETER only when enabled is 1, and so
+ * does any other non-uniform spring. rgsaddle_band_set_zoom still
+ * refuses every non-uniform spring. Added at ABI minor 77.
+ */
+rgsaddle_status_t rgsaddle_band_set_zoom_live(RgsaddleBand *band, int32_t enabled,
+                                              double alpha, int64_t offset,
+                                              double after, int64_t stability,
+                                              int32_t cubic);
 
 /**
  * Select the simplified string method on the band, ABI minor 44.

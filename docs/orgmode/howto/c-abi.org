@@ -1,7 +1,7 @@
 #+TITLE: Use the C and C++ interfaces
 #+OPTIONS: toc:nil num:nil
 
-~include/rgsaddle.h~ declares the C application binary interface (ABI), major 2, minor 76. It preserves the main band, minimum-mode and index-1 layouts and adds intrinsic reaction coordinate (IRC), Sella, constraint and geometry controls. Include this header rather than duplicating its structures. Check ~rgsaddle_abi_stamp~ before constructing a session. A meson project takes the headers from the top-level ~meson.build~; see @@rst::doc:`the meson how-to <meson>`@@.
+~include/rgsaddle.h~ declares the C application binary interface (ABI), major 2, minor 77. It preserves the main band, minimum-mode and index-1 layouts and adds intrinsic reaction coordinate (IRC), Sella, constraint and geometry controls. Include this header rather than duplicating its structures. Check ~rgsaddle_abi_stamp~ before constructing a session. A meson project takes the headers from the top-level ~meson.build~; see @@rst::doc:`the meson how-to <meson>`@@.
 
 A surface callback returns ~rgsaddle_status_t~ and receives one ~rgsaddle_surface_request_t~. Positions and gradients are image-major Cartesian triples. The host supplies the energy and gradient arrays for every requested image; the library performs no Message Passing Interface (MPI) communication.
 From ABI minor 42, ~RGSADDLE_NOT_EQUILIBRATED~ and ~RGSADDLE_INSUFFICIENT_EFFECTIVE_SAMPLES~ report constrained-ensemble tails that fail the drift or effective-sample guards.
@@ -174,3 +174,34 @@ ABI minor 72 adds PAFI and OH-TST sessions. ~rgsaddle_pafi_run~ and ~rgsaddle_oh
 ABI minor 73 adds ~rgsaddle_energy_weighted_spring_ks~, the energy-weighted spring constants of Ásgeirsson et al. for a band's energies, ready for ~rgsaddle_band_config_t.spring_ks~. Its ~reference~ argument picks the endpoint energy the rule measures from: ~RGSADDLE_ENERGY_REFERENCE_HIGHER_ENDPOINT~ leaves every segment at or below both endpoints soft, and ~RGSADDLE_ENERGY_REFERENCE_LOWER_ENDPOINT~ already stiffens a segment that lies between the two endpoint energies. The Rust function is ~energy_weighted_constants_from~, and ~EnergyReference~ names that endpoint. A host that loads the library at run time checks ~rgsaddle_abi_version()~ for at least minor 73 before resolving it.
 
 ABI minor 75 adds three dimer primitives. ~rgsaddle_dimer_rotational_force~ is the two-gradient rotational force of Henkelman and Jónsson, J. Chem. Phys. 111, 7010 (1999), doi:10.1063/1.480097, with the one-image extrapolation of Heyden, Bell, and Keil, J. Chem. Phys. 123, 224101 (2005), doi:10.1063/1.2104507. A null variance removes the raw dot with the axis. A diagonal variance fills non-positive entries from the positive mean and falls back to the isotropic projection when that weight is not usable. An optional column-major basis then applies =Q Q^T= without assuming orthonormal columns. ~rgsaddle_dimer_trial_angle~ writes =0.5*atan2(0.5*norm, abs(C))=. A zero norm writes zero for every finite curvature, including a zero curvature. A negative norm writes a negative angle. ~rgsaddle_dimer_modified_newton_step~ takes one force-Fourier angle in the caller's L-BFGS plane (Kästner and Sherwood, J. Chem. Phys. 128, 014106 (2008), doi:10.1063/1.2815812). The angle follows the unit oriented force, so a plane vector that points against the force still rotates with the force. A trial angle strictly below the tolerance writes the unit axis and does not call the image. A zero in-plane force has trial angle zero for every finite curvature, so a tolerance above zero does the same and calls no image. A tolerance of zero or a finite negative tolerance returns non-finite and leaves the outputs untouched, because a zero angle is not strictly below that tolerance. NaN and negative infinity are invalid. The in-plane length is the ordinary Euclidean norm when the sum of squares is finite, and is scaled by its largest absolute component when those squares overflow, so a finite force still rotates when the length fits. Only an exactly zero in-plane force takes that zero-angle path. Midpoint gradient (8e307, 0.25), image gradient (0, 0), unit axis (1, 0), and separation 0.2 have a finite force and a non-finite curvature, which leaves the outputs untouched. ~rgsaddle_dimer_lbfgs_pair_t~ is one caller-owned pair and ~rgsaddle_dimer_image_fn~ is the image callback. ~rgsaddle_minmode_estimate~ remains the looped curvature-Fourier dimer. A host checks ~rgsaddle_abi_version()~ for minor 75 before resolving these symbols.
+
+ABI minor 77 adds ~rgsaddle_energy_weighted_spring_ks_ends~.
+~out_ks~ receives ~n_images - 1~ values.
+Its ~reactant~ and ~product~ arguments carry the pair =E_ref= is
+taken from when a window or a zoom no longer has those images at its
+ends.
+That pair is the energy-weighted rule of Henkelman, Uberuaga and
+Jonsson, J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672, with
+=E_ref= the higher-energy endpoint, max(E_0, E_n).
+~reference~ still chooses the higher or the lower of that pair.
+The highest interior image and each segment's higher image still come
+from the energy array.
+A non-finite reactant or product returns ~RGSADDLE_NON_FINITE~.
+The Rust function is ~energy_weighted_constants_from_ends~, and
+~EnergyEnds::at_path~ names that pair.
+~EnergyEnds::Window~ remains the default, and
+~rgsaddle_energy_weighted_spring_ks~ still computes it from the ends
+of the energy array.
+A host that loads the library at run time checks
+~rgsaddle_abi_version()~ for at least minor 77 before resolving the
+new symbol.
+ABI minor 77 also adds ~rgsaddle_band_set_zoom_live~.
+It takes the arguments of ~rgsaddle_band_set_zoom~.
+A null band returns ~RGSADDLE_NULL_BAND~.
+~enabled~ 0 clears the zoom.
+The weighted-list refusal applies only when ~enabled~ is 1: a
+weighted list then stays refused, and so does any other non-uniform
+spring.
+A uniform spring or live Onsager-Machlup spring ordinal 2 is accepted
+when ~enabled~ is 1.
+~rgsaddle_band_set_zoom~ still refuses every non-uniform spring.

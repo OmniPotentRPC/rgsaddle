@@ -393,12 +393,12 @@ fn fully_periodic_and_null_interiors_match_the_recorded_bits() {
             "ortho",
             Some(&ortho),
             [
-                0x3fd882e4b23c0813,
-                0xbfee5df0a4f3a5ac,
-                0xbfb53ec5fc2353ef,
-                0xbfb53ec5fc2353c2,
-                0x3fdcbbe149e74b72,
-                0x3fd882e4b23c0835,
+                0x3fd882e4b23c0817,
+                0xbfee5df0a4f3a5af,
+                0xbfb53ec5fc2353a0,
+                0xbfb53ec5fc2353b6,
+                0x3fdcbbe149e74b7e,
+                0x3fd882e4b23c0810,
             ],
             [
                 0x3faed0a0184651a4,
@@ -429,7 +429,7 @@ fn fully_periodic_and_null_interiors_match_the_recorded_bits() {
             "null",
             None,
             [
-                0x3fc32a2b2113191e,
+                0x3fc32a2b2113191d,
                 0xbfd9cc081573ebe6,
                 0x3fb9565b9f212bde,
                 0x401499e1da2a9a6a,
@@ -683,12 +683,12 @@ mod c_api {
         assert_eq!(
             interior_bits(&out),
             [
-                0x3fd882e4b23c0813,
-                0xbfee5df0a4f3a5ac,
-                0xbfb53ec5fc2353ef,
-                0xbfb53ec5fc2353c2,
-                0x3fdcbbe149e74b72,
-                0x3fd882e4b23c0835,
+                0x3fd882e4b23c0817,
+                0xbfee5df0a4f3a5af,
+                0xbfb53ec5fc2353a0,
+                0xbfb53ec5fc2353b6,
+                0x3fdcbbe149e74b7e,
+                0x3fd882e4b23c0810,
             ]
         );
         let (rc, null_out) = call_idpp(&reactant, &product, std::ptr::null(), 25, 1e-6, 0.1);
@@ -696,7 +696,7 @@ mod c_api {
         assert_eq!(
             interior_bits(&null_out),
             [
-                0x3fc32a2b2113191e,
+                0x3fc32a2b2113191d,
                 0xbfd9cc081573ebe6,
                 0x3fb9565b9f212bde,
                 0x401499e1da2a9a6a,

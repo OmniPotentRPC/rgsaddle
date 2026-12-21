@@ -1,0 +1,5 @@
+AutoNEB carries an energy-weighted spring and a live Onsager-Machlup spring into each window and resolves them from that window's images on every evaluation, so an inserted image is not given the cut segment's constant.
+- Zoom-NEB keeps those springs and resolves them again from the rebuilt images.
+- A host-supplied weighted list and stored Onsager-Machlup displacements stay refused on both, because an inserted or rebuilt image has no constant of its own.
+- A uniform spring is still rescaled as before.
+- The C =rgsaddle_band_set_zoom= still refuses a non-uniform spring, as its header states.

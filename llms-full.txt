@@ -157,7 +157,7 @@ The top-level `meson.build` provides the headers as the dependency `rgsaddle-hea
 Enable meson's optional `fortran` feature (`-Dfortran=enabled`) to build the `rgsaddle` Fortran 2008 module, `librgsaddle_fortran`, `rgsaddle-fortran.pc`, and the `rgsaddleFortran` CMake package over ABI 1.72. See [the Fortran how-to](howto/fortran.html) for the move-only handle lifecycle, column-major coordinate layout, thread-safe and re-entrant callbacks, and runnable band, min-mode, PAFI, and OH-TST programs.
 
 ## Grow the band with AutoNEB
-`howto/autoneb` is the AutoNEB loop: insert where the resolution is worst, relax a local window, and climb. The tuning sits on `BandConfig::autoneb`. A weighted spring supplied by the host is refused for now; zoom-NEB will recompute it.
+`howto/autoneb` is the AutoNEB loop: insert where the resolution is worst, relax a local window, and climb. The tuning sits on `BandConfig::autoneb`. A uniform spring is rescaled inside the search. An energy-weighted spring is resolved again on each window. A host-supplied weighted list is refused, because an inserted image has no constant of its own.
 
 ## Choose linear, IDPP, or TRICS initialization
 `howto/path-initialization` compares the generic `PathInitializer` choices,
@@ -266,13 +266,13 @@ The table below lists the main types.
 | `BandSession`                  | Outer seam. `new`, `step`, `run`, `restart`, `reset`, `set_positions`, `positions`, `evaluation`                   |
 | `OcinebSession`                | The band's refinement with the published controls (`OcinebConfig::refine`). `step` reports `Band`, `Align`, or `MinMode` |
 | `AutoNeb`                      | Insert on the worst gap, relax a local window, and climb. The full band runs only when `full_band` is set. `run` is one shot. With `remove_rotation_and_translation` the stored path is the fitted window in the frame of its left endpoint, including the fitted right endpoint and the energies of those images |
-| `AutoNebTuning`                | `n_simul`, `n_max`, local tolerance and step caps, `space_energy_ratio`, `climb`, `full_band`, `threads`, `record_samples`, `trics`. Stored on `BandConfig` |
+| `AutoNebTuning`                | `n_simul`, `n_max`, local tolerance and step caps, `space_energy_ratio`, `climb`, `full_band`, `threads`, `record_samples`, `trics`, `energy_weighted_density`. Stored on `BandConfig` |
 | `BandConfig`                   | Tangent, spring, projection, climbing, cell, tolerances, method, optional AutoNEB tuning, `min_mode` refinement, `zoom`, `string`, `free_end`, optional `dynamic` (`DynamicNeb`, off unless set), `remove_rotation_and_translation` (off unless set) |
 | `FreeEndConfig`, `FeaNebSession` | Free-end adaptive NEB of Zhang, Zhang, Ye, and Zheng (2016) and Zhu et al. (2007) on `BandConfig::free_end`. One terminal image (`FreeEndSide::First` or `FreeEndSide::Last`, default `Last`) moves on the target-energy level set with adaptive cut-and-remesh around the detected peak (`FreeEndReport`, `FeaNebReport`) |
 | `StringConfig`                 | Simplified string method of E, Ren, and Vanden-Eijnden (2007) on `BandConfig::string`. Non-exhaustive, off unless set. Evolves interior images under the full potential force and reparametrizes to equal arc length on `Reparametrization::NotAKnot` (default, `StringConfig::spline()`) or `Linear` (`StringConfig::linear()`), anchoring an armed climbing image |
 | `StringSession`                | Standalone simplified string session preserving per-image `ImageIds` and batched surface evaluations; target of `GrowingStringSession` hand-off |
 | `GrowingStringSession`         | Growing string method of Peters, Heyden, Bell, and Chakraborty (2004). Reactant and product fragments with frontier tangent constraints, configurable node-add criterion (`GrowingStringConfig`), separate fragment relaxation, join detection, and hand-off to `StringSession` |
-| `MinModeRefine`                | OCI-NEB refinement of the climbing image. Non-exhaustive. Trigger at any force, stability 1, start alignment 0.85, no alignment exit, retry under 0.5 of the starting force, refresh at 0.3 of the measured curvature or overlap 0.8 every 4 steps at most, budget 1000, Lanczos with twenty actions and relative tolerance 0.05 |
+| `MinModeRefine`                | OCI-NEB refinement of the climbing image. Non-exhaustive. Trigger at any force, stability 1, start alignment 0.85, no alignment exit, unaligned fallback off, retry under 0.5 of the starting force, refresh at 0.3 of the measured curvature or overlap 0.8 every 4 steps at most, budget 1000, Lanczos with twenty actions and relative tolerance 0.05 |
 | `DynamicNeb`                  | Dynamic NEB on `BandConfig::dynamic`. Non-exhaustive, off unless set. `fmax` 0.05 and `scale_fmax` 0 match ASE 3.29 `DyNEB`: an interior image whose largest per-atom projected force is strictly below `fmax * (1 + distance * scale_fmax)` keeps its last energy and force. `distance` is the Euclidean norm from the highest-energy image, with no minimum image. That image stays in the spring and the tangent and is evaluated again when the projected force exceeds the threshold. The highest-energy image is never given a zero force. |
 | `ZoomConfig`                   | The nudged elastic band (NEB) zoom, Zoom-NEB, on `BandConfig::zoom`. Non-exhaustive, off unless set. Recommended settings for a band that opts in are the defaults: `alpha` 0.5, `offset` 1, `stability` 5, cubic placement, and `after` 0. An `after` of 0 zooms once the largest per-image force, measured by the session's convergence norm, is below twice `force_tol`. The window always reaches both neighbours of the climbing image. The min-mode refinement waits for the zoom decision. Plain climbing image NEB (CI-NEB) on the 51 benchmark pairs of the 38-atom Lennard-Jones cluster (LJ38) converged 20 pairs with the zoom on and 21 without it. It used more force calls on 10 of the 17 pairs that converged both ways. With the default min-mode refinement on, one LJ38 pair ran to the 250000 call cap. On Müller-Brown at 13 images with FIRE and `max_move` 0.05, plain CI-NEB took 30593 force calls with the zoom and 31308 without it. With L-BFGS of memory 100 and climbing from half the first force, the zoom does not help on Müller-Brown: the band took 6503 force calls with it and 3280 without it. The zoom is an opt-in, not a general default. |
 | `BandSurface`                  | Host potential on a band (energies + gradients per image)                                                          |
@@ -343,10 +343,11 @@ Every public module exported by `src/lib.rs`, with its public types, free functi
 | `afir` | Functions: `afir_force`, `try_afir_force` |
 | `arc_path` | Types: `ArcPath`, `PathFrame`, `PathGeometry` |
 | `art` | Types: `ArtBatch`, `ArtConfig`, `ArtDuplicate`, `ArtForceCall`, `ArtOutcome`, `ArtPhase`, `ArtReport`, `ArtReversibility`, `ArtSeed`, `ArtSession`, `ArtStatus`. Functions: `atom_mask`, `connection_verdict`, `full_mask`, `masked_direction`, `run_events`, `structure_distance`. `ArtSeed::direction` is `masked_direction` of its two arrays |
-| `autoneb` | Types: `AutoNeb`, `AutoNebCut`, `AutoNebInterpolant`, `AutoNebReport`, `AutoNebSample`, `AutoNebStage`, `AutoNebStageLog`, `AutoNebStep`, `AutoNebTuning`. Functions: `worst_segment` |
+| `autoneb` | Types: `AutoNeb`, `AutoNebCut`, `AutoNebInterpolant`, `AutoNebReport`, `AutoNebSample`, `AutoNebStage`, `AutoNebStageLog`, `AutoNebStep`, `AutoNebTuning`, `EnergyWeightedDensity`. Functions: `worst_segment` |
 | `band` | Types: `BandConfig`, `BandEvaluation`, `BandReport`, `BandSession`, `BandStatus`, `BandSurface`, `Cell`, `CiConfig`, `ExpBandPrecon`, `FeaNebReport`, `FeaNebSession`, `FreeEndConfig`, `FreeEndReport`, `FreeEndSide`, `GrowingStringConfig`, `GrowingStringPhase`, `GrowingStringReport`, `GrowingStringSession`, `MinModeRefine`, `SolidState`, `StringConfig`, `StringSession`, `ZoomConfig`. Functions: `climbing_image` |
 | `block_cyclic` | Types: `BlockInertia`, `CyclicFactor`, `SolveReport`. Functions: `factor_cyclic`, `logdet_cyclic_blocks`, `logdet_cyclic_strict`. Constants: `SOLVE_REFINE_TOLERANCE`. Cyclic block-tridiagonal log absolute determinant and inertia. See [cyclic block factor](reference/block-cyclic.html) and [cyclic block factorization](explanation/cyclic-block.html) |
 | `cell_log` | Types: `CellChart`, `CellState`, `M3`, `PackedHess`. Functions: `expm_3x3`, `expm_frechet`, `logm_3x3`, `m3_det`, `m3_from_row9`, `m3_inv`, `m3_mul`, `m3_to_row9`, `transform_cell_block` |
+| `conf` | With `conf`. Presence-aware `rgconf` Cap'n Proto patch overlays that keep crate defaults for unset arms. Types: `ConfError`. Functions: `apply_band_patch`, `apply_band_patch_bytes`, `apply_descriptor_metric_patch`, `apply_geodesic_patch`, `apply_idpp_patch`, `apply_minmode_patch`, `apply_minmode_patch_bytes`, `apply_ocineb_patch` |
 | `connect` | Types: `ConnectConfig`, `ConnectProfile`, `ConnectReport`. Functions: `connect` |
 | `constraints` | Types: `Constraints`, `Equality`, `InternalCounts` |
 | `covalent` | Functions: `atomic_number`, `covalent_radius`, `element_symbol`. Constants: `CORDERO_2008_PM`, `LAST_CORDERO_Z` |
@@ -404,7 +405,7 @@ Every public module exported by `src/lib.rs`, with its public types, free functi
 | `solid_state` | Functions: `cartesian_step`, `cell_neb_force`, `joint_displacement`, `orient_lower_triangular`, `solid_state_enthalpy`, `solid_state_jacobian` |
 | `sparse_hessian` | Types: `Colouring`, `LowestEigenpairs`, `SparseHessian`, `SparseHessianOpts`, `SparsityPattern`. Functions: `lanczos_spectrum`, `distance2_colouring`, `eval_displacements`, `one_atom_hessian`, `prefactor_hessian`, `sparse_hessian` |
 | `spline` | Types: `Spline`. Functions: `simpson_rule` |
-| `spring` | Types: `EnergyReference`, `SpringForces`, `SpringKind`. Functions: `energy_weighted_constants`, `energy_weighted_constants_from`, `onsager_machlup_displacements`. Constants: `OM_RECIP_EPS` |
+| `spring` | Types: `EnergyEnds`, `EnergyReference`, `SpringForces`, `SpringKind`. Functions: `energy_weighted_constants`, `energy_weighted_constants_from`, `energy_weighted_constants_from_ends`, `onsager_machlup_displacements`. Constants: `OM_RECIP_EPS` |
 | `ssneb` | Types: `SolidImage`, `SolidNeb`. Functions: `joint_coordinate` |
 | `stats` | Types: `EquilibrationReport`, `Rng`. Functions: `autocorr_time`, `batch_blocks`, `block_mean`, `equilibrate` |
 | `stencil` | Types: `Action`, `ArtControl`, `BandBuilder`, `Chain`, `Climb`, `Controller`, `Coupling`, `CouplingForces`, `Delta`, `Euclidean`, `EvalPool`, `Fixed`, `FromBand`, `FromPoint`, `ImageId`, `Mesh`, `MeshEvent`, `Metric`, `Point`, `PointBuilder`, `Preset`, `Report`, `Role`, `Sides`, `Stencil`, `StencilReport`, `StencilStatus`, `StencilView`, `Surface`, `TangentRule`, `Triad`. Functions: `ascend`, `coupling_forces`, `coupling_forces_into`, `curvature_along`, `perp`, `perp_into`, `reflect`, `reflect_into`, `unit_tangent`, `unit_tangent_into`. Constants: `BAND_PRESET_SEAM`, `EVAL_BLOCK` |
@@ -437,7 +438,7 @@ Every public configuration struct, its public fields, and the corresponding chai
 | `AnisotropicGreenConfig` | `angular_points` (`with_angular_points`) |
 | `ArtConfig` | `basin_rmsd` (`with_basin_rmsd`), `duplicate_rmsd` (`with_duplicate_rmsd`), `eigen_threshold` (`with_eigen_threshold`), `force_call_window` (`with_force_call_window`), `index_one_recovery_attempts` (`with_index_one_recovery_attempts`), `max_climbs` (`with_max_climbs`), `max_pushes` (`with_max_pushes`), `mode` (`with_mode`), `mode_overlap_tol` (`with_mode_overlap_tol`), `permute_identical` (`with_permute_identical`), `perpendicular` (`with_perpendicular`), `push_length` (`with_push_length`), `push_over` (`with_push_over`), `push_step` (`with_push_step`), `quench` (`with_quench`), `saddle` (`with_saddle`) |
 | `ArtNConfig` | `activation_relaxations` (`with_activation_relaxations`), `basin_push` (`with_basin_push`), `basin_relaxations` (`with_basin_relaxations`), `curvature_floor` (`with_curvature_floor`), `eigenvalue_threshold` (`with_eigenvalue_threshold`), `lanczos_actions` (`with_lanczos_actions`), `lanczos_start` (`with_lanczos_start`), `relaxation_step` (`with_relaxation_step`) |
-| `AutoNebTuning` | `climb` (`with_climb`), `climb_max_steps` (`with_climb_max_steps`), `full_band` (`with_full_band`), `interpolant` (`with_interpolant`), `local_force_tol` (`with_local_force_tol`), `local_max_steps` (`with_local_max_steps`), `n_max` (`with_n_max`), `n_simul` (`with_n_simul`), `record_samples` (`with_record_samples`), `space_energy_ratio` (`with_space_energy_ratio`), `threads` (`with_threads`), `trics` (`with_trics`) |
+| `AutoNebTuning` | `climb` (`with_climb`), `climb_max_steps` (`with_climb_max_steps`), `energy_weighted_density` (`with_energy_weighted_density`), `full_band` (`with_full_band`), `interpolant` (`with_interpolant`), `local_force_tol` (`with_local_force_tol`), `local_max_steps` (`with_local_max_steps`), `n_max` (`with_n_max`), `n_simul` (`with_n_simul`), `record_samples` (`with_record_samples`), `space_energy_ratio` (`with_space_energy_ratio`), `threads` (`with_threads`), `trics` (`with_trics`) |
 | `BandConfig` | `autoneb` (`with_autoneb`), `cell` (`with_cell`), `climbing` (`with_climbing`), `exp_precon` (`with_exp_precon`), `fixed_atoms` (`with_fixed_atoms`), `force_tol` (`with_force_tol`), `free_end` (`with_free_end`), `max_move` (`with_max_move`), `method` (`with_method`), `min_mode` (`with_min_mode`), `projection` (`with_projection`), `quickmin` (`with_quickmin`), `quickmin_options` (`with_quickmin_options`), `remove_rotation_and_translation` (`with_remove_rotation_and_translation`), `remove_translation` (`with_remove_translation`), `saddle_check` (`with_saddle_check`), `solid` (`with_solid`), `spring` (`with_spring`), `string` (`with_string`), `tangent` (`with_tangent`), `time_step` (`with_time_step`), `zoom` (`with_zoom`) |
 | `CartesianPes` | `with_proj` (`CartesianPes::with_proj`, `set_proj`) |
 | `CiConfig` | `trigger_factor` (`with_trigger_factor`), `trigger_force` (`with_trigger_force`) |
@@ -471,7 +472,7 @@ Every public configuration struct, its public fields, and the corresponding chai
 | `LammpsThermodynamicReference` | `energy`, `gradient`, `hessian`, `point` (`LammpsThermodynamicReference::new`) |
 | `LandscapeConfig` | `cell` (`with_cell`), `certificate` (`with_certificate`), `duplicate_distance` (`with_duplicate_distance`), `force_gate` (`with_force_gate`), `max_evaluations` (`with_max_evaluations`), `max_nodes` (`with_max_nodes`), `max_steps` (`with_max_steps`), `push` (`with_push`), `relax` (`with_relax`), `search` (`with_search`) |
 | `MinModeConfig` | `artn` (`with_artn`), `difference` (`with_difference`), `dr` (`with_dr`), `force_tol` (`with_force_tol`), `kind` (`with_kind`), `krylov_dim` (`with_krylov_dim`), `max_move` (`with_max_move`), `max_rotations` (`with_max_rotations`), `method` (`with_method`), `rotation_angle_tol` (`with_rotation_angle_tol`), `rotation_tol` (`with_rotation_tol`), `saddle_check` (`with_saddle_check`), `seed_curvature` (`with_seed_curvature`), `time_step` (`with_time_step`) |
-| `MinModeRefine` | `alignment_tol` (`with_alignment_tol`), `climb_alignment` (`with_climb_alignment`), `curvature_retained` (`with_curvature_retained`), `difference` (`with_difference`), `dr` (`with_dr`), `kind` (`with_kind`), `krylov_dim` (`with_krylov_dim`), `lanczos_rel_tol` (`with_lanczos_rel_tol`), `max_rotations` (`with_max_rotations`), `max_steps` (`with_max_steps`), `min_overlap` (`with_min_overlap`), `refresh_interval` (`with_refresh_interval`), `restore_unhelpful` (`with_restore_unhelpful`), `retry_factor` (`with_retry_factor`), `rotation_angle_tol` (`with_rotation_angle_tol`), `rotation_tol` (`with_rotation_tol`), `stable_steps` (`with_stable_steps`), `trigger_factor` (`with_trigger_factor`), `trigger_force` (`with_trigger_force`) |
+| `MinModeRefine` | `alignment_tol` (`with_alignment_tol`), `climb_alignment` (`with_climb_alignment`), `curvature_retained` (`with_curvature_retained`), `difference` (`with_difference`), `dr` (`with_dr`), `keep_unaligned` (`with_keep_unaligned`), `kind` (`with_kind`), `krylov_dim` (`with_krylov_dim`), `lanczos_rel_tol` (`with_lanczos_rel_tol`), `max_rotations` (`with_max_rotations`), `max_steps` (`with_max_steps`), `min_overlap` (`with_min_overlap`), `refresh_interval` (`with_refresh_interval`), `restore_unhelpful` (`with_restore_unhelpful`), `retry_factor` (`with_retry_factor`), `rotation_angle_tol` (`with_rotation_angle_tol`), `rotation_tol` (`with_rotation_tol`), `stable_steps` (`with_stable_steps`), `trigger_factor` (`with_trigger_factor`), `trigger_force` (`with_trigger_force`) |
 | `NptConfig` | `berendsen_tau_s` (`with_berendsen_tau_s`), `block_steps` (`with_block_steps`), `compressibility_per_ev_a3` (`with_compressibility_per_ev_a3`), `equilibration_steps` (`with_equilibration_steps`), `extension_steps` (`with_extension_steps`), `langevin_gamma_per_s` (`with_langevin_gamma_per_s`), `maximum_steps` (`with_maximum_steps`), `repeats` (`with_repeats`), `seed` (`with_seed`), `steps` (`with_steps`), `target_pressure_ev_a3` (`with_target_pressure_ev_a3`), `timestep_s` (`with_timestep_s`) |
 | `OcinebConfig` | `angle_tol` (`with_angle_tol`), `band` (`with_band`), `max_mmf_steps` (`with_max_mmf_steps`), `minmode` (`with_minmode`), `restore_unhelpful` (`with_restore_unhelpful`), `stability_count` (`with_stability_count`), `trigger_factor` (`with_trigger_factor`), `trigger_force` (`with_trigger_force`) |
 | `PeriodicElasticConfig` | `green` (`with_green`), `image_shells` (`with_image_shells`) |
@@ -540,7 +541,7 @@ For config minors 5 through 62 this field is read as given, so 0 disables the an
 From minor 63, 0 keeps the Rust default unless flag bit 0, `RGSADDLE_MINMODE_EXPLICIT_ROTATION_ANGLE_TOL`, is set; then 0 disables it.
 The Rust default is five degrees. With an explicit 0 (legacy minors, or minor 63 with the explicit flag) the stop is off.
 Both fields are read only from a config whose version minor is 5 or newer.
-`RGSADDLE_ABI_MINOR` is 76.
+`RGSADDLE_ABI_MINOR` is 77.
 From minor 75, `dimer_rotational_force` is the two-gradient rotational force, `dimer_trial_angle` is `0.5*atan2(0.5*norm, abs(C))`, and `dimer_modified_newton_step` is one force-Fourier angle in the caller's L-BFGS plane. A zero norm returns zero for every finite curvature, including a zero curvature. A zero in-plane force has trial angle zero for every finite curvature and is stationary when the angle tolerance is above zero. A tolerance of zero or a finite negative tolerance leaves that step non-finite. NaN and negative infinity are invalid. `DimerLbfgsPair` holds one pair and `DimerNewtonStep` holds the axis, the curvature, and the image the step evaluated. On a converged step the curvature is 0 and no image is evaluated. The C entries are `rgsaddle_dimer_rotational_force`, `rgsaddle_dimer_trial_angle`, `rgsaddle_dimer_modified_newton_step`, `rgsaddle_dimer_lbfgs_pair_t`, and `rgsaddle_dimer_image_fn`. `rgsaddle_minmode_estimate` stays the looped curvature-Fourier dimer.
 `rgsaddle_band_set_dynamic` (minor 65) sets or clears `DynamicNeb` on a band.
 `rgsaddle_dyneb_mask` (minor 65) applies that mask to a projected band.
@@ -600,7 +601,7 @@ The report's `evaluations` field took the place of `reserved` at minor 5.
 `cargo cinstall` installs `include/rgsaddle.h` as written.
 
 ## Fortran module (meson `-Dfortran=enabled`)
-`fortran/rgsaddle.f90` defines the Fortran 2008 module `rgsaddle` on top of `include/rgsaddle.h` at ABI 2.76. Use `RGSADDLE_ABI_MAJOR` and `RGSADDLE_ABI_MINOR` from the installed module. Meson installs `librgsaddle_fortran.a`, `include/rgsaddle/fortran/rgsaddle.mod`, `rgsaddle-fortran.pc`, and the relocatable CMake package `rgsaddleFortran` (imported target `rgsaddle::fortran`). `librgsaddle` itself is built by cargo (`--features capi`). Narrative and runnable programs are in [howto/fortran](howto/fortran.html).
+`fortran/rgsaddle.f90` defines the Fortran 2008 module `rgsaddle` on top of `include/rgsaddle.h` at ABI 2.77. Use `RGSADDLE_ABI_MAJOR` and `RGSADDLE_ABI_MINOR` from the installed module. Meson installs `librgsaddle_fortran.a`, `include/rgsaddle/fortran/rgsaddle.mod`, `rgsaddle-fortran.pc`, and the relocatable CMake package `rgsaddleFortran` (imported target `rgsaddle::fortran`). `librgsaddle` itself is built by cargo (`--features capi`). Narrative and runnable programs are in [howto/fortran](howto/fortran.html).
 
 | Item | Role |
 | --- | --- |
@@ -1150,7 +1151,7 @@ That is the method of Henkelman, Uberuaga and Jonsson, J. Chem. Phys. 113, 9901 
 From C `RGSADDLE_BAND_CI_AFTER` (ABI minor 17) turns climbing on with `ci_trigger_force` and `ci_trigger_factor` as given.
 Without it climbing needs a positive `ci_trigger_factor`.
 
-An armed climbing image is refined by its lowest mode, the OCI-NEB of Goswami, Gunde and Jónsson, Front. Chem. 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063. `BandConfig::min_mode` holds the `MinModeRefine` controls and is on by default; `None` keeps the plain CI-NEB. Once the same image has been highest for `stable_steps` (1) band step and its largest per-atom force is under `trigger_factor` times the largest per-atom force of the first evaluation (infinite by default, so at any force), the first refinement step estimates the lowest mode at that image by Lanczos seeded with the band tangent, keeping up to `krylov_dim` (20) Hessian actions. A positive curvature, or a mode with `|v . tau|` under `alignment_tol` (0.85), hands the image back unmoved and keeps the band optimizer's history. Otherwise that image climbs alone while the other images stay. The climb is an order-1 P-RFO step (Baker, J. Comput. Chem. 7, 385 (1986)) on a dense TS-BFGS model (Bofill, Int. J. Quantum Chem. 94, 324 (2003)). The model is the pair-stretch Hessian of Lindh, Bernhardsson, Karlström and Malmqvist, Chem. Phys. Lett. 241, 423 (1995), over pairs closer than twice the nearest-neighbour distance `r_nn`, counted under a cell through every periodic image in that range and not only the minimum image, with the pair weight `exp(-3 (r/r_nn - 1))` and the diagonal stabilisation of Packwood et al., J. Chem. Phys. 144, 164109 (2016), scaled by the smallest ratio of measured to model curvature over the positive Lanczos directions so it is nowhere stiffer than the surface along them, and then made to match every Lanczos action exactly. With `remove_translation` the model and the step live off the rigid translations, and off the rotations too when there is no cell. Each step maximizes along the model eigenvector with the largest overlap with the mode followed a step before, not along the lowest. The trust radius bounds the largest per-atom move by `max_move`; a ratio of actual to predicted energy change outside `[1/4, 4]` halves it, and a ratio inside `(3/4, 4/3)` from a step at the radius doubles it. Lanczos runs again, its block imposed and its mode followed, once the followed model curvature is above `curvature_retained` (0.3) of the curvature last measured or the followed mode turned under `min_overlap` (0.8), at most every `refresh_interval` (4) climb steps. The climb hands the image back when the curvature turns positive, measured by Lanczos again before it ends the climb, or after `max_steps` (1000), at the aligned point of lowest force it visited. With `climb_alignment` (off) it also ends once the followed mode's overlap with the tangent falls under `alignment_tol`. The trigger re-arms by eqs. 13 to 15 of that paper (`initial_threshold`, `success_threshold` and `backoff_threshold`, shared with `OcinebSession`), and a refinement that did not lower the force waits also for `retry_factor` (0.5) times the force it started from, at least twice `force_tol`. The re-armed threshold belongs to the image that climbed; when the band's climbing image changes index the threshold returns to `initial_threshold`. The band then reports `Converged` once the climbing image's force is under `force_tol`; the other images keep their last band positions. Each refinement step reports the curvature in `BandReport::curvature` and counts its one-image evaluations in `surface_rows`. Every one-image evaluation goes through `BandSurface::eval_image` with the climbing image's band index; a surface that keys per-image state on that index overrides it. AutoNEB's windows keep the plain climb.
+An armed climbing image is refined by its lowest mode, the OCI-NEB of Goswami, Gunde and Jónsson, Front. Chem. 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063. `BandConfig::min_mode` holds the `MinModeRefine` controls and is on by default; `None` keeps the plain CI-NEB. Once the same image has been highest for `stable_steps` (1) band step and its largest per-atom force is under `trigger_factor` times the largest per-atom force of the first evaluation (infinite by default, so at any force), the first refinement step estimates the lowest mode at that image by Lanczos seeded with the band tangent, keeping up to `krylov_dim` (20) Hessian actions. A positive curvature, or a mode with `|v . tau|` under `alignment_tol` (0.85, above the alignment bound \(1/\sqrt{2}\)), hands the image back unmoved and keeps the band optimizer's history. Otherwise that image climbs alone while the other images stay. The climb is an order-1 P-RFO step (Baker, J. Comput. Chem. 7, 385 (1986)) on a dense TS-BFGS model (Bofill, Int. J. Quantum Chem. 94, 324 (2003)). The model is the pair-stretch Hessian of Lindh, Bernhardsson, Karlström and Malmqvist, Chem. Phys. Lett. 241, 423 (1995), over pairs closer than twice the nearest-neighbour distance `r_nn`, counted under a cell through every periodic image in that range and not only the minimum image, with the pair weight `exp(-3 (r/r_nn - 1))` and the diagonal stabilisation of Packwood et al., J. Chem. Phys. 144, 164109 (2016), scaled by the smallest ratio of measured to model curvature over the positive Lanczos directions so it is nowhere stiffer than the surface along them, and then made to match every Lanczos action exactly. With `remove_translation` the model and the step live off the rigid translations, and off the rotations too when there is no cell. Each step maximizes along the model eigenvector with the largest overlap with the mode followed a step before, not along the lowest. The trust radius bounds the largest per-atom move by `max_move`; a ratio of actual to predicted energy change outside `[1/4, 4]` halves it, and a ratio inside `(3/4, 4/3)` from a step at the radius doubles it. Lanczos runs again, its block imposed and its mode followed, once the followed model curvature is above `curvature_retained` (0.3) of the curvature last measured or the followed mode turned under `min_overlap` (0.8), at most every `refresh_interval` (4) climb steps. The climb hands the image back when the curvature turns positive, measured by Lanczos again before it ends the climb, or after `max_steps` (1000), at the aligned point of lowest force it visited. `keep_unaligned` is off by default. Set it to store that fallback at the lowest force visited even when the overlap is under `alignment_tol`. The climb still starts only when the overlap meets `alignment_tol`, unless the climb is an escape from a higher-index saddle. With it on, the mode cached from that point can be unaligned, which is safe but may refuse more climb starts. With `climb_alignment` (off) it also ends once the followed mode's overlap with the tangent falls under `alignment_tol`. The trigger re-arms by eqs. 13 to 15 of that paper (`initial_threshold`, `success_threshold` and `backoff_threshold`, shared with `OcinebSession`), and a refinement that did not lower the force waits also for `retry_factor` (0.5) times the force it started from, at least twice `force_tol`. The re-armed threshold belongs to the image that climbed; when the band's climbing image changes index the threshold returns to `initial_threshold`. The band then reports `Converged` once the climbing image's force is under `force_tol`; the other images keep their last band positions. Each refinement step reports the curvature in `BandReport::curvature` and counts its one-image evaluations in `surface_rows`. Every one-image evaluation goes through `BandSurface::eval_image` with the climbing image's band index; a surface that keys per-image state on that index overrides it. AutoNEB's windows keep the plain climb.
 
 `set_rtr(Some(RtrConfig::default()))` selects the projected trust-region band method. Its model uses the complete displacement after equal-arc redistribution and the radius cap. The projected method is a heuristic for the nonconservative band force; the report does not certify an energy minimum. The min-mode refinement runs on this band as on the default stepper, and its climb steps take the place of RTR steps while it runs.
 
@@ -1169,11 +1170,11 @@ Each interior image gets `L = F / (2 k)` and each endpoint zero, as eOn's `build
 `spring::onsager_machlup_displacements` is that rule.
 A `|2 k|` below 1e-300 gives zero displacements, as eOn's `safe_recip` does.
 The C spring ordinal 2 is the live kind from ABI minor 33.
-AutoNEB, the zoom, the exponential metric and the solid-state block refuse both kinds.
+The exponential metric and the solid-state block refuse both kinds. AutoNEB and the zoom carry the live kind, so each evaluation rebuilds the displacements from the forces of the images then on the band. They refuse stored displacements.
 
-`BandConfig::zoom` (C `rgsaddle_band_set_zoom`, application binary interface (ABI) minor 31) is the nudged elastic band (NEB) zoom of eOn's `NEBZoom.cpp`, Zoom-NEB, and it is off by default. Once the climbing image has kept its index for `stability` (5) band steps, the zoom decides. It places the band when the largest per-image force is under `after`, where 0 takes twice `force_tol`. Each image force is measured by the session's convergence norm before the maximum is taken, as eOn's `convergenceForce` does. The images are then placed at equal arc length on a window around the climbing image, by cubic Hermite segments or linearly. The window takes the contiguous images above the lower endpoint plus `alpha` (0.5) of the barrier. An `alpha` of 0, or a window of the climbing image alone, takes `offset` (1) images on each side. Unlike eOn, the window then always reaches both neighbours of the climbing image, so a one-sided cut cannot turn the climbing image into a fixed endpoint. The window's end images become the fixed endpoints and keep their energies, and the climbing image stays armed; the optimizer history and the min-mode refinement start again. The min-mode refinement does not start before the zoom has decided, since its steps would bypass the zoom; eOn checks the zoom first in each iteration. The band zooms once, and `zoom_window` reports the window. `ZoomConfig::default()` gives the recommended settings for a band that opts in. With the zoom on, plain climbing image NEB (CI-NEB) on the 51 benchmark pairs of the 38-atom Lennard-Jones cluster (LJ38) converged 20 pairs, where it converged 21 without the zoom. It used more force calls on 10 of the 17 pairs that converged both ways. With the default min-mode refinement on, one LJ38 pair ran to the 250000 call cap. On Müller-Brown at 13 images with FIRE and `max_move` 0.05, plain CI-NEB took 30593 force calls with the zoom and 31308 without it. With L-BFGS of memory 100 and climbing from half the first force, the zoom does not help on Müller-Brown: the band took 6503 force calls with it and 3280 without it. The zoom is an opt-in, not a general default. The zoom needs a uniform spring on an atomic band. Equal arc length placement follows the reparameterization of Goswami, Gunde, and Jónsson (2026), section 2.3.6. Cutting the band to the barrier region is the adaptive NEB of Maragakis, Andreev, Brumer, Reichman, and Kaxiras, J. Chem. Phys. 117, 4651 (2002), doi:10.1063/1.1495401.
+`BandConfig::zoom` (C `rgsaddle_band_set_zoom`, application binary interface (ABI) minor 31) is the nudged elastic band (NEB) zoom of eOn's `NEBZoom.cpp`, Zoom-NEB, and it is off by default. Once the climbing image has kept its index for `stability` (5) band steps, the zoom decides. It places the band when the largest per-image force is under `after`, where 0 takes twice `force_tol`. Each image force is measured by the session's convergence norm before the maximum is taken, as eOn's `convergenceForce` does. The images are then placed at equal arc length on a window around the climbing image, by cubic Hermite segments or linearly. The window takes the contiguous images above the lower endpoint plus `alpha` (0.5) of the barrier. An `alpha` of 0, or a window of the climbing image alone, takes `offset` (1) images on each side. Unlike eOn, the window then always reaches both neighbours of the climbing image, so a one-sided cut cannot turn the climbing image into a fixed endpoint. The window's end images become the fixed endpoints and keep their energies, and the climbing image stays armed; the optimizer history and the min-mode refinement start again. The min-mode refinement does not start before the zoom has decided, since its steps would bypass the zoom; eOn checks the zoom first in each iteration. The band zooms once, and `zoom_window` reports the window. `ZoomConfig::default()` gives the recommended settings for a band that opts in. With the zoom on, plain climbing image NEB (CI-NEB) on the 51 benchmark pairs of the 38-atom Lennard-Jones cluster (LJ38) converged 20 pairs, where it converged 21 without the zoom. It used more force calls on 10 of the 17 pairs that converged both ways. With the default min-mode refinement on, one LJ38 pair ran to the 250000 call cap. On Müller-Brown at 13 images with FIRE and `max_move` 0.05, plain CI-NEB took 30593 force calls with the zoom and 31308 without it. With L-BFGS of memory 100 and climbing from half the first force, the zoom does not help on Müller-Brown: the band took 6503 force calls with it and 3280 without it. The zoom is an opt-in, not a general default. The zoom needs an atomic band. A uniform spring is left as it is. An energy-weighted spring and a live Onsager-Machlup spring stay on the session and are resolved again from the rebuilt images at the next evaluation. `EnergyEnds::Window`, the default, reads `E_ref` from those rebuilt ends. `EnergyEnds::Path` keeps the reactant and product energies from before the rebuild, and `EnergyReference` still chooses the higher or the lower of that pair. A host-supplied weighted list and stored Onsager-Machlup displacements are refused, because they belong to the images they were built for. `rgsaddle_band_set_zoom` still refuses a non-uniform spring, as its header states. `rgsaddle_band_set_zoom_live` (ABI minor 77) takes the same arguments and accepts a uniform spring or live Onsager-Machlup spring ordinal 2. A weighted list stays refused. Equal arc length placement follows the reparameterization of Goswami, Gunde, and Jónsson (2026), section 2.3.6. Cutting the band to the barrier region is the adaptive NEB of Maragakis, Andreev, Brumer, Reichman, and Kaxiras, J. Chem. Phys. 117, 4651 (2002), doi:10.1063/1.1495401.
 
-`AutoNeb` grows that band. The steps and the window are in `howto/autoneb`. The spring starts uniform and is rescaled inside the search. Host-supplied weighted, energy-weighted, or Onsager-Machlup springs are refused with `SaddleError::Invalid`.
+`AutoNeb` grows that band. The steps and the window are in `howto/autoneb`. A uniform spring starts at `k` and is rescaled inside the search as before. An energy-weighted spring and a live Onsager-Machlup spring are carried into each window and resolved from that window's images on every evaluation. `EnergyEnds::Path` copies the chain's reactant and product onto each window as `E_ref`. `EnergyEnds::Window`, the default, uses the window's own ends. A host-supplied weighted list and stored Onsager-Machlup displacements are refused with `SaddleError::Invalid`, because an inserted image has no constant of its own.
 
 `BandConfig::solid` adds the generalized solid-state block. The tangent and the spring act on one long vector: the minimum-image atomic displacement through the average of the two cells, then the averaged right strain of the Jacobian-scaled cell difference. The cell part of the force is minus the cell volume times the Cauchy stress plus a hydrostatic pressure times the identity, divided by the Jacobian, with the upper triangle cleared. The Jacobian is the cube root of the mean endpoint volume per atom times the square root of the atom count, times `weight`, and it stays fixed for the run. Build it with `SolidState::new(cells)` and the `with_pressure` and `with_weight` setters. A surface that supplies the block implements `BandSurface::eval_cells` and returns the Cauchy stress, `(1/V) dE/deps` for the right strain `h <- h (I + eps)` at fixed fractional coordinates. From C, `rgsaddle_band_create_solid` builds the band, `rgsaddle_band_step_solid` steps it on an `rgsaddle_solid_surface_fn` whose request carries the cells in and the stresses out with the energies and gradients, and `rgsaddle_band_cells` and `rgsaddle_band_solid_jacobian` read it back. `rgsaddle_band_step` refuses a solid-state band. An equal-cell path with zero stress and zero pressure matches the atomic band. The doubly nudged term stays on the climbing image.
 
@@ -1520,7 +1521,42 @@ An unchanged window keeps its `BandSession`, so the L-BFGS pairs survive the mom
 One thread evaluates the batch in a single call. The surface then sees one block per call when `threads` is above 1. A host that tells a whole-band evaluation from an interior evaluation by the row count should leave `threads` at 1.
 
 ## Springs
-The search keeps a private per-segment spring list. A fill from two endpoints sets every segment to `k * (n_simul + 1)`. Each later insertion replaces the cut segment with two segments of twice that constant. A start that already holds more than two images doubles on every fill insert. A weighted or Onsager-Machlup spring supplied on `BandConfig` is refused. The refusal is temporary: zoom-NEB will recompute those springs on insertion. The solid-state block is not part of this loop.
+A uniform spring keeps a private per-segment list.
+A fill from two endpoints sets every segment to `k * (n_simul + 1)`.
+Each later insertion replaces the cut segment with two segments of
+twice that constant.
+A start that already holds more than two images doubles on every
+fill insert.
+An energy-weighted spring is not written into that list.
+Each window receives the same energy-weighted kind, and the band
+resolves the constants from the energies of the images in that
+window, including its endpoints, on every evaluation.
+`EnergyEnds::Window`, the default, takes `E_ref` from that window's
+own ends.
+`EnergyEnds::Path` carries the reactant and product of the full path
+when a window no longer has those images at its ends, and AutoNEB
+copies those two energies onto the window before the window is built.
+`EnergyReference` still chooses the higher or the lower of that pair.
+The highest interior image and each segment's higher image stay
+images of the window.
+An insertion therefore gets constants from the new images, not a
+copy of the cut segment.
+The energy-weighted rule is that of Henkelman, Uberuaga and Jonsson,
+J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672, with `E_ref`
+the higher-energy endpoint, max(E_0, E_n).
+Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026),
+doi:10.3389/fchem.2026.1807063, use this energy-weighted spring, and
+so do Ásgeirsson et al., J. Chem. Theory Comput. 17, 4929 (2021),
+doi:10.1021/acs.jctc.1c00462, so the chain stiffens near the saddle.
+A live Onsager-Machlup spring is carried the same way, and each
+evaluation rebuilds its displacements from the forces, as eOn's
+`buildSpringStrategy` does.
+A host-supplied weighted list and stored Onsager-Machlup
+displacements are refused: an inserted image has no entry, and
+copying one would keep a stale value.
+The solid-state block is not part of this loop.
+
+`EnergyWeightedDensity::Fixed`, the default, keeps `k_min` and `k_max`. `EnergyWeightedDensity::SegmentCount` multiplies both by `n/n_0` when a window is built. `n_0` is the segment count of the path passed to `AutoNeb::new`, before the initial fill. `n` is the segment count of the full path at that window. Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063, use one interval `[k_min, k_max]` for this spring. Henkelman and Jónsson, J. Chem. Phys. 113, 9978 (2000), doi:10.1063/1.1323224, write the parallel spring as `k` times the difference of the neighbouring segment lengths. On a path of fixed length those lengths shrink as `1/n`, so the same fractional spacing error is shorter by `n_0/n` unless `k` grows as `n/n_0`. Ásgeirsson et al., J. Chem. Theory Comput. 17, 4929 (2021), doi:10.1021/acs.jctc.1c00462, publish the same one interval. Scaling both ends keeps that dimensionless weight. The rule has one interval for the window, so the factor is shared by every segment. A uniform spring that starts from two images already uses this ratio: the fill sets every segment to `k * (n_simul + 1)`. A uniform spring and a live Onsager-Machlup spring ignore the setting.
 
 # Follow a minimum mode (`docs/orgmode/howto/minmode.org`)
 
@@ -3385,15 +3421,37 @@ differentiable structural descriptor metric backed by `rgdesc`.
 `DescriptorChart` wraps any `rgdesc_core::Descriptor` (SOAP, ACE, inverse
 distance, Morse pair, Steinhardt) together with atomic numbers, an optional
 periodic cell, and a moving-atom mask. Given positions $x \in \mathbb{R}^{3N}$
-and analytic Jacobian $J(x) = \partial p / \partial x$, the Tikhonov-regularized
-induced metric is
+and analytic Jacobian $J(x) = \partial p / \partial x$, the induced pullback
+metric on the $k$-dimensional horizontal subspace (free of global rigid
+translations and rotations for isolated systems, or free of global translations
+for periodic cells) is assembled with compensated `dot2` summation and
+regularized by closed-form Oracle Approximating Shrinkage (OAS; Chen et al.,
+IEEE Trans. Signal Process. 2010):
 
 \[
-G_\lambda(x) = J(x)^\top J(x) + \lambda I.
+G(x) = J(x)^\top J(x) + \lambda_{\mathrm{eff}} I,
+\qquad
+\lambda_{\mathrm{eff}} = \frac{\rho}{1 - \rho}\,\frac{\operatorname{tr}(J(x)^\top J(x))}{k},
 \]
+
+which is the OAS shrinkage estimate
+$(1 - \rho) J^\top J + \rho \, \operatorname{tr}(J^\top J)/k \, I$ divided by $1 - \rho$.
+The coefficient $\rho \in (0, 1]$ comes in closed form from the trace and
+Frobenius norm of $J(x)^\top J(x)$ and the number of nonzero descriptor rows,
+with no hand-tuned damping constant, when `DescriptorMetricConfig::damping` is
+left at its default `0.0`; $\rho = 1$ falls back to $\lambda_{\mathrm{eff}} = \operatorname{tr}(J^\top J)/k$.
+An explicit positive `damping` $\lambda$ replaces OAS with the Tikhonov ridge
+$\lambda_{\mathrm{eff}} = \lambda$, or
+$\lambda_{\mathrm{eff}} = \lambda \, \lVert J \rVert_F^2 / n_{\mathrm{free}}$
+over the $n_{\mathrm{free}}$ unfrozen coordinates with `with_scale_normalized_damping`.
 
 `DescriptorChart` implements `rgsaddle::geodesic::CoordinateChart`, so
 `geodesic_path` initializes bands directly along descriptor-space geodesics.
+For descriptors with exact second-order derivatives (`supports_second_order`),
+`DescriptorChart` also exposes exact isometric-graph Levi-Civita Riemannian
+geometry via `pullback_metric`, `curvature_adaptive_step`,
+`parallel_transport`, `riemannian_hvp`, `riemannian_newton_cg`,
+`normal_curvature`, and `scalar_curvature`.
 
 ## Descriptor-space CI-NEB optimizer
 
@@ -3401,12 +3459,21 @@ The `descriptor_band` module exports `DescriptorMetricConfig`,
 `DescriptorChart`, `DescriptorBandSession`, `DescriptorBandReport`, and
 `DescriptorSpaceOptimizer`. It computes descriptor-space tangents (with optional
 projection onto the image of $J(x)$), energy-weighted or uniform descriptor-space
-springs, and climbing-image force reflection under $G_\lambda(x)$, then solves
-the constrained Tikhonov pullback to obtain bounded Cartesian image updates.
+springs, and climbing-image force reflection under $G(x)$, then solves
+the constrained pullback to obtain bounded Cartesian image updates.
+For isolated systems without frozen atoms, neighbor chords in the chart-fold
+regularity safeguard are Kabsch-aligned onto each image before forming
+internal tangents, preserving exact $E(3)$ invariance across arbitrary rigid
+endpoint rotations. Activating the climbing image or switching the climbing
+image index resets the internal L-BFGS curvature history so stale pre-climbing
+pairs never distort saddle ascent.
 `DescriptorBandSession` supports frozen substrate constraints via
 `with_frozen_atoms` and `with_frozen_coordinates`, configurable L-BFGS curvature
-memory via `with_lbfgs_history`, and scale-normalized Frobenius Tikhonov damping
-via `with_scale_normalized_damping`.
+memory via `with_lbfgs_history`, explicit scale-normalized Frobenius
+Tikhonov damping via `with_scale_normalized_damping`, and optional
+parameter-free curvature-adaptive second-order Levi-Civita geodesic step
+retraction via `with_geodesic_retraction` (queried with
+`geodesic_retraction_enabled`).
 
 Configurations can be constructed directly from a boxed `Descriptor` or decoded
 from a single-source Cap'n Proto `RgDescConfig` wire message via
@@ -3538,7 +3605,7 @@ CMAKE_POLICY_VERSION_MINIMUM=3.5 cargo build --locked --features chemfiles
 
 > Stepping bands, minimum-mode sessions, Sella, IRC, and strings from C and C++
 
-`include/rgsaddle.h` declares the C application binary interface (ABI), major 2, minor 76. It preserves the main band, minimum-mode and index-1 layouts and adds intrinsic reaction coordinate (IRC), Sella, constraint and geometry controls. Include this header rather than duplicating its structures. Check `rgsaddle_abi_stamp` before constructing a session. A meson project takes the headers from the top-level `meson.build`; see [the meson how-to](meson.html).
+`include/rgsaddle.h` declares the C application binary interface (ABI), major 2, minor 77. It preserves the main band, minimum-mode and index-1 layouts and adds intrinsic reaction coordinate (IRC), Sella, constraint and geometry controls. Include this header rather than duplicating its structures. Check `rgsaddle_abi_stamp` before constructing a session. A meson project takes the headers from the top-level `meson.build`; see [the meson how-to](meson.html).
 
 A surface callback returns `rgsaddle_status_t` and receives one `rgsaddle_surface_request_t`. Positions and gradients are image-major Cartesian triples. The host supplies the energy and gradient arrays for every requested image; the library performs no Message Passing Interface (MPI) communication.
 From ABI minor 42, `RGSADDLE_NOT_EQUILIBRATED` and `RGSADDLE_INSUFFICIENT_EFFECTIVE_SAMPLES` report constrained-ensemble tails that fail the drift or effective-sample guards.
@@ -3712,11 +3779,42 @@ ABI minor 73 adds `rgsaddle_energy_weighted_spring_ks`, the energy-weighted spri
 
 ABI minor 75 adds three dimer primitives. `rgsaddle_dimer_rotational_force` is the two-gradient rotational force of Henkelman and Jónsson, J. Chem. Phys. 111, 7010 (1999), doi:10.1063/1.480097, with the one-image extrapolation of Heyden, Bell, and Keil, J. Chem. Phys. 123, 224101 (2005), doi:10.1063/1.2104507. A null variance removes the raw dot with the axis. A diagonal variance fills non-positive entries from the positive mean and falls back to the isotropic projection when that weight is not usable. An optional column-major basis then applies `Q Q^T` without assuming orthonormal columns. `rgsaddle_dimer_trial_angle` writes `0.5*atan2(0.5*norm, abs(C))`. A zero norm writes zero for every finite curvature, including a zero curvature. A negative norm writes a negative angle. `rgsaddle_dimer_modified_newton_step` takes one force-Fourier angle in the caller's L-BFGS plane (Kästner and Sherwood, J. Chem. Phys. 128, 014106 (2008), doi:10.1063/1.2815812). The angle follows the unit oriented force, so a plane vector that points against the force still rotates with the force. A trial angle strictly below the tolerance writes the unit axis and does not call the image. A zero in-plane force has trial angle zero for every finite curvature, so a tolerance above zero does the same and calls no image. A tolerance of zero or a finite negative tolerance returns non-finite and leaves the outputs untouched, because a zero angle is not strictly below that tolerance. NaN and negative infinity are invalid. The in-plane length is the ordinary Euclidean norm when the sum of squares is finite, and is scaled by its largest absolute component when those squares overflow, so a finite force still rotates when the length fits. Only an exactly zero in-plane force takes that zero-angle path. Midpoint gradient (8e307, 0.25), image gradient (0, 0), unit axis (1, 0), and separation 0.2 have a finite force and a non-finite curvature, which leaves the outputs untouched. `rgsaddle_dimer_lbfgs_pair_t` is one caller-owned pair and `rgsaddle_dimer_image_fn` is the image callback. `rgsaddle_minmode_estimate` remains the looped curvature-Fourier dimer. A host checks `rgsaddle_abi_version()` for minor 75 before resolving these symbols.
 
+ABI minor 77 adds `rgsaddle_energy_weighted_spring_ks_ends`.
+`out_ks` receives `n_images - 1` values.
+Its `reactant` and `product` arguments carry the pair `E_ref` is
+taken from when a window or a zoom no longer has those images at its
+ends.
+That pair is the energy-weighted rule of Henkelman, Uberuaga and
+Jonsson, J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672, with
+`E_ref` the higher-energy endpoint, max(E_0, E_n).
+`reference` still chooses the higher or the lower of that pair.
+The highest interior image and each segment's higher image still come
+from the energy array.
+A non-finite reactant or product returns `RGSADDLE_NON_FINITE`.
+The Rust function is `energy_weighted_constants_from_ends`, and
+`EnergyEnds::at_path` names that pair.
+`EnergyEnds::Window` remains the default, and
+`rgsaddle_energy_weighted_spring_ks` still computes it from the ends
+of the energy array.
+A host that loads the library at run time checks
+`rgsaddle_abi_version()` for at least minor 77 before resolving the
+new symbol.
+ABI minor 77 also adds `rgsaddle_band_set_zoom_live`.
+It takes the arguments of `rgsaddle_band_set_zoom`.
+A null band returns `RGSADDLE_NULL_BAND`.
+`enabled` 0 clears the zoom.
+The weighted-list refusal applies only when `enabled` is 1: a
+weighted list then stays refused, and so does any other non-uniform
+spring.
+A uniform spring or live Onsager-Machlup spring ordinal 2 is accepted
+when `enabled` is 1.
+`rgsaddle_band_set_zoom` still refuses every non-uniform spring.
+
 # Use the Fortran bindings (`docs/orgmode/howto/fortran.org`)
 
 > Fortran 2008 module for the band, minimum-mode, PAFI, and OH-TST C ABI
 
-The optional Fortran layer builds a Fortran 2008 module, `rgsaddle`, over `include/rgsaddle.h` (ABI major 2, minor 76) using `iso_c_binding`. See [the reference page](../reference.html) for the full symbol table of the module.
+The optional Fortran layer builds a Fortran 2008 module, `rgsaddle`, over `include/rgsaddle.h` (ABI major 2, minor 77) using `iso_c_binding`. See [the reference page](../reference.html) for the full symbol table of the module.
 
 ## Build and link
 The feature is off by default in the top-level `meson.build`. Build the Rust C ABI library first, then configure and install the Fortran wrapper with meson:
@@ -3753,7 +3851,7 @@ target_link_libraries(app PRIVATE rgsaddle::fortran)
 - *Meson*: resolve `dependency('rgsaddle-fortran')` from `PKG_CONFIG_PATH` (or from a subproject configured with `-Dfortran=enabled`) and pass the link directory for `librgsaddle`.
 
 ## Bound subset and status handling
-`rgsaddle` binds four session families from the C ABI at minor 76:
+`rgsaddle` binds four session families from the C ABI at minor 77:
 
 - `band_handle`: `create`, `step`, `step_c`, `positions`, `move_from`, `release`
 - `minmode_handle`: `create`, `step`, `step_c`, `position`, `mode`, `move_from`, `release`
@@ -4377,7 +4475,7 @@ ART pushes along the seed until the curvature falls under `art_threshold` (defau
 
 `Stencil::band` checks the array and returns `BAND_PRESET_SEAM` (`band presets stay on feat/band-methods-zoom`, kept for compatibility) because band presets are not implemented in the stencil builder. Use `BandSession`, `AutoNeb`, or `OcinebSession` directly for a band search, and `BandConfig::zoom` or `SpringKind::EnergyWeighted` for zoom-NEB and energy-weighted springs. The chain, the mesh (remesh, insert, window), and the point controller are implemented.
 
-From C, `rgsaddle_stencil_config_new` takes the preset discriminant. Unknown keys return `RGSADDLE_INVALID_PARAMETER`. `rgsaddle_last_error` is thread-local. `rgsaddle_stencil_run` loops over `rgsaddle_stencil_step`. The report opens with `struct_size`. The older band and min-mode entries stay step-only; the stencil symbols were added at ABI minor 16 and remain additive under the current ABI minor 76.
+From C, `rgsaddle_stencil_config_new` takes the preset discriminant. Unknown keys return `RGSADDLE_INVALID_PARAMETER`. `rgsaddle_last_error` is thread-local. `rgsaddle_stencil_run` loops over `rgsaddle_stencil_step`. The report opens with `struct_size`. The older band and min-mode entries stay step-only; the stencil symbols were added at ABI minor 16 and remain additive under the current ABI minor 77.
 
 From Python, `rgsaddle.Stencil.point(x, preset="dimer")` takes a C-contiguous float64 vector. `step(surface)` releases the thread, and the surface callback re-attaches. `rgsaddle.ase.Point(atoms, preset="dimer").run(fmax, steps)` is an ASE `Optimizer` whose `step` is one stencil step. A second thread that enters the same handle raises `RuntimeError`.
 
@@ -5520,6 +5618,8 @@ The narrative for a session is the C and C++ how-to, not this list.
 - `rgsaddle_band_project`. Purpose: Project an already evaluated band. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_band_project_fixed`. Purpose: rgsaddle_band_project with a per-atom fixed mask, ABI minor 39. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_minmode_create`. Purpose: Create a minimum-mode session at one geometry with an initial mode estimate; both are 3 * n_atoms doubles, copied in. Parameters: the declaration. Units: the caller's.
+- `rgsaddle_band_config_apply_capnp`. Purpose: Overlay one framed rgconf BandPatch onto `config`. Parameters: the declaration. Units: the caller's.
+- `rgsaddle_minmode_config_apply_capnp`. Purpose: Overlay one framed rgconf SaddleSearchPatch onto `config`. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_minmode_step`. Purpose: Refresh the lowest mode, invert along it, take one step. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_minmode_estimate`. Purpose: Refresh the lowest mode without translating. Parameters: the declaration. Units: the caller's.
 - `xts_minmode_estimate`. Purpose: xtsci name of rgsaddle_minmode_estimate. Parameters: the declaration. Units: the caller's.
@@ -5558,6 +5658,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - `rgsaddle_index1_free`. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_force_gate_name`. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_energy_weighted_spring_ks`. Purpose: Energy-weighted spring constants (Asgeirsson et al. Parameters: the declaration. Units: the caller's.
+- `rgsaddle_energy_weighted_spring_ks_ends`. Purpose: Energy-weighted spring constants whose E_ref is the higher or lower of reactant and product. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_band_set_force_gate`. Purpose: Defaults remain LINF. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_minmode_set_force_gate`. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_kappa_config_default`. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
@@ -5651,6 +5752,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - `rgsaddle_band_set_exp_precon`. Purpose: Per-image exponential metric (Packwood et al. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_band_set_fixed_atoms`. Purpose: Per-atom fixed mask shared by every image, ABI minor 39. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_band_set_zoom`. Purpose: Zoom-NEB, eOn's zoom_* keys. Parameters: the declaration. Units: the caller's.
+- `rgsaddle_band_set_zoom_live`. Purpose: Zoom-NEB for a uniform spring or a live Onsager-Machlup spring (ordinal 2). Parameters: the declaration. Units: the caller's.
 - `rgsaddle_band_set_string`. Purpose: Select the simplified string method on the band, ABI minor 44. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_band_set_dynamic`. Purpose: Select dynamic NEB on the band, ABI minor 65. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_dyneb_mask`. Purpose: ASE 3.29 DyNEB mask, ABI minor 65. Parameters: the declaration. Units: the caller's.
@@ -6259,3 +6361,83 @@ readcon-db stores traces and restarts.
 The `verify` checks use rug, which binds GMP and the GNU Multiple Precision Floating-Point Reliable (MPFR) library.
 The Python package is built with nanobind, scikit-build-core and Corrosion.
 Its `rgsaddle.ase` module uses ASE.
+
+# Citation and license (`docs/orgmode/citation.org`)
+
+> Citation metadata, BibTeX entry, and MIT license
+
+`rgsaddle` is released under the MIT license. Machine-readable citation and
+software metadata live in `CITATION.cff` and `citations.toml` at the root of
+the repository.
+
+## BibTeX
+
+```bibtex
+@software{goswami_rgsaddle_2026,
+  author       = {Goswami, Rohit},
+  title        = {{rgsaddle}: Band, Minimum-Mode, and Index-1 Saddle-Point Search Sessions},
+  year         = {2026},
+  license      = {MIT},
+  doi          = {10.5281/zenodo.23652319},
+  url          = {https://rgsaddle.rgoswami.me},
+  repository   = {https://github.com/OmniPotentRPC/rgsaddle}
+}
+```
+
+## Packages and repositories
+
+| Surface | Distribution |
+| --- | --- |
+| Source repository | `https://github.com/OmniPotentRPC/rgsaddle` |
+| Documentation | `https://rgsaddle.rgoswami.me/` |
+| Rust crate | `rgsaddle` on crates.io |
+| Python package | `rgsaddle` on PyPI |
+| Zenodo archive | `https://doi.org/10.5281/zenodo.23652319` |
+| Public Antics dashboard | `https://antics.turtletech.us/share/1e1687a4-78fc-4b90-9845-9ed91ef4b99f` |
+| Research software catalog | `https://research.rgoswami.me/software/#rgsaddle` |
+
+# Usage & Adoption Statistics (`docs/orgmode/stats.org`)
+
+> Public adoption and documentation usage statistics
+
+#+AUTHOR: Rohit Goswami
+
+Public, aggregate adoption and distribution metrics for `rgsaddle` are refreshed automatically each week from public registry and scholarly APIs.
+Machine-readable snapshot (including longitudinal history): [stats.json](https://rgsaddle.rgoswami.me/_static/stats.json).
+
+## Package Registries & Releases
+
+| Channel | Package / Artifact | Latest | Total Downloads | Recent / Notes |
+| --- | --- | --- | --- | --- |
+| [crates.io](https://crates.io/crates/rgsaddle) | `rgsaddle` | `1.1.1` | 9,481 | 9,468 (90d), 14 versions |
+| [PyPI](https://pypi.org/project/rgsaddle/) | `rgsaddle` | `1.2.3` | 5,889 | 5,889 (30d), 8 releases |
+| [GitHub Releases](https://github.com/OmniPotentRPC/rgsaddle/releases) | `Release assets & installers` | `v1.1.1` | 0 | 4 tagged releases |
+
+## Scholarly Impact & Reproducibility Archives
+
+| Source | Identifier | Citations / Downloads | Views / Notes |
+| --- | --- | --- | --- |
+| rgsaddle | [doi:10.5281/zenodo.23652319](https://doi.org/10.5281/zenodo.23652319) | 0 (Crossref) / 0 (OpenAlex) | paper |
+| Zenodo Concept Archive | [doi:10.5281/zenodo.23652319](https://doi.org/10.5281/zenodo.23652319) | 3 unique downloads | 27 unique views all versions |
+
+## Documentation Traffic
+
+Documentation pages on `rgsaddle.rgoswami.me` use cookieless, privacy-respecting [Antics](https://antics.turtletech.us/) analytics. View the live read-only public dashboard: [Antics public dashboard](https://antics.turtletech.us/share/1e1687a4-78fc-4b90-9845-9ed91ef4b99f).
+
+| Metric (30d snapshot) | Count |
+| --- | --- |
+| Visitor-days | 97 |
+| Pageviews | 252 |
+
+| Top Documentation Pages | Visitor-days | Pageviews |
+| --- | --- | --- |
+| `Crawler` | 57 | 165 |
+| `/` | 17 | 35 |
+| `/howto.html` | 7 | 15 |
+| `/getting-started.html` | 7 | 14 |
+| `/contributing/index.html` | 5 | 12 |
+
+## Updating These Statistics
+
+This page and `docs/source/_static/stats.json` are regenerated automatically each week by `.github/workflows/update_stats.yml` using `TurtleTech-ehf/meerkat`.
+Last updated: *2026-12-18T10:46:27Z*.

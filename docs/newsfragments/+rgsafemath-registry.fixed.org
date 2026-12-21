@@ -1,0 +1,2 @@
+The crate depends on ~rgsafemath-core~ 0.6.0 from crates.io.
+The 1.2.3 tag pinned ~rgsafemath-core =0.2.0~ from git, which ~cargo publish~ cannot resolve, so 1.2.x never reached crates.io.

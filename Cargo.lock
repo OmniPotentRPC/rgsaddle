@@ -2035,9 +2035,9 @@ dependencies = [
 
 [[package]]
 name = "rgconf"
-version = "0.3.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2c1e78b7e2cb5b288290145490ed1bb3001f327300eac0c94131a55067880ca"
+checksum = "f7e133cf638d30f85707ffed6ea98ca2927d5174021d98df822062c3631c731c"
 dependencies = [
  "capnp",
  "capnpc",
@@ -2051,9 +2051,9 @@ dependencies = [
 
 [[package]]
 name = "rgdesc-conf"
-version = "0.1.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c72188b071d568ce7340727870ba61ad4bfb7ee19e54f2e137a116f56a555b46"
+checksum = "0cffb67d18091c6a8bab4bccb3378e14d70dc0f08597817e771e9cb2004f29a1"
 dependencies = [
  "capnp",
  "rgconf",
@@ -2063,15 +2063,16 @@ dependencies = [
 
 [[package]]
 name = "rgdesc-core"
-version = "0.1.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ceb7f43256d10c925d33ea108f2f5937c71ce1d5d969095a5e5872614e6ba1c"
+checksum = "f5dc64437a01c0b29a580a267050fcc35de7c672980bd993d252f3d3ad3b1b9c"
 dependencies = [
  "faer",
  "libm",
  "linkcell",
  "minimage",
  "ndarray",
+ "rgsafemath-core",
  "serde",
  "serde_json",
  "sha2",
@@ -2080,9 +2081,9 @@ dependencies = [
 
 [[package]]
 name = "rgmin"
-version = "1.0.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1a01b608467c327151b8baa8128c1450a7a3103f59068519c377327459a0fee"
+checksum = "227d99047592f420c6ad7888f306850002b64afe7dfb70b7100f2d92d24e3347"
 dependencies = [
  "dlpk",
  "eindir-core",
@@ -2093,6 +2094,7 @@ dependencies = [
  "ndarray",
  "rand 0.9.5",
  "rayon",
+ "rgsafemath-core",
  "thiserror 2.0.21",
 ]
 
@@ -2138,6 +2140,7 @@ dependencies = [
  "rayon",
  "readcon-core",
  "readcon-db",
+ "rgconf",
  "rgdesc-conf",
  "rgdesc-core",
  "rgmin",
@@ -2152,8 +2155,12 @@ dependencies = [
 
 [[package]]
 name = "rgsafemath-core"
-version = "0.2.0"
-source = "git+https://github.com/OmniPotentRPC/rgsafemath?rev=b802d5faa0fb21e4601ab55af861578a2f262695#b802d5faa0fb21e4601ab55af861578a2f262695"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "211033e69f9db0b923ecbaece998e45d74c61405461b1f45ec2f546c7b709814"
+dependencies = [
+ "ndarray",
+]
 
 [[package]]
 name = "rug"

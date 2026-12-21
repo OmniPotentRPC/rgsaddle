@@ -2,7 +2,10 @@
 //!
 //! The figures were read from the metric maps before those maps required
 //! equal lengths. A matched length uses the same arithmetic, and each
-//! stored value is compared at a relative tolerance of 1e-9.
+//! stored value is compared at a relative tolerance of 1e-9, or one ulp of
+//! a unit coordinate when that residual is smaller. Compensated sums move a
+//! null component of size ~1e-17 by far less than that ulp; a pure relative
+//! gate on it would demand agreement near 1e-26.
 
 #![cfg(feature = "ohtst")]
 
@@ -84,12 +87,17 @@ fn expect_close(stored: &BTreeMap<&'static str, Vec<f64>>, name: &str, got: &[f6
         .get(name)
         .unwrap_or_else(|| panic!("missing stored {name}"));
     assert_eq!(got.len(), expected.len(), "{name}");
+    // One ulp of a unit coordinate. The launch stores null components near
+    // 5e-17; their absolute gap under compensated reduction is ~1e-21, while
+    // 1e-9 times that residual is ~1e-26. Components of size 1e-2 and larger
+    // stay on the relative gate, which is wider than this floor.
+    let floor = f64::EPSILON;
     for (index, (got, expected)) in got.iter().zip(expected).enumerate() {
         let gap = (got - expected).abs();
-        let tolerance = 1.0e-9 * expected.abs();
+        let tolerance = (1.0e-9 * expected.abs()).max(floor);
         assert!(
             gap <= tolerance,
-            "{name}[{index}] got {got:.17e} stored {expected:.17e}"
+            "{name}[{index}] got {got:.17e} stored {expected:.17e} gap {gap:.3e}"
         );
     }
 }

@@ -1,0 +1,187 @@
+{
+  "schema_version": 1,
+  "updated_utc": "2026-12-18T10:46:27Z",
+  "project": {
+    "name": "rgsaddle",
+    "slug": "rgsaddle",
+    "docs_url": "https://rgsaddle.rgoswami.me",
+    "repo": "OmniPotentRPC/rgsaddle"
+  },
+  "crates": {
+    "rgsaddle": {
+      "name": "rgsaddle",
+      "latest_version": "1.1.1",
+      "downloads": 9481,
+      "recent_downloads": 9468,
+      "versions": 14,
+      "url": "https://crates.io/crates/rgsaddle",
+      "status": "ok",
+      "fetched_at": "2026-12-18T10:46:27Z"
+    }
+  },
+  "pypi": {
+    "rgsaddle": {
+      "name": "rgsaddle",
+      "url": "https://pypi.org/project/rgsaddle/",
+      "latest_version": "1.2.3",
+      "releases": 8,
+      "last_day": 1566,
+      "last_week": 2210,
+      "last_month": 5889,
+      "downloads": 5889,
+      "status": "ok",
+      "fetched_at": "2026-12-18T10:46:27Z"
+    }
+  },
+  "conda_forge": {},
+  "npm": {},
+  "cran": {},
+  "github": {
+    "repo": "OmniPotentRPC/rgsaddle",
+    "url": "https://github.com/OmniPotentRPC/rgsaddle",
+    "stars": 2,
+    "forks": 1,
+    "watchers": 0,
+    "open_issues": 26,
+    "release_count": 4,
+    "latest_tag": "v1.1.1",
+    "release_downloads": 0,
+    "contributors": 1,
+    "status": "ok",
+    "fetched_at": "2026-12-18T10:46:27Z"
+  },
+  "scholarly": {
+    "works": [
+      {
+        "doi": "10.5281/zenodo.23652319",
+        "label": "rgsaddle",
+        "kind": "paper",
+        "own": true,
+        "crossref_citations": 0,
+        "openalex_citations": 0,
+        "citations": 0,
+        "status": "ok",
+        "fetched_at": "2026-12-18T10:46:27Z"
+      }
+    ],
+    "zenodo": [
+      {
+        "record_id": "23652319",
+        "doi": "10.5281/zenodo.23652319",
+        "label": "Zenodo Concept Archive",
+        "note": "all versions",
+        "unique_downloads": 3,
+        "unique_views": 27,
+        "status": "ok",
+        "fetched_at": "2026-12-18T10:46:27Z"
+      }
+    ],
+    "total_citations": 0,
+    "zenodo_downloads": 3,
+    "zenodo_views": 27,
+    "status": "ok",
+    "fetched_at": "2026-12-18T10:46:27Z"
+  },
+  "antics": {
+    "mode": "share",
+    "period": "30d",
+    "embed": false,
+    "domain": "rgsaddle.rgoswami.me",
+    "dashboard_url": "https://antics.turtletech.us/share/1e1687a4-78fc-4b90-9845-9ed91ef4b99f",
+    "title": "rgsaddle documentation",
+    "visitor_days": 97,
+    "pageviews": 252,
+    "top_pages": [
+      {
+        "label": "Crawler",
+        "visitors": 57,
+        "pageviews": 165
+      },
+      {
+        "label": "/",
+        "visitors": 17,
+        "pageviews": 35
+      },
+      {
+        "label": "/howto.html",
+        "visitors": 7,
+        "pageviews": 15
+      },
+      {
+        "label": "/getting-started.html",
+        "visitors": 7,
+        "pageviews": 14
+      },
+      {
+        "label": "/contributing/index.html",
+        "visitors": 5,
+        "pageviews": 12
+      }
+    ],
+    "top_sources": [
+      {
+        "label": "Direct",
+        "visitors": 95,
+        "pageviews": 243
+      },
+      {
+        "label": "bing.com",
+        "visitors": 3,
+        "pageviews": 28
+      }
+    ],
+    "top_countries": [
+      {
+        "label": "US",
+        "visitors": 54,
+        "pageviews": 151
+      },
+      {
+        "label": "CN",
+        "visitors": 18,
+        "pageviews": 77
+      },
+      {
+        "label": "SG",
+        "visitors": 8,
+        "pageviews": 16
+      },
+      {
+        "label": "HK",
+        "visitors": 7,
+        "pageviews": 13
+      },
+      {
+        "label": "MX",
+        "visitors": 2,
+        "pageviews": 4
+      }
+    ],
+    "status": "ok",
+    "fetched_at": "2026-12-18T10:46:27Z"
+  },
+  "ecosystems": [],
+  "totals": {
+    "all_downloads": 15373,
+    "crates_downloads": 9481,
+    "pypi_downloads": 5889,
+    "conda_forge_downloads": 0,
+    "github_release_downloads": 0,
+    "zenodo_downloads": 3,
+    "citations": 0
+  },
+  "history": [
+    {
+      "date": "2026-12-18",
+      "all_downloads": 15373,
+      "crates_downloads": 9481,
+      "pypi_downloads": 5889,
+      "conda_forge_downloads": 0,
+      "github_releases": 0,
+      "github_stars": 2,
+      "citations": 0,
+      "antics_visitor_days": 97,
+      "antics_pageviews": 252
+    }
+  ]
+}

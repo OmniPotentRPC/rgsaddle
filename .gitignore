@@ -44,6 +44,8 @@ docs/source/explanation.rst
 docs/source/howto.rst
 docs/source/reference.rst
 docs/source/seat.rst
+docs/source/citation.rst
+docs/source/stats.rst
 
 # asv results and the local machine file
 .asv/

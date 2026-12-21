@@ -21,7 +21,7 @@ The top-level =meson.build= provides the headers as the dependency =rgsaddle-hea
 Enable meson's optional =fortran= feature (~-Dfortran=enabled~) to build the =rgsaddle= Fortran 2008 module, =librgsaddle_fortran=, =rgsaddle-fortran.pc=, and the =rgsaddleFortran= CMake package over ABI 1.72. See @@rst::doc:`the Fortran how-to <howto/fortran>`@@ for the move-only handle lifecycle, column-major coordinate layout, thread-safe and re-entrant callbacks, and runnable band, min-mode, PAFI, and OH-TST programs.
 
 * Grow the band with AutoNEB
-=howto/autoneb= is the AutoNEB loop: insert where the resolution is worst, relax a local window, and climb. The tuning sits on =BandConfig::autoneb=. A weighted spring supplied by the host is refused for now; zoom-NEB will recompute it.
+=howto/autoneb= is the AutoNEB loop: insert where the resolution is worst, relax a local window, and climb. The tuning sits on =BandConfig::autoneb=. A uniform spring is rescaled inside the search. An energy-weighted spring is resolved again on each window. A host-supplied weighted list is refused, because an inserted image has no constant of its own.
 
 * Choose linear, IDPP, or TRICS initialization
 =howto/path-initialization= compares the generic =PathInitializer= choices,

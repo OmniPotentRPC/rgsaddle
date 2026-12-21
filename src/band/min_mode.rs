@@ -12,10 +12,15 @@
 //! curvature is negative and `|v · τ| >= alignment_tol`. With
 //! `climb_alignment` a climb continues only while that overlap holds.
 //! A positive curvature restores the image to where the refinement
-//! began unless an aligned point was visited. An alignment failure, a
+//! began unless a fallback point was visited. An alignment failure, a
 //! positive curvature after such a point, or the step budget leaves the
-//! image at the visited aligned point of lowest force. A positive
-//! curvature of the model is measured again before it ends the climb.
+//! image at the visited point of lowest force whose mode met
+//! `alignment_tol`. [`MinModeRefine::keep_unaligned`] also keeps a
+//! point under that overlap. It is off by default. With it on, the
+//! mode cached from that point can be unaligned, which is safe but
+//! may refuse more climb starts.
+//! A positive curvature of the model is measured again before it ends
+//! the climb.
 //! The trigger thresholds are [`crate::ocineb::initial_threshold`], and
 //! a refinement re-arms at [`crate::ocineb::success_threshold`]
 //! (eq. 15) when it lowered the force and at
@@ -85,6 +90,17 @@ pub struct MinModeRefine {
     /// The climb also ends once the followed mode's `|v · τ|` falls
     /// under `alignment_tol`.
     pub climb_alignment: bool,
+    /// Store the lowest-force climb point as the fallback even when
+    /// `|v · τ|` is under [`Self::alignment_tol`].
+    ///
+    /// Off by default, which keeps the published gate. Goswami, Gunde,
+    /// and Jónsson, Front. Chem. 14, 1807063 (2026),
+    /// doi:10.3389/fchem.2026.1807063, accept a mode at tolerance 0.85,
+    /// above the bound `1/sqrt(2)`. The climb still starts only when
+    /// the overlap meets `alignment_tol`, unless it is an escape.
+    /// With it on, the mode cached from that point can be unaligned,
+    /// which is safe but may refuse more climb starts.
+    pub keep_unaligned: bool,
     /// A refinement that did not lower the force also re-arms under this
     /// fraction of the force it started from. `None` keeps the
     /// published back-off alone.
@@ -129,6 +145,7 @@ with_setters!(MinModeRefine {
     with_trigger_force => trigger_force: val f64,
     with_alignment_tol => alignment_tol: val f64,
     with_climb_alignment => climb_alignment: val bool,
+    with_keep_unaligned => keep_unaligned: val bool,
     with_retry_factor => retry_factor: opt f64,
     with_stable_steps => stable_steps: val usize,
     with_max_steps => max_steps: val usize,
@@ -153,6 +170,7 @@ impl Default for MinModeRefine {
             trigger_force: 0.0,
             alignment_tol: 0.85,
             climb_alignment: false,
+            keep_unaligned: false,
             retry_factor: Some(0.5),
             stable_steps: 1,
             max_steps: 1000,
@@ -394,7 +412,7 @@ impl<S: BandSurface + ?Sized> PointSurface for ImageSurface<'_, S> {
 enum Outcome {
     /// Back to where the refinement began, after a positive curvature.
     Restore,
-    /// The best aligned point, or the current one.
+    /// The stored fallback point, or the current one.
     Leave,
 }
 
@@ -573,9 +591,8 @@ impl BandSession {
                 curvature,
             )));
         }
-        if (run.escape || alignment >= config.alignment_tol)
-            && run.best.as_ref().is_none_or(|(f, _, _)| gate < *f)
-        {
+        let keeps_point = run.escape || config.keep_unaligned || alignment >= config.alignment_tol;
+        if keeps_point && run.best.as_ref().is_none_or(|(f, _, _)| gate < *f) {
             run.best = Some((gate, run.current.clone(), mode.clone()));
         }
         if gate <= self.config.force_tol {
@@ -976,7 +993,7 @@ mod tests {
     use crate::band::{BandConfig, CiConfig, ExpBandPrecon, assemble_band_with};
     use crate::minmode::MinModeConfig;
     use approx::assert_abs_diff_eq;
-    use ndarray::{Array2, ArrayView2, array};
+    use ndarray::{Array1, Array2, ArrayView2, array};
     use rgmin::Method;
 
     struct ScaledDiagonal(f64);
@@ -1254,5 +1271,113 @@ mod tests {
             invalidated_on_excursion,
             "put_image past r_nn / 2 kept the stale exponential metric matrix"
         );
+    }
+
+    struct Flat;
+
+    impl BandSurface for Flat {
+        fn eval(
+            &self,
+            positions: ArrayView2<f64>,
+            energies: &mut Array1<f64>,
+            gradients: &mut Array2<f64>,
+        ) -> Result<(), SaddleError> {
+            energies.fill(0.0);
+            gradients.fill(0.0);
+            let _ = positions;
+            Ok(())
+        }
+    }
+
+    /// A climb that is already misaligned, at its budget.
+    /// The current point has the lower force. The stored fallback is an
+    /// earlier aligned point.
+    fn finish_misaligned_climb(keep_unaligned: bool) -> (Array1<f64>, f64, f64) {
+        let refine = MinModeRefine::default()
+            .with_max_steps(1)
+            .with_keep_unaligned(keep_unaligned);
+        let config = BandConfig::default()
+            .with_climbing(CiConfig::always())
+            .with_min_mode(refine)
+            .with_saddle_check(None)
+            .with_remove_translation(false)
+            .with_force_tol(1e-6);
+        let positions = array![[-1.0, 0.0, 0.0], [-0.2, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let mut band = BandSession::new(config, positions).expect("band");
+        let mode = array![0.2, 0.98, 0.0];
+        let current = Point {
+            x: array![0.4, 0.15, 0.0],
+            energy: -0.2,
+            gradient: array![0.04, 0.0, 0.0],
+        };
+        let aligned = Point {
+            x: array![0.0, 0.0, 0.0],
+            energy: -0.05,
+            gradient: array![0.8, 0.0, 0.0],
+        };
+        let saved = Point {
+            x: array![-0.7, 0.0, 0.0],
+            energy: 0.1,
+            gradient: array![1.0, 0.0, 0.0],
+        };
+        let climb = ModelClimb::fitted(
+            &current.x,
+            None,
+            None,
+            &[(mode.clone(), &mode * -1.0)],
+            &mode,
+            -1.0,
+            0.2,
+        );
+        band.refine.run = Some(Run {
+            image: 1,
+            saved,
+            entry_force: 1.0,
+            tangent: array![1.0, 0.0, 0.0],
+            session: MinModeSession::new(
+                MinModeConfig::default().with_saddle_check(None),
+                current.x.clone(),
+                array![1.0, 0.0, 0.0],
+            )
+            .expect("session"),
+            climb: Some(climb),
+            current,
+            previous: None,
+            best: Some((0.8, aligned, array![1.0, 0.0, 0.0])),
+            alignment: 1.0,
+            steps: 1,
+            since_refresh: 0,
+            escape: false,
+        });
+        let report = band
+            .refine_step(&Flat)
+            .expect("step")
+            .expect("refinement step");
+        let last = band.refine.last.expect("recorded step");
+        assert!(
+            !last.align && !last.fell_back && report.curvature.is_some_and(|c| c < 0.0),
+            "the planted mode was not a negative climb: {last:?} {report:?}"
+        );
+        (
+            band.positions.row(1).to_owned(),
+            last.alignment,
+            report.curvature.expect("curvature"),
+        )
+    }
+
+    #[test]
+    fn unaligned_low_force_point_is_kept_only_when_asked() {
+        assert!(!MinModeRefine::default().keep_unaligned);
+        let (kept_off, alignment_off, _) = finish_misaligned_climb(false);
+        let (kept_on, alignment_on, _) = finish_misaligned_climb(true);
+        assert!(
+            (0.15..0.25).contains(&alignment_off) && (0.15..0.25).contains(&alignment_on),
+            "overlap {alignment_off} and {alignment_on} are not the planted misalignment"
+        );
+        assert_abs_diff_eq!(kept_off[0], 0.0, epsilon = 0.0);
+        assert_abs_diff_eq!(kept_off[1], 0.0, epsilon = 0.0);
+        assert_abs_diff_eq!(kept_on[0], 0.4, epsilon = 0.0);
+        assert_abs_diff_eq!(kept_on[1], 0.15, epsilon = 0.0);
+        assert_abs_diff_eq!(kept_on[2], 0.0, epsilon = 0.0);
     }
 }

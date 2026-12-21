@@ -49,7 +49,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1};
-use rgmin::{Control, Oracle, Solver, StopNorm};
+use rgmin::{Control, Solver, StopNorm};
 
 use crate::Cell;
 use crate::error::SaddleError;
@@ -718,7 +718,7 @@ impl LandscapeSession {
         );
         solver.set_atom_maxmove(self.config.relax.max_atom_move);
         let slot: Mutex<Option<SaddleError>> = Mutex::new(None);
-        let oracle = Oracle::unbounded(n, |x: ArrayView1<f64>| match surface.eval(x) {
+        let eval = |x: ArrayView1<f64>| match surface.eval(x) {
             Ok(value) => value,
             Err(err) => {
                 let mut guard = match slot.lock() {
@@ -730,9 +730,9 @@ impl LandscapeSession {
                 }
                 (f64::NAN, Array1::zeros(x.len()))
             }
-        });
+        };
         let mut position = start;
-        let stepped = solver.run(&oracle, &mut position);
+        let stepped = crate::solver_run_dyn(&mut solver, n, &mut position, &eval);
         let stored = match slot.lock() {
             Ok(mut guard) => guard.take(),
             Err(poisoned) => poisoned.into_inner().take(),

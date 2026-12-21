@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Zip};
-use rgmin::{Accept, Control, Method, Oracle, Solver};
+use rgmin::{Accept, Control, Method, Solver};
 
 use crate::error::SaddleError;
 use crate::force::ForceGate;
@@ -3315,7 +3315,7 @@ impl MinModeSession {
             .as_ref()
             .filter(|c| c.x == start)
             .and_then(|c| c.energy);
-        let oracle = Oracle::unbounded(self.x.len(), |xv: ArrayView1<f64>| {
+        let eval = |xv: ArrayView1<f64>| {
             let answer = match start_energy {
                 Some(e) if xv == start => Ok((e, g0.clone())),
                 _ => counted.eval(xv),
@@ -3363,11 +3363,11 @@ impl MinModeSession {
                     (f64::INFINITY, Array1::zeros(xv.len()))
                 }
             }
-        });
+        };
 
+        let dim = self.x.len();
         let mut x = self.x.clone();
-        let stepped = self.solver.step(&oracle, &mut x);
-        drop(oracle);
+        let stepped = crate::solver_step_dyn(&mut self.solver, dim, &mut x, &eval);
         // The surface error outranks whatever the solver made of an
         // infinite energy and a zero gradient. `x` is a local copy;
         // the session's position stays where it was.

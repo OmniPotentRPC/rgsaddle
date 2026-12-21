@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1};
-use rgmin::{Accept, Control, FireKind, Method, Oracle, Solver};
+use rgmin::{Accept, Control, FireKind, Method, Solver};
 
 use crate::error::SaddleError;
 use crate::force::ForceGate;
@@ -764,9 +764,10 @@ fn eigen_step<S: crate::minmode::PointSurface>(
             evaluations: calls.load(Ordering::Relaxed),
         });
     }
+    let dim = engine.x.len();
     let start = engine.x.clone();
     let slot: Mutex<Option<SaddleError>> = Mutex::new(None);
-    let oracle = Oracle::unbounded(engine.x.len(), |xv: ArrayView1<f64>| {
+    let eval = |xv: ArrayView1<f64>| {
         let answer = if xv == start.view() {
             Ok((0.0, gradient.clone()))
         } else {
@@ -783,9 +784,9 @@ fn eigen_step<S: crate::minmode::PointSurface>(
                 (f64::INFINITY, Array1::zeros(xv.len()))
             }
         }
-    });
+    };
     let mut x = engine.x.clone();
-    let stepped = engine.solver.step(&oracle, &mut x);
+    let stepped = crate::solver_step_dyn(&mut engine.solver, dim, &mut x, &eval);
     if let Some(err) = take_error(&slot) {
         return Err(err);
     }
@@ -817,9 +818,10 @@ fn min_step<S: crate::minmode::PointSurface>(
             evaluations: 1,
         });
     }
+    let dim = engine.x.len();
     let start = engine.x.clone();
     let slot: Mutex<Option<SaddleError>> = Mutex::new(None);
-    let oracle = Oracle::unbounded(engine.x.len(), |xv: ArrayView1<f64>| {
+    let eval = |xv: ArrayView1<f64>| {
         if xv == start.view() {
             return (energy, gradient.clone());
         }
@@ -830,9 +832,9 @@ fn min_step<S: crate::minmode::PointSurface>(
                 (f64::INFINITY, Array1::zeros(xv.len()))
             }
         }
-    });
+    };
     let mut x = engine.x.clone();
-    let stepped = engine.solver.step(&oracle, &mut x);
+    let stepped = crate::solver_step_dyn(&mut engine.solver, dim, &mut x, &eval);
     if let Some(err) = take_error(&slot) {
         return Err(err);
     }

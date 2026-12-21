@@ -197,6 +197,6 @@ fn trajectory_hash(spec: DynamicNeb) -> u64 {
 fn dynamic_neb_trajectory_is_unchanged_by_the_assembly_cache() {
     let plain = DynamicNeb::default().with_fmax(0.05);
     let scaled = plain.with_scale_fmax(6.0);
-    assert_eq!(trajectory_hash(plain), 0xdba2_f370_6de8_a25f);
-    assert_eq!(trajectory_hash(scaled), 0xb1d1_1171_8c79_00d2);
+    assert_eq!(trajectory_hash(plain), 0x58e0_1867_887c_411e);
+    assert_eq!(trajectory_hash(scaled), 0x491d_db5c_5d1a_c8d3);
 }

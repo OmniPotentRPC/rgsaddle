@@ -526,15 +526,33 @@ impl Hyperplane {
                 "requested {count} hyperplane modes from {free} free directions"
             )));
         }
-        let mut candidates = Array2::zeros((self.dim(), self.dim()));
-        for column in 0..self.dim() {
-            let mut axis = Array1::zeros(self.dim());
-            axis[column] = 1.0;
-            candidates
-                .column_mut(column)
-                .assign(&project_rows(axis.view(), &basis));
+        let mut excluded = Array2::zeros((self.dim(), basis.len()));
+        for (column, row) in basis.iter().enumerate() {
+            excluded.column_mut(column).assign(row);
         }
-        let seed = crate::linalg::modified_gram_schmidt(candidates.view(), None, 1.0e-12);
+        // Pivot canonical axes by descending projected norm so an axis nearly
+        // parallel to the plane normal (which loses digits to cancellation) is
+        // never normalized ahead of well-conditioned tangent directions.
+        let mut projected_axes: Vec<(f64, Array1<f64>)> = (0..self.dim())
+            .map(|column| {
+                let mut axis = Array1::zeros(self.dim());
+                axis[column] = 1.0;
+                remove_directions(&mut axis, &basis);
+                remove_directions(&mut axis, &basis);
+                (axis.dot(&axis), axis)
+            })
+            .collect();
+        projected_axes.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut candidates = Array2::zeros((self.dim(), self.dim()));
+        for (column, (_, axis)) in projected_axes.into_iter().enumerate() {
+            candidates.column_mut(column).assign(&axis);
+        }
+        // Twice-orthogonalize against the constraint basis (DGKS) so every
+        // seed column sits strictly in the constrained tangent subspace.
+        let first =
+            crate::linalg::modified_gram_schmidt(candidates.view(), Some(excluded.view()), 1.0e-12);
+        let seed =
+            crate::linalg::modified_gram_schmidt(first.view(), Some(excluded.view()), 1.0e-12);
         if seed.ncols() < count {
             return Err(SaddleError::Invalid(
                 "hyperplane constraints leave too few independent directions".into(),
@@ -554,8 +572,9 @@ impl Hyperplane {
                 &mut evaluations,
             )
         };
-        let (modes, curvatures, actions) = crate::indexk::block_lanczos(
+        let (modes, curvatures, actions) = crate::indexk::block_lanczos_restricted(
             seed.view(),
+            Some(excluded.view()),
             config.rotation_tol,
             free.div_ceil(count).max(2),
             &mut apply,
@@ -934,5 +953,58 @@ mod tests {
             )
             .unwrap();
         assert_eq!(action, array![3.0, -4.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn restricted_lanczos_excludes_normal_for_nearly_axis_aligned_plane() {
+        struct SaddleDiag;
+        impl PointSurface for SaddleDiag {
+            fn eval(&self, q: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+                let g = array![-q[0], 2.0 * q[1], 3.0 * q[2]];
+                Ok((
+                    0.5 * (-q[0] * q[0] + 2.0 * q[1] * q[1] + 3.0 * q[2] * q[2]),
+                    g,
+                ))
+            }
+            fn hessian_vector(
+                &self,
+                _q: ArrayView1<f64>,
+                v: ArrayView1<f64>,
+            ) -> Result<Option<Array1<f64>>, SaddleError> {
+                Ok(Some(array![-v[0], 2.0 * v[1], 3.0 * v[2]]))
+            }
+        }
+
+        // Tilt ~4.3e-8 along axis 0 previously amplified 1e-16 cancellation in
+        // e_0 - (nu.e_0) nu to ~2e-9 along nu, letting block Lanczos expand
+        // into the constrained normal and return a spurious ~1e-45 eigenvalue.
+        let plane = Hyperplane::new(array![0.0, 0.0, 0.0], array![1.0, 3.0e-8, -3.0e-8]).unwrap();
+        let rows = Array2::zeros((0, 3));
+        let config = MinModeConfig::default().with_rotation_tol(1.0e-12);
+        for count in [1, 2] {
+            let modes = plane
+                .lowest_modes(&SaddleDiag, rows.view(), count, &config)
+                .unwrap();
+            assert_eq!(modes.curvatures.len(), count);
+            assert!(
+                (modes.curvatures[0] - 2.0).abs() < 1.0e-10,
+                "count={count} curvatures={:?}",
+                modes.curvatures
+            );
+            if count == 2 {
+                assert!(
+                    (modes.curvatures[1] - 3.0).abs() < 1.0e-10,
+                    "curvatures={:?}",
+                    modes.curvatures
+                );
+            }
+            for column in modes.modes.columns() {
+                assert!(
+                    column.dot(&plane.normal()).abs() < 1.0e-14,
+                    "normal leakage {}",
+                    column.dot(&plane.normal())
+                );
+            }
+        }
     }
 }

@@ -54,7 +54,7 @@ use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, s};
-use rgmin::{Accept, Control, LevelSetConstraint, Method, Oracle, Solver};
+use rgmin::{Accept, Control, LevelSetConstraint, Method, Solver};
 
 use super::zoom::resample;
 use super::{
@@ -514,9 +514,7 @@ fn step_and_retract_endpoint_via_rgmin<S: BandSurface>(
 
     // First ensure the starting endpoint lies on E(x_end) = target_energy.
     {
-        let oracle = Oracle::unbounded(dof, &eval_point);
-        let res = solver.step(&oracle, x_end);
-        drop(oracle);
+        let res = crate::solver_step_dyn(&mut solver, dof, x_end, &eval_point);
         if let Some(err) = lock_guard(&surface_err).take() {
             return Err(err);
         }
@@ -539,9 +537,7 @@ fn step_and_retract_endpoint_via_rgmin<S: BandSurface>(
             let y_pair = g_now;
             solver.forget();
             accept_endpoint_pair(&mut solver, s_pair.view(), y_pair.view())?;
-            let oracle = Oracle::unbounded(dof, &eval_point);
-            let res = solver.step(&oracle, x_end);
-            drop(oracle);
+            let res = crate::solver_step_dyn(&mut solver, dof, x_end, &eval_point);
             if let Some(err) = lock_guard(&surface_err).take() {
                 return Err(err);
             }
@@ -1160,7 +1156,7 @@ impl BandSession {
         let e_last = energies[n_images - 1];
         let mut x_interior = before.clone();
         if interior_norm > 0.0 {
-            let oracle = Oracle::unbounded(interior_dof, |xv: ArrayView1<f64>| {
+            let eval = |xv: ArrayView1<f64>| {
                 if xv == before.view() {
                     return (pseudo_e, start_grad.clone());
                 }
@@ -1230,9 +1226,9 @@ impl BandSession {
                 }
                 let tr_pseudo: f64 = trial_e.sum();
                 (tr_pseudo, -tr_step)
-            });
-            let stepped = self.solver.step(&oracle, &mut x_interior);
-            drop(oracle);
+            };
+            let stepped =
+                crate::solver_step_dyn(&mut self.solver, interior_dof, &mut x_interior, &eval);
             if let Some(err) = self.state.take_error() {
                 self.solver.forget_evaluation();
                 return Err(err);

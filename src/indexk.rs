@@ -43,7 +43,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Zip, s};
-use rgmin::Oracle;
 
 use crate::eigensolve::exact_eigh;
 use crate::error::SaddleError;
@@ -807,7 +806,8 @@ impl BlockSession {
         let curvatures = curvatures.clone();
         let g0 = gradient.clone();
         let eff0 = eff.clone();
-        let oracle = Oracle::unbounded(self.x.len(), |xv: ArrayView1<f64>| {
+        let dim = self.x.len();
+        let eval = |xv: ArrayView1<f64>| {
             let answer = if let Some(energy) = start_energy
                 && xv == start.view()
             {
@@ -839,10 +839,9 @@ impl BlockSession {
                     (f64::INFINITY, Array1::zeros(xv.len()))
                 }
             }
-        });
+        };
         let mut x = self.x.clone();
-        let stepped = self.solver.step(&oracle, &mut x);
-        drop(oracle);
+        let stepped = crate::solver_step_dyn(&mut self.solver, dim, &mut x, &eval);
         if let Some(err) = self
             .surface_error
             .lock()
@@ -1128,19 +1127,22 @@ fn solve_block(
 }
 
 /// Run the reorthogonalized block-Lanczos workspace on a caller-supplied
-/// symmetric matrix-free action.
+/// symmetric matrix-free action, optionally locking out an excluded constraint
+/// basis (twice-orthogonalized) and capping the Krylov dimension at
+/// `n - excluded.ncols()`.
 ///
 /// This is the crate-internal waist used by constrained curvature
 /// consumers. Keeping the workspace here ensures index-k and hyperplane
 /// searches share the same Rayleigh--Ritz implementation and action
 /// accounting.
-pub(crate) fn block_lanczos(
+pub(crate) fn block_lanczos_restricted(
     seed: ArrayView2<f64>,
+    excluded: Option<ArrayView2<f64>>,
     tol: f64,
     max_iterations: usize,
     apply: &mut Product<'_>,
 ) -> Result<(Array2<f64>, Array1<f64>, usize), SaddleError> {
-    let block = BlockLanczosEigenpairs.lowest_eigenpairs(seed, tol, max_iterations, apply)?;
+    let block = block_lanczos_with_exclusions(seed, excluded, tol, max_iterations, apply)?;
     Ok((block.modes, block.values, block.actions))
 }
 
@@ -1248,22 +1250,50 @@ impl LowestEigenpairs for BlockLanczosEigenpairs {
         max_iterations: usize,
         apply: &mut Product<'_>,
     ) -> Result<EigenBlock, SaddleError> {
-        let k = seed.ncols();
-        let n = seed.nrows();
-        let mut basis = orthonormal_columns(seed)?;
-        let mut applied = apply_columns(&mut *apply, basis.view())?;
-        let mut actions = k;
-        let mut last_width = k;
+        block_lanczos_with_exclusions(seed, None, tol, max_iterations, apply)
+    }
+}
+
+fn block_lanczos_with_exclusions(
+    seed: ArrayView2<f64>,
+    excluded: Option<ArrayView2<f64>>,
+    tol: f64,
+    max_iterations: usize,
+    apply: &mut Product<'_>,
+) -> Result<EigenBlock, SaddleError> {
+    let k = seed.ncols();
+    let n = seed.nrows();
+    let max_dim = n.saturating_sub(excluded.map_or(0, |m| m.ncols()));
+    let mut basis = orthonormal_columns(seed)?;
+    let mut applied = apply_columns(&mut *apply, basis.view())?;
+    let mut actions = k;
+    let mut last_width = k;
+    if basis.ncols() < max_dim && block_residual(basis.view(), applied.view(), k)? > tol {
         for _ in 1..max_iterations.max(1) {
-            if basis.ncols() >= n {
+            let remaining = max_dim.saturating_sub(basis.ncols());
+            if remaining == 0 {
                 break;
             }
             let start = applied.ncols() - last_width;
             let newest = applied.slice(s![.., start..]).to_owned();
-            let orth = modified_gram_schmidt(newest.view(), Some(basis.view()), 1e-10);
-            if orth.ncols() == 0 {
+            // Twice-orthogonalize against both the excluded constraint basis
+            // and the accumulated Krylov basis (DGKS) so roundoff in a nearly
+            // invariant subspace cannot re-introduce constrained null directions.
+            let locked = match excluded {
+                Some(excl) if excl.ncols() > 0 => hstack(&[excl, basis.view()]),
+                _ => basis.clone(),
+            };
+            let first = modified_gram_schmidt(newest.view(), Some(locked.view()), 1e-10);
+            let orth = if first.ncols() > 0 {
+                modified_gram_schmidt(first.view(), Some(locked.view()), 1e-10)
+            } else {
+                first
+            };
+            let add = orth.ncols().min(remaining);
+            if add == 0 {
                 break;
             }
+            let orth = orth.slice(s![.., ..add]).to_owned();
             let aorth = apply_columns(&mut *apply, orth.view())?;
             actions += orth.ncols();
             last_width = orth.ncols();
@@ -1274,17 +1304,17 @@ impl LowestEigenpairs for BlockLanczosEigenpairs {
                 break;
             }
         }
-        let (values, vectors) = exact_eigh(gram(basis.view(), applied.view())?.view())?;
-        let take = k.min(basis.ncols());
-        Ok(EigenBlock {
-            modes: matmul(
-                basis.view(),
-                vectors.slice(s![.., ..take]).to_owned().view(),
-            ),
-            values: values.slice(s![..take]).to_owned(),
-            actions,
-        })
     }
+    let (values, vectors) = exact_eigh(gram(basis.view(), applied.view())?.view())?;
+    let take = k.min(basis.ncols());
+    Ok(EigenBlock {
+        modes: matmul(
+            basis.view(),
+            vectors.slice(s![.., ..take]).to_owned().view(),
+        ),
+        values: values.slice(s![..take]).to_owned(),
+        actions,
+    })
 }
 
 fn block_residual(

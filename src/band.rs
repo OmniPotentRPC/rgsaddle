@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering}
 use ndarray::{
     Array1, Array2, ArrayBase, ArrayView1, ArrayView2, ArrayViewMut1, DataMut, Ix1, Zip, s,
 };
-use rgmin::{Accept, Control, Exp, ExpParams, Method, Neighbours, Oracle, Solver};
+use rgmin::{Accept, Control, Exp, ExpParams, Method, Neighbours, Solver};
 
 use crate::cell_log::{M3, m3_det};
 use crate::error::SaddleError;
@@ -18,7 +18,7 @@ use crate::solid_state::{
     cartesian_step, cell_neb_force, joint_displacement, orient_lower_triangular, pack_joint,
     solid_state_enthalpy, solid_state_jacobian, unpack_cell,
 };
-use crate::spring::SpringKind;
+use crate::spring::{EnergyEnds, SpringKind};
 use crate::tangent::TangentKind;
 use crate::tangent::compute_tangent;
 
@@ -2288,9 +2288,10 @@ impl<'a> BandSpring<'a> {
                 k_min,
                 k_max,
                 reference,
+                ends,
             } => {
                 crate::spring::energy_weighted_constants_into(
-                    energies, *k_min, *k_max, *reference, ks,
+                    energies, *k_min, *k_max, *reference, *ends, ks,
                 );
                 BandSpring::Weighted(ks)
             }
@@ -4048,6 +4049,23 @@ impl BandSession {
         self.positions.view()
     }
 
+    /// The spring the session resolves on each evaluation.
+    #[cfg(any(test, feature = "capi"))]
+    pub(crate) fn spring(&self) -> &SpringKind {
+        &self.config.spring
+    }
+
+    /// Replace the endpoint pair of an energy-weighted spring.
+    ///
+    /// A spring that is not energy-weighted is left as it is. The
+    /// constants are resolved on the next evaluation, so the optimizer
+    /// state stays.
+    pub(crate) fn set_energy_ends(&mut self, ends: EnergyEnds) {
+        if let SpringKind::EnergyWeighted { ends: slot, .. } = &mut self.config.spring {
+            *slot = ends;
+        }
+    }
+
     /// Stable image identifiers, when installed via [`BandSession::set_ids`].
     #[must_use]
     pub fn ids(&self) -> &[crate::stencil::ImageId] {
@@ -4773,7 +4791,7 @@ impl BandSession {
                 // the mask. Record it from the evaluation already stored.
                 seed_dynamic_decision(state, x.view(), config.force_tol);
             }
-            let oracle = Oracle::unbounded(interior_dof, |query: ArrayView1<f64>| {
+            let eval = |query: ArrayView1<f64>| {
                 let pinned = if config.dynamic.is_some() {
                     state.dynamic_run().pin(query)
                 } else {
@@ -4798,14 +4816,12 @@ impl BandSession {
                         (f64::INFINITY, Array1::zeros(interior_dof))
                     }
                 }
-            });
+            };
             let solver = match self.step_switch.as_mut() {
                 Some(switch) if refining => &mut switch.solver,
                 _ => &mut self.solver,
             };
-            let stepped = solver.step(&oracle, &mut x);
-            drop(oracle);
-            stepped
+            crate::solver_step_dyn(solver, interior_dof, &mut x, &eval)
         };
         // The surface error is the root cause of whatever the solver
         // did with an infinite energy and a zero gradient, so it
@@ -4952,31 +4968,28 @@ impl BandSession {
         let state = &self.state;
         state.take_error();
         state.rows.store(0, Ordering::Relaxed);
-        let oracle = Oracle::unbounded(interior_dof, |x: ArrayView1<f64>| {
-            match assemble_solid(
-                config,
-                state,
-                surface,
-                endpoint_first.view(),
-                endpoint_last.view(),
-                cell_first,
-                cell_last,
-                reference,
-                jacobian,
-                pressure,
-                x,
-            ) {
-                Ok((energy, force, _)) => (energy, -force),
-                Err(err) => {
-                    state.record_error(err);
-                    (f64::INFINITY, Array1::zeros(interior_dof))
-                }
+        let eval = |x: ArrayView1<f64>| match assemble_solid(
+            config,
+            state,
+            surface,
+            endpoint_first.view(),
+            endpoint_last.view(),
+            cell_first,
+            cell_last,
+            reference,
+            jacobian,
+            pressure,
+            x,
+        ) {
+            Ok((energy, force, _)) => (energy, -force),
+            Err(err) => {
+                state.record_error(err);
+                (f64::INFINITY, Array1::zeros(interior_dof))
             }
-        });
+        };
         let mut x = self.pack_interior();
         let before = x.clone();
-        let stepped = self.solver.step(&oracle, &mut x);
-        drop(oracle);
+        let stepped = crate::solver_step_dyn(&mut self.solver, interior_dof, &mut x, &eval);
         if let Some(err) = self.state.take_error() {
             // The solver cached the failed point's infinite energy and
             // zero force; the next step must evaluate the band again.
@@ -6046,16 +6059,14 @@ mod tests {
 
         let evaluated_start = AtomicBool::new(false);
         let expected_start = accepted.clone();
-        let oracle = Oracle::unbounded(accepted.len(), |x: ArrayView1<f64>| {
+        let eval = |x: ArrayView1<f64>| {
             if x == expected_start.view() {
                 evaluated_start.store(true, Ordering::Relaxed);
             }
             (1.0, Array1::from_elem(x.len(), 0.25))
-        });
+        };
         let mut trial = accepted;
-        session
-            .solver
-            .step(&oracle, &mut trial)
+        crate::solver_step_dyn(&mut session.solver, trial.len(), &mut trial, &eval)
             .expect("solver step after set_exp_precon");
         assert!(
             evaluated_start.load(Ordering::Relaxed),
@@ -6320,16 +6331,14 @@ mod tests {
 
         let asked = AtomicBool::new(false);
         let start = x.clone();
-        let oracle = Oracle::unbounded(start.len(), |query: ArrayView1<f64>| {
+        let eval = |query: ArrayView1<f64>| {
             if same_coords(query, start.view()) {
                 asked.store(true, Ordering::Relaxed);
             }
             (1.0, Array1::zeros(query.len()))
-        });
+        };
         let mut trial = start.clone();
-        session
-            .solver
-            .step(&oracle, &mut trial)
+        crate::solver_step_dyn(&mut session.solver, start.len(), &mut trial, &eval)
             .expect("solver step after clearing dynamic NEB");
         assert!(
             asked.load(Ordering::Relaxed),

@@ -1,0 +1,1 @@
+A configuration patch is bound-checked as a whole before any field is applied, and a zero descriptor damping, which selects OAS shrinkage, is accepted.

@@ -65,7 +65,10 @@ jobs:
           print(f"Cargo.toml     {cargo}", file=sys.stderr)
           print(f"pyproject.toml {python}", file=sys.stderr)
           if python != cargo or (tag and tag != f"v{cargo}"):
-              sys.exit("::error::the tag, Cargo.toml and pyproject.toml versions disagree")
+              print(
+                  "::error::the tag, Cargo.toml and pyproject.toml versions disagree"
+              )
+              sys.exit(1)
           print(cargo)
           PY
           )"
@@ -165,6 +168,9 @@ jobs:
         with:
           name: ${{ matrix.dist == 'sdist' && 'pypi-sdist' || format('pypi-wheels-{0}', matrix.os) }}
           path: dist
+      - name: Install Rust for the sdist build
+        if: matrix.dist == 'sdist'
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Install into a fresh venv and import rgsaddle
         shell: bash
         env:
