@@ -771,7 +771,15 @@ impl BandSession {
             .with_krylov_dim(config.krylov_dim)
             .with_force_tol(self.config.force_tol)
             .with_max_move(self.config.max_move)
-            .with_saddle_check(None);
+            .with_saddle_check(None)
+            .with_fire_variant(self.config.fire_variant);
+        // Rgmin keeps the historical opening step of 1. Another
+        // schedule opens the climbing refine at the band time step.
+        let mode_config = if self.config.fire_variant == rgmin::FireVariant::Rgmin {
+            mode_config
+        } else {
+            mode_config.with_time_step(self.config.time_step)
+        };
         let mut session = MinModeSession::new(mode_config, position, seed)?;
         if config.kind == MinModeKind::Lanczos {
             session.set_lanczos_rel_tol(Some(config.lanczos_rel_tol))?;

@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Zip};
-use rgmin::{Accept, Control, Method, Solver};
+use rgmin::{Accept, Control, FireVariant, Method, Solver};
 
 use crate::error::SaddleError;
 use crate::force::ForceGate;
@@ -333,13 +333,54 @@ pub struct MinModeConfig {
     /// [`MinModeSession::set_cg_translate`] that step has this global
     /// Euclidean norm, then is shortened so no atom moves farther.
     pub max_move: f64,
-    /// FIRE's opening time step for the translation, 1 by default. The
-    /// integrator's largest time step is 2.5 times this. With unit mass
+    /// FIRE's opening time step for the translation, 1 by default. On
+    /// [`MinModeConfig::fire_variant`] [`FireVariant::Rgmin`] the
+    /// largest time step is 2.5 times this. On
+    /// [`FireVariant::Guenole2020`] it is 10 times this, and a retreat
+    /// keeps that ceiling tied to this opening step. With unit mass
     /// the first move from rest is `F dt^2`, so the step has units of
     /// length over the square root of energy. The stalled-FIRE probe
     /// reads the stability bound `|λ| > 4 / dt^2` from it. L-BFGS does
     /// not read it.
     pub time_step: f64,
+    /// FIRE schedule of a FIRE translation.
+    ///
+    /// [`FireVariant::Rgmin`], the default, is the schedule a new solver
+    /// already uses. The stepper is [`rgmin::FireKind::V2`]: semi-implicit
+    /// Euler, and a half-step reads the force at the corrected point.
+    /// Bitzek, Koskinen, Gähler, Moseler, and Gumbsch, Phys. Rev. Lett. 97,
+    /// 170201 (2006), doi:10.1103/PhysRevLett.97.170201, give `n_min` 5,
+    /// `f_inc` 1.1, `f_dec` 0.5, `alpha` 0.1, and `f_alpha` 0.99. That
+    /// paper leaves the ceiling adjustable and estimates it near 10
+    /// molecular-dynamics steps. This solver's ceiling is 2.5 times the
+    /// opening step, the value [`rgmin::fire::FireState::new`] installs,
+    /// which is also the eOn session default.
+    /// [`FireVariant::Guenole2020`] is FIRE 2.0 as Guénolé, Nöhring, Vaid,
+    /// Houllé, Xie, Prakash, and Bitzek, Comput. Mater. Sci. 175, 109584
+    /// (2020), doi:10.1016/j.commatsci.2020.109584, Algorithm 2 and Table 1,
+    /// installed with [`rgmin::Solver::set_fire_preset`] so the kick uses
+    /// the force at the corrected point. Table 1 sets `N_delay` to 20. The
+    /// paper's test `i < N_delay` with `i` starting at 1 holds the opening
+    /// step for 19 steps. rgmin 1.4.0 holds it for the first 20 steps.
+    /// Holding it for 19 would also move the delay before the step grows,
+    /// so this solver keeps 20. The velocity mix takes both `(1 - alpha)`
+    /// and the norm from the kicked velocity. Algorithm 4 as printed in
+    /// arXiv:1908.02038v4 writes both from the velocity before the kick.
+    /// LAMMPS `src/min_fire.cpp` reads the norm before the kick and
+    /// applies `(1 - alpha)` to the kicked velocity, which is the split
+    /// `Solver::set_fire_mix_pre_kick` gives in rgmin 1.4.0. This crate
+    /// leaves that option off. A non-positive power evaluates the force
+    /// again. A retreat
+    /// starts the integrator from rest, so that delay runs again.
+    /// Construction leaves the default
+    /// unapplied, so a default search stays on the trajectory a new solver
+    /// builds. A retreat and [`MinModeSession::reset`] install the schedule
+    /// again at the step they write, with Table 1 still measured from
+    /// [`MinModeConfig::time_step`]. A schedule other than the default
+    /// needs FIRE 2.0. An index-k search with `k > 1` uses the same field.
+    /// [`FireVariant::Rgmin`] still opens that search at timestep 1. Any
+    /// other schedule opens it at [`MinModeConfig::time_step`].
+    pub fire_variant: FireVariant,
     /// Which rgmin stepper advances the assembled force.
     pub method: Method,
     /// Seed an empty translation from the mode curvature.
@@ -378,6 +419,7 @@ with_setters!(MinModeConfig {
     with_force_tol => force_tol: val f64,
     with_max_move => max_move: val f64,
     with_time_step => time_step: val f64,
+    with_fire_variant => fire_variant: val FireVariant,
     with_method => method: val Method,
     with_seed_curvature => seed_curvature: val bool,
     with_saddle_check => saddle_check: opt SaddleIndexCheck,
@@ -447,7 +489,8 @@ impl MinModeConfig {
         if let Some(artn) = &self.artn {
             validate_artn(self.kind, artn)?;
         }
-        crate::band::check_force_driven(&self.method)
+        crate::band::check_force_driven(&self.method)?;
+        crate::band::check_fire_variant(&self.method, self.fire_variant)
     }
 
     /// Enable the ART nouveau push--relax protocol.
@@ -472,6 +515,7 @@ impl Default for MinModeConfig {
             force_tol: 1e-3,
             max_move: 0.2,
             time_step: FIRE_OPENING_DT,
+            fire_variant: FireVariant::Rgmin,
             method: Method::fire(rgmin::FireKind::V2),
             seed_curvature: false,
             saddle_check: Some(SaddleIndexCheck::default()),
@@ -2006,6 +2050,7 @@ pub(crate) fn build_solver(
     istep: f64,
     highs: bool,
     lbfgs_guards: bool,
+    fire_variant: FireVariant,
 ) -> Solver {
     let control = Control::default()
         .with_maxiter(usize::MAX)
@@ -2016,6 +2061,7 @@ pub(crate) fn build_solver(
     // Per-atom cap over consecutive xyz triples (eOn maxAtomMotionApplied).
     // A non-positive max_move leaves the step uncapped.
     solver.set_atom_maxmove(max_move);
+    crate::band::install_fresh_fire(&mut solver, method, fire_variant);
     // The reflected force is the Householder translation of Goswami, Gunde,
     // and Jónsson, Front. Chem. 14, 1807063 (2026),
     // doi:10.3389/fchem.2026.1807063, Equation 3. It is not the gradient of
@@ -2059,6 +2105,7 @@ impl MinModeSession {
             config.time_step,
             false,
             lbfgs_guards,
+            config.fire_variant,
         );
         let fire_dt = config.time_step;
         Ok(Self {
@@ -2355,16 +2402,94 @@ impl MinModeSession {
         self.last_translated.as_ref().map(|force| force.view())
     }
 
-    /// Restart the FIRE translation integrator from rest with time step
-    /// `dt`; the other parameters are the integrator's defaults.
+    /// Restart the FIRE translation integrator from rest at `dt`.
+    ///
+    /// [`FireVariant::Rgmin`] writes the same parameters a session wrote
+    /// before a schedule could be chosen: the historical coefficient
+    /// table with `dt` and a ceiling of 2.5 times the opening step.
+    /// [`FireVariant::Guenole2020`] installs Table 1 from that opening
+    /// step, then sets the current step to `dt` without moving the
+    /// ceiling or the floor onto `dt`. The kick reads the force at the
+    /// corrected point.
     fn set_fire_dt(&mut self, dt: f64) -> Result<(), SaddleError> {
-        let config = rgmin::FireConfig::ase()
-            .with_dt(dt)
-            .with_dt_max(2.5 * self.config.time_step);
-        self.solver
-            .set_fire_config(config)
-            .map_err(|e| SaddleError::Solver(e.to_string()))?;
+        let opening = self.config.time_step;
+        match self.config.fire_variant {
+            FireVariant::Rgmin => {
+                self.solver
+                    .set_fire_config(
+                        rgmin::FireConfig::ase()
+                            .with_dt(dt)
+                            .with_dt_max(2.5 * opening),
+                    )
+                    .map_err(|err| SaddleError::Solver(err.to_string()))?;
+            }
+            FireVariant::Guenole2020 => {
+                // set_fire_config stores dt as dt_start and as the
+                // control step. The preset measures Table 1 from
+                // dt_start, so the opening step is written first. A
+                // later write moves the live step and restates the
+                // coefficients the write would replace. The floor stays
+                // at 0.02 times the opening step. The preset, not
+                // set_fire_variant, makes the kick read the force at
+                // the corrected point.
+                crate::band::reinstall_guenole(&mut self.solver, opening, dt)?;
+            }
+            other => {
+                // An unrecognized schedule keeps this solver's
+                // historical ceiling of 2.5 times the opening step. A
+                // second install would measure that ceiling from the
+                // short step, so this arm installs the schedule once.
+                self.solver.set_fire_variant(other);
+                self.solver
+                    .set_fire_config(
+                        rgmin::FireConfig::ase()
+                            .with_dt(dt)
+                            .with_dt_max(2.5 * opening),
+                    )
+                    .map_err(|err| SaddleError::Solver(err.to_string()))?;
+            }
+        }
         self.fire_dt = dt;
+        Ok(())
+    }
+
+    /// FIRE schedule stored on this search ([`MinModeConfig::fire_variant`]).
+    #[must_use]
+    pub fn fire_variant(&self) -> FireVariant {
+        self.config.fire_variant
+    }
+
+    /// Replace the FIRE schedule and reinstall it at the opening step.
+    ///
+    /// The same value again changes nothing. On FIRE the translation
+    /// restarts from rest at [`MinModeConfig::time_step`]. The mode, the
+    /// iteration count, and the saddle certificate stay.
+    ///
+    /// # Errors
+    ///
+    /// [`FireVariant::Rgmin`] is always accepted. Any other variant needs
+    /// FIRE 2.0 and is [`SaddleError::Invalid`] otherwise, with the
+    /// session unchanged. A solver that refuses the reinstall gives
+    /// [`SaddleError::Solver`], and the previous schedule stays recorded.
+    pub fn set_fire_variant(&mut self, variant: FireVariant) -> Result<(), SaddleError> {
+        crate::band::check_fire_variant(&self.config.method, variant)?;
+        if variant == self.config.fire_variant {
+            return Ok(());
+        }
+        let previous = self.config.fire_variant;
+        self.config.fire_variant = variant;
+        if matches!(self.config.method, Method::Fire { .. }) {
+            // Leaving another schedule drops its second integrator.
+            // The historical `Rgmin` write below does not, and a search
+            // that never left that schedule must not take this path.
+            if variant == FireVariant::Rgmin {
+                self.solver.set_fire_variant(FireVariant::Rgmin);
+            }
+            if let Err(err) = self.set_fire_dt(self.config.time_step) {
+                self.config.fire_variant = previous;
+                return Err(err);
+            }
+        }
         Ok(())
     }
 

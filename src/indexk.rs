@@ -433,15 +433,25 @@ impl IndexKSession {
             });
         }
         crate::band::check_force_driven(&config.search.method)?;
+        crate::band::check_fire_variant(&config.search.method, config.search.fire_variant)?;
         let negative_tol = config.negative_tol;
         let n = x.len();
+        // Rgmin keeps the historical opening step of 1, for any
+        // configured time step. Another schedule opens at
+        // MinModeConfig::time_step.
+        let opening = if config.search.fire_variant == rgmin::FireVariant::Rgmin {
+            1.0
+        } else {
+            config.search.time_step
+        };
         let solver = build_solver(
             &config.search.method,
             n,
             config.search.max_move,
-            1.0,
+            opening,
             false,
             true,
+            config.search.fire_variant,
         );
         let block = BlockSession {
             config,

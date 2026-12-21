@@ -19,8 +19,8 @@ use rgmin::{Exp, Method};
 
 use super::{
     BandConfig, BandMetrics, BandReport, BandSession, BandState, BandStatus, BandSurface,
-    MetricBuildId, build_solver, climb_target, evaluate_band, lock_guard, max_abs, metric_force,
-    min_mode, pin_fixed_rows, remove_net_translation, zero_fixed,
+    MetricBuildId, climb_target, evaluate_band, lock_guard, max_abs, metric_force, min_mode,
+    pin_fixed_rows, remove_net_translation, solver_at_adapted_step, zero_fixed,
 };
 use crate::error::SaddleError;
 use crate::reparam::{Reparametrization, reparametrize};
@@ -749,9 +749,7 @@ impl BandSession {
             } else {
                 self.config.method.clone()
             };
-            let mut stepped_cfg = self.config.clone();
-            stepped_cfg.time_step = dt_cur;
-            self.solver = build_solver(&stepped_cfg, &method, interior_dof);
+            self.solver = solver_at_adapted_step(&self.config, &method, interior_dof, dt_cur);
             self.solver.set_highs(self.highs);
         }
 
