@@ -78,6 +78,196 @@ from a single-source Cap'n Proto =RgDescConfig= wire message via
 The lighter =descriptor-core= Cargo feature enables the full descriptor-space
 engine without requiring Cap'n Proto.
 
+* Off-path climbing image in descriptor space
+
+The =descriptor-core= feature enables =descriptor_ocineb=.
+The =descriptor= feature includes =descriptor-core=.
+The module runs OCI-NEB on a descriptor-metric band.
+OCI-NEB is the off-path climbing image hand-off.
+Goswami, Gunde, and Jónsson introduced OCI-NEB.
+The paper is Frontiers in Chemistry, volume 14, article 1807063 (2026).
+The DOI is doi:10.3389/fchem.2026.1807063.
+=OcinebSession= shares the defaults of =trigger_factor=,
+=trigger_force=, =angle_tol=, =stability_count=,
+=max_mmf_steps=, and =restore_unhelpful=.
+=initial_threshold= floors at twice the force tolerance.
+=DescriptorOcinebConfig= defaults =force_tol= to 0.03 eV/Angstrom, so
+its floor is 0.06 eV/Angstrom.
+=OcinebConfig= uses the band default =force_tol= of 1e-3 eV/Angstrom, so
+its floor is 0.002 eV/Angstrom.
+
+=DescriptorOcinebSession::new= takes a band, a chart, and a config.
+The band is a =DescriptorBandSession=.
+Turn its climbing image on, or the session only takes band steps.
+The chart is a =DescriptorChart=.
+Give the chart the descriptor and frozen coordinates of that band.
+=new= does not inspect the band or the chart.
+The config is a =DescriptorOcinebConfig=.
+That struct is non-exhaustive.
+Build it from =Default= and the builders below.
+=trigger_force= is a public field and has no builder.
+Assign that field after =Default=.
+
+=Default= sets =minmode= to =MinModeConfig::default=.
+=trigger_factor= defaults to 0.31.
+=trigger_force= defaults to 0, in eV/Angstrom.
+=angle_tol= defaults to 0.85.
+=stability_count= defaults to 5.
+=max_mmf_steps= defaults to 1000.
+=force_tol= defaults to 0.03, in eV/Angstrom.
+=restore_unhelpful= defaults to false.
+
+=with_minmode= replaces =minmode=.
+The climb copies =minmode=.
+It then sets =force_tol= to the smallest positive =f64=.
+It sets =saddle_check= to none.
+Other controls on =minmode= are kept.
+=with_trigger_factor= sets the relative trigger.
+A value of 0 selects the absolute =trigger_force=.
+=with_angle_tol= sets the alignment floor.
+=with_stability_count= sets the stability latch.
+=with_max_mmf_steps= sets the climb budget per hand-off.
+=with_force_tol= sets the Cartesian tolerance, in eV/Angstrom.
+=with_restore_unhelpful= sets =restore_unhelpful=.
+
+=new= returns =SaddleError::Invalid= when a control is outside its
+domain.
+=trigger_factor= and =trigger_force= must be finite and non-negative.
+=angle_tol= must lie from =MIN_ALIGNMENT= minus 1e-4 through 1.
+=MIN_ALIGNMENT= is $1/\sqrt{2}$.
+=force_tol= must be finite and positive.
+=stability_count= must be non-negative.
+=max_mmf_steps= must be positive.
+
+=step= takes one band step, or one climb step when a climb is active.
+The first finite band force becomes the baseline.
+The first band step stores the hand-off threshold.
+=initial_threshold= reads that step's band force.
+One term is that force times =trigger_factor=.
+When =trigger_factor= is 0, one term is =trigger_force=.
+Otherwise that term is 0.
+One term is twice =force_tol=.
+The stored threshold is the largest of those three terms.
+Later band steps keep the stored threshold until a climb replaces it.
+The stability counter starts at 0.
+It increments when the climbing index matches the previous band step.
+A new index, or no climbing image, stores that index and sets the
+counter to 0.
+The counter is 0 on the first report of an index.
+A hand-off calls =should_trigger=, and the band step must not have
+converged.
+The counter must exceed =stability_count=.
+The climbing index must name an interior image.
+The band force must be strictly under the threshold.
+With the default 5, the counter first exceeds 5 on the seventh
+consecutive report that names the same index.
+The step that arms the climb still reports =OcinebPhase::Band=.
+The climb starts on the next step.
+
+The climb uses whitened coordinates of the pullback metric.
+=rgdesc= builds a basis of the constraint-free subspace.
+That basis is orthonormal in $G_{\lambda}$.
+The scale is the square root of the mean =metric_norm_sq= of the
+=z_basis= rows.
+The orthonormal basis is multiplied by that scale.
+The module notes call that scale the root of the mean metric eigenvalue.
+A length in the whitened coordinates is an Angstrom on average.
+The step limits in =MinModeConfig= keep their meaning.
+The position is $x = x_0 + E y$, with $E$ the scaled basis.
+The whitened gradient is $E^{\top} \nabla E$.
+The whitened Hessian is $E^{\top} H E$.
+Here $\nabla E$ is the Cartesian energy gradient.
+Sylvester's law keeps the inertia of the constraint-free Hessian.
+The climb therefore reaches the same saddles and the same Morse indices
+as a Cartesian climb.
+The steps are measured in the metric of the band.
+The tangent uses the metric inner product of the basis with one chord.
+That chord runs from the previous image to the next image.
+The product is then divided by the scale.
+The whitened climb excludes no mode.
+A frozen coordinate keeps the free Cartesian axes in the basis.
+With no frozen coordinate, that basis removes translations.
+A cell with a periodic axis does not remove rotations.
+
+Each climb step reads the force at the centre, before that step moves.
+The force is the largest absolute Cartesian component in the free
+subspace.
+The tolerance test runs before the alignment test.
+Negative curvature at or under =force_tol= converges even if alignment
+is low.
+=set_image= writes that centre onto the climbing image.
+Frozen coordinates stay in place, and the band solver is rebuilt.
+The status is =OcinebStatus::Converged=, and =fell_back= is false.
+Convergence does not change the threshold.
+
+Otherwise the climb returns to the band if any of three tests hit.
+One test is a curvature that is not negative.
+Another is an =alignment= below =angle_tol=.
+The last is a climb of =max_mmf_steps= steps.
+Climb threshold updates use the stored baseline, or the entry force when
+no baseline exists.
+A helpful exit has negative curvature and a lower force than the entry.
+It writes the centre and re-arms with =success_threshold=.
+The uncapped value is the new force times a factor.
+The factor is 1/2 plus 2/5 of the new force over the entry force.
+An entry force of 0 or less contributes 0 before the cap.
+The cap is =initial_threshold= with a zero absolute trigger.
+=fell_back= is true when curvature was not negative or alignment missed.
+A return caused only by the step cap leaves =fell_back= false.
+An unhelpful exit re-arms with =backoff_threshold=.
+Alpha is the measured alignment, clamped to the unit interval.
+The penalty is 1/2 plus 1/2 of alpha.
+The threshold is that baseline times =trigger_factor= times the penalty.
+It is at least twice =force_tol=.
+A curvature that is not negative still uses the measured alignment.
+An unhelpful exit can still have negative curvature.
+=restore_unhelpful= false writes the centre in that case.
+=restore_unhelpful= true keeps the entry image in that case.
+A curvature that is not negative keeps the entry image either way.
+Every hand-back sets the counter to 0 and clears the stored index.
+It also replaces the threshold.
+The next report that names an index starts a new streak at 0.
+
+=positions= is the band array, with shape =[n_images, 3 * n_atoms]=.
+=energies= come from the last band step.
+=phase= is =OcinebPhase::MinMode= during a climb.
+Otherwise =phase= is =OcinebPhase::Band=.
+This session does not report =OcinebPhase::Align=.
+=threshold= is the hand-off threshold in eV/Angstrom.
+It is absent before the first step.
+
+=run= calls =step= at least once.
+Another call needs =OcinebStatus::Running=.
+It also needs the step count to stay below =max_steps=.
+
+Each =step= returns a =DescriptorOcinebReport=.
+=phase= on the report is =OcinebPhase::Band= or =OcinebPhase::MinMode=.
+=status= is an =OcinebStatus=.
+=max_force= is the band force after a band step, in eV/Angstrom.
+On a climb step, =max_force= is the centre force above.
+=ci_index= is the climbing index, or none before one is armed.
+=iteration= counts steps taken by the session.
+=curvature= is the curvature along the mode, in the metric.
+=alignment= is the absolute cosine of the mode and the tangent.
+Both are =NaN= on a band step.
+=fell_back= records the hand-back above.
+=threshold= on the report is the current threshold.
+It is =NaN= before a threshold exists.
+
+A hand-off with no free coordinate returns =SaddleError::Invalid=.
+A pullback metric with no positive finite scale does the same.
+=enter= returns the =pullback_metric= error unchanged.
+That error is =SaddleError::Shape=, =SaddleError::NonFinite=, or
+=SaddleError::Invalid=.
+=new= does not check the chart.
+An =rgdesc= =DescError= from =metric_norm_sq=,
+=metric_orthonormal_basis=, or =metric_inner= maps to
+=SaddleError::Invalid=.
+A rejected minimum-mode config returns that error as well.
+=step= also returns errors from the band, the minimum-mode step, and the
+surface.
+No climb starts when this construction fails.
+
 * C ABI (ABI minor 76)
 
 From C or C++, either construct a band directly with the Cap'n-Proto-free
