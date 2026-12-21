@@ -28,7 +28,7 @@ extern "C" {
 #endif
 
 #define RGSADDLE_ABI_MAJOR 2u
-#define RGSADDLE_ABI_MINOR 77u
+#define RGSADDLE_ABI_MINOR 78u
 
 /**
  * Band config flags bit 0. When set, each evaluation calls the surface
@@ -525,6 +525,104 @@ rgsaddle_status_t rgsaddle_band_set_quickmin_variant(RgsaddleBand *band,
  */
 rgsaddle_status_t rgsaddle_band_set_time_step(RgsaddleBand *band,
                                               double time_step);
+
+/**
+ * FIRE schedule codes.
+ * RGSADDLE_FIRE_RGMIN is the integrator a new solver already uses.
+ * That stepper is semi-implicit Euler. Bitzek et al., Phys. Rev. Lett.
+ * 97, 170201 (2006), give n_min 5, f_inc 1.1, f_dec 0.5, alpha 0.1,
+ * and f_alpha 0.99. The ceiling a new solver installs is 2.5 times
+ * the opening step, which is also the eOn session default.
+ * RGSADDLE_FIRE_GUENOLE2020 is FIRE 2.0 of Guénolé et al., Comput.
+ * Mater. Sci. 175, 109584 (2020), Algorithm 2 and Table 1. A
+ * non-positive power steps back half a step, the force is read at the
+ * corrected point, and the kick uses that force. Table 1 sets N_delay
+ * to 20. The paper's test i < N_delay, with i starting at 1, holds the
+ * opening step for 19 steps. This solver holds it for the first 20.
+ * Holding it for 19 would also move the delay before the step grows.
+ * The velocity mix takes both (1 - alpha) and the norm from the kicked
+ * velocity. Algorithm 4 as printed in arXiv:1908.02038v4 writes both
+ * from the velocity before the kick. LAMMPS src/min_fire.cpp reads the
+ * norm before the kick and applies (1 - alpha) to the kicked velocity.
+ * This ABI exposes no such option.
+ * The schedule needs the FIRE 2.0 stepper. ABI minor 78.
+ */
+typedef enum {
+  /**
+   * Default schedule. Bitzek et al. give the five coefficients. The
+   * ceiling a new solver installs is 2.5 times the opening step, which
+   * is also the eOn session default.
+   */
+  RGSADDLE_FIRE_RGMIN = 0,
+  /** FIRE 2.0, Guénolé et al. 2020, Algorithm 2 and Table 1. The kick uses the force at the corrected point. */
+  RGSADDLE_FIRE_GUENOLE2020 = 1
+} rgsaddle_fire_variant_t;
+
+/**
+ * Select the FIRE schedule of a band.
+ * The same code again changes nothing.
+ * RGSADDLE_FIRE_RGMIN is always accepted.
+ * Any other known code needs the FIRE 2.0 stepper and otherwise returns
+ * RGSADDLE_INVALID_PARAMETER with the band unchanged.
+ * An unknown code returns that status too.
+ * The trust-region stepper returns that status for any code other than
+ * RGSADDLE_FIRE_RGMIN, and the band stays unchanged.
+ * A different accepted code rebuilds the optimizer the way
+ * rgsaddle_band_set_time_step does, which clears an armed climbing image.
+ * On one debug build against rgmin 1.4.0, a 9-image double-well band
+ * (force tolerance 1e-3, maximum move 0.1, climbing always on, saddle
+ * check off, min-mode off) took 43 steps and 352 rows on
+ * RGSADDLE_FIRE_RGMIN and 32 steps and 380 rows on
+ * RGSADDLE_FIRE_GUENOLE2020. The same band with the default min-mode
+ * refinement, the saddle check off, and climbing left at
+ * CiConfig::after(0.5) took 8 steps and 34 rows on both schedules.
+ * With climbing set to CiConfig::always() and that same min-mode
+ * refinement and saddle check, both schedules took 5 steps and 25
+ * rows. An 11-image Müller-Brown climbing band with CiConfig::always(),
+ * force tolerance 1e-3, maximum move 0.05, the saddle check off, and
+ * min-mode off converged in 1732 steps and 17084 rows on
+ * RGSADDLE_FIRE_RGMIN and in 4265 steps and 53480 rows on
+ * RGSADDLE_FIRE_GUENOLE2020. One Müller-Brown dimer took 47 steps and
+ * 123 force calls on RGSADDLE_FIRE_RGMIN and 35 steps and 127 force
+ * calls on RGSADDLE_FIRE_GUENOLE2020.
+ * A null band returns RGSADDLE_NULL_BAND. ABI minor 78.
+ */
+rgsaddle_status_t rgsaddle_band_set_fire_variant(RgsaddleBand *band,
+                                                 int32_t code);
+
+/**
+ * Write the band's FIRE schedule code.
+ * An unnamed schedule returns RGSADDLE_INVALID_PARAMETER and leaves
+ * `*out` unwritten.
+ * A null band returns RGSADDLE_NULL_BAND.
+ * A null out returns RGSADDLE_NULL_REPORT. ABI minor 78.
+ */
+rgsaddle_status_t rgsaddle_band_fire_variant(const RgsaddleBand *band,
+                                             int32_t *out);
+
+/**
+ * Select the FIRE schedule of a minimum-mode search.
+ * The same code again changes nothing.
+ * RGSADDLE_FIRE_RGMIN is always accepted.
+ * Any other known code needs the FIRE 2.0 stepper and otherwise returns
+ * RGSADDLE_INVALID_PARAMETER with the search unchanged.
+ * An unknown code returns that status too.
+ * A different code restarts the FIRE translation at its opening step.
+ * The mode and the iteration count stay.
+ * A null session returns RGSADDLE_NULL_SESSION. ABI minor 78.
+ */
+rgsaddle_status_t rgsaddle_minmode_set_fire_variant(RgsaddleMinMode *session,
+                                                    int32_t code);
+
+/**
+ * Write the minimum-mode search's FIRE schedule code.
+ * An unnamed schedule returns RGSADDLE_INVALID_PARAMETER and leaves
+ * `*out` unwritten.
+ * A null session returns RGSADDLE_NULL_SESSION.
+ * A null out returns RGSADDLE_NULL_REPORT. ABI minor 78.
+ */
+rgsaddle_status_t rgsaddle_minmode_fire_variant(const RgsaddleMinMode *session,
+                                                int32_t *out);
 
 /** Copy the band's cells out (n_images * 9 doubles). ABI minor 16. */
 rgsaddle_status_t rgsaddle_band_cells(const RgsaddleBand *band, double *out);

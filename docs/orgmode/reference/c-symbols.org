@@ -21,6 +21,10 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_band_step_solid=. Purpose: One optimizer step of a band from rgsaddle_band_create_solid: atoms and interior cells move together, endpoint cells stay. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_band_set_quickmin_variant=. Purpose: Select the quick-min variant of a band made with RGSADDLE_METHOD_QUICKMIN; the velocity and time step restart. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_band_set_time_step=. Purpose: Initial time step of FIRE and quick-min (rgmin Control::istep, 1 at create); RGSADDLE_QUICKMIN_EON keeps it fixed. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_band_set_fire_variant=. Purpose: Select the FIRE schedule of a band. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_band_fire_variant=. Purpose: Write the band's FIRE schedule code. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_minmode_set_fire_variant=. Purpose: Select the FIRE schedule of a minimum-mode search. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_minmode_fire_variant=. Purpose: Write the minimum-mode search's FIRE schedule code. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_band_cells=. Purpose: Copy the band's cells out (n_images * 9 doubles). Parameters: the declaration. Units: the caller's.
 - =rgsaddle_band_solid_jacobian=. Purpose: The fixed Jacobian J = (V/N)^(1/3) sqrt(N) weight, V the mean endpoint volume: the length unit of the cell block. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_band_step=. Purpose: One optimizer step over the assembled band force. Parameters: the declaration. Units: the caller's.
@@ -279,6 +283,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_report_t=. Purpose: One step's report.
 - =rgsaddle_solid_surface_request_t=. Purpose: Surface request of a solid-state band, ABI minor 16.
 - =rgsaddle_quickmin_t=. Purpose: Quick-min variants (rgmin QuickMinOptions).
+- =rgsaddle_fire_variant_t=. Purpose: FIRE schedule codes.
 - =rgsaddle_minmode_config_t=. Purpose: Minimum-mode configuration.
 - =rgsaddle_artn_config_t=. Purpose: ART nouveau protocol controls, ABI minor 43.
 - =rgsaddle_pafi_config_t=. Purpose: PAFI configuration.
@@ -426,6 +431,8 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =RGSADDLE_QUICKMIN_RGMIN=. Purpose: Enumerator of =rgsaddle_quickmin_t=.
 - =RGSADDLE_QUICKMIN_EON=. Purpose: Enumerator of =rgsaddle_quickmin_t=.
 - =RGSADDLE_QUICKMIN_PER_ATOM=. Purpose: Enumerator of =rgsaddle_quickmin_t=.
+- =RGSADDLE_FIRE_RGMIN=. Purpose: Enumerator of =rgsaddle_fire_variant_t=.
+- =RGSADDLE_FIRE_GUENOLE2020=. Purpose: Enumerator of =rgsaddle_fire_variant_t=.
 - =RGSADDLE_OHTST_INTEGRATOR_BAOAB=. Purpose: Enumerator of =rgsaddle_ohtst_integrator_t=.
 - =RGSADDLE_OHTST_INTEGRATOR_GHMC=. Purpose: Enumerator of =rgsaddle_ohtst_integrator_t=.
 - =RGSADDLE_OHTST_COUNT_FINAL=. Purpose: Enumerator of =rgsaddle_ohtst_counting_t=.
