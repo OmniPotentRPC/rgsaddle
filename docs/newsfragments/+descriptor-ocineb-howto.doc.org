@@ -1,0 +1,2 @@
+The descriptor band how-to documents =descriptor_ocineb=, the off-path climbing image in descriptor space.
+It gives the defaults and domains of =DescriptorOcinebConfig=, the hand-off and hand-back thresholds of =DescriptorOcinebSession=, the fields of =DescriptorOcinebReport=, and the errors.
