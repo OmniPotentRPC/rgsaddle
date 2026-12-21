@@ -83,7 +83,7 @@ engine without requiring Cap'n Proto.
 The =descriptor-core= feature enables =descriptor_ocineb=.
 The =descriptor= feature includes =descriptor-core=.
 The module runs OCI-NEB on a descriptor-metric band.
-OCI-NEB is the off-path climbing image hand-off.
+OCI-NEB is the off-path climbing image nudged elastic band.
 Goswami, Gunde, and Jónsson introduced OCI-NEB.
 The paper is Frontiers in Chemistry, volume 14, article 1807063 (2026).
 The DOI is doi:10.3389/fchem.2026.1807063.
@@ -119,11 +119,12 @@ Assign that field after =Default=.
 
 =with_minmode= replaces =minmode=.
 The climb copies =minmode=.
-It then sets =force_tol= to the smallest positive =f64=.
+It then sets =force_tol= to =f64::MIN_POSITIVE=, the smallest positive
+normal =f64=.
 It sets =saddle_check= to none.
 Other controls on =minmode= are kept.
 =with_trigger_factor= sets the relative trigger.
-A value of 0 selects the absolute =trigger_force=.
+A value of 0 lets the first threshold use the absolute =trigger_force=.
 =with_angle_tol= sets the alignment floor.
 =with_stability_count= sets the stability latch.
 =with_max_mmf_steps= sets the climb budget per hand-off.
@@ -148,7 +149,7 @@ When =trigger_factor= is 0, one term is =trigger_force=.
 Otherwise that term is 0.
 One term is twice =force_tol=.
 The stored threshold is the largest of those three terms.
-Later band steps keep the stored threshold until a climb replaces it.
+Later band steps keep the stored threshold until a hand-back replaces it.
 The stability counter starts at 0.
 It increments when the climbing index matches the previous band step.
 A new index, or no climbing image, stores that index and sets the
@@ -188,6 +189,10 @@ The whitened climb excludes no mode.
 A frozen coordinate keeps the free Cartesian axes in the basis.
 With no frozen coordinate, that basis removes translations.
 A cell with a periodic axis does not remove rotations.
+With no periodic axis and at least two atoms, it also removes the rigid
+rotations about the centroid.
+A rotation that vanishes, as about the axis of a linear molecule, is
+dropped.
 
 Each climb step reads the force at the centre, before that step moves.
 The force is the largest absolute Cartesian component in the free
@@ -230,7 +235,9 @@ The next report that names an index starts a new streak at 0.
 
 =positions= is the band array, with shape =[n_images, 3 * n_atoms]=.
 =energies= come from the last band step.
-=phase= is =OcinebPhase::MinMode= during a climb.
+=phase= is the solver the next =step= runs.
+It is =OcinebPhase::MinMode= from the step that arms a climb until the
+climb ends.
 Otherwise =phase= is =OcinebPhase::Band=.
 This session does not report =OcinebPhase::Align=.
 =threshold= is the hand-off threshold in eV/Angstrom.
