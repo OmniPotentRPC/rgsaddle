@@ -18,7 +18,7 @@ Machine-readable snapshot (including longitudinal history): [[https://rgsaddle.r
      - Value
      - Scope
    * - **Total Downloads**
-     - **15,373**
+     - **16,332**
      - crates.io + PyPI + GitHub + Zenodo
    * - **GitHub Community**
      - **2 stars | 1 forks**
@@ -27,23 +27,23 @@ Machine-readable snapshot (including longitudinal history): [[https://rgsaddle.r
      - **0**
      - 1 tracked DOI(s)
    * - **Docs Traffic (30d)**
-     - **252 views**
-     - 97 visitor-days (Antics)
+     - **410 views**
+     - 142 visitor-days (Antics)
 
 .. figure:: /_static/adoption_summary.svg
    :alt: Bar chart of rgsaddle cumulative downloads by distribution channel
    :align: center
    :width: 100%
 
-   Cumulative tracked downloads as of 2026-12-18 UTC (updated weekly via GitHub Actions).
+   Cumulative tracked downloads as of 2026-12-21 UTC (updated weekly via GitHub Actions).
 #+end_export
 
 * Package Registries & Releases
 
 | Channel | Package / Artifact | Latest | Total Downloads | Recent / Notes |
 |---------+--------------------+--------+-----------------+----------------|
-| [[https://crates.io/crates/rgsaddle][crates.io]] | =rgsaddle= | =1.1.1= | 9,481 | 9,468 (90d), 14 versions |
-| [[https://pypi.org/project/rgsaddle/][PyPI]] | =rgsaddle= | =1.2.3= | 5,889 | 5,889 (30d), 8 releases |
+| [[https://crates.io/crates/rgsaddle][crates.io]] | =rgsaddle= | =2.0.0= | 9,713 | 9,696 (90d), 15 versions |
+| [[https://pypi.org/project/rgsaddle/][PyPI]] | =rgsaddle= | =2.0.0= | 6,616 | 6,616 (30d), 9 releases |
 | [[https://github.com/OmniPotentRPC/rgsaddle/releases][GitHub Releases]] | =Release assets & installers= | =v1.1.1= | 0 | 4 tagged releases |
 
 * Scholarly Impact & Reproducibility Archives
@@ -59,18 +59,18 @@ Documentation pages on =rgsaddle.rgoswami.me= use cookieless, privacy-respecting
 
 | Metric (30d snapshot) | Count |
 |---+---|
-| Visitor-days | 97 |
-| Pageviews | 252 |
+| Visitor-days | 142 |
+| Pageviews | 410 |
 
 | Top Documentation Pages | Visitor-days | Pageviews |
 |---+---+---|
-| =Crawler= | 57 | 165 |
-| =/= | 17 | 35 |
-| =/howto.html= | 7 | 15 |
-| =/getting-started.html= | 7 | 14 |
-| =/contributing/index.html= | 5 | 12 |
+| =Crawler= | 87 | 294 |
+| =/= | 18 | 37 |
+| =/howto.html= | 8 | 17 |
+| =/getting-started.html= | 8 | 16 |
+| =/contributing/index.html= | 6 | 13 |
 
 * Updating These Statistics
 
 This page and =docs/source/_static/stats.json= are regenerated automatically each week by =.github/workflows/update_stats.yml= using =TurtleTech-ehf/meerkat=.
-Last updated: *2026-12-18T10:46:27Z*.
+Last updated: *2026-12-21T14:44:57Z*.
