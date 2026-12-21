@@ -1180,6 +1180,16 @@ std::int32_t reparam_code(const std::string &scheme) {
   throw nb::value_error("scheme must be linear, not-a-knot, or spline");
 }
 
+std::int32_t fire_variant_code(const std::string &name) {
+  if (name == "rgmin") {
+    return RGSADDLE_FIRE_RGMIN;
+  }
+  if (name == "guenole2020") {
+    return RGSADDLE_FIRE_GUENOLE2020;
+  }
+  throw nb::value_error("fire_variant must be rgmin or guenole2020");
+}
+
 std::int32_t band_method_code(const std::string &method) {
   if (method == "fire") {
     return RGSADDLE_METHOD_FIRE;
@@ -1524,9 +1534,17 @@ double trust_update_py(double radius, double predicted, double actual, double st
 
 PyMinMode make_minmode(Vector x, Vector mode, const std::string &kind, double dr, double force_tol,
                        double max_move, double rotation_tol, std::int64_t max_rotations,
-                       std::int64_t krylov_dim, double rotation_stop_length) {
+                       std::int64_t krylov_dim, double rotation_stop_length, const std::string &method,
+                       const std::string &fire_variant) {
   if (x.shape(0) <= 0 || x.shape(0) % 3 != 0 || x.shape(0) != mode.shape(0)) {
     throw nb::value_error("position and mode must share a positive multiple of three");
+  }
+  if (method != "lbfgs" && method != "fire") {
+    throw nb::value_error("method must be lbfgs or fire");
+  }
+  const auto fcode = fire_variant_code(fire_variant);
+  if (fcode != RGSADDLE_FIRE_RGMIN && method != "fire") {
+    throw nb::value_error("fire_variant other than rgmin needs method='fire'");
   }
   rgsaddle_minmode_config_t config{};
   config.version.major = RGSADDLE_ABI_MAJOR;
@@ -1535,7 +1553,7 @@ PyMinMode make_minmode(Vector x, Vector mode, const std::string &kind, double dr
   if (kind != "dimer" && kind != "lanczos") {
     throw nb::value_error("kind must be dimer or lanczos");
   }
-  config.method = RGSADDLE_METHOD_LBFGS;
+  config.method = method == "fire" ? RGSADDLE_METHOD_FIRE : RGSADDLE_METHOD_LBFGS;
   config.dr = dr;
   config.rotation_tol = rotation_tol;
   config.max_rotations = max_rotations;
@@ -1551,6 +1569,12 @@ PyMinMode make_minmode(Vector x, Vector mode, const std::string &kind, double dr
   }
   if (rgsaddle_minmode_set_rotation_stop_length(out.handle, rotation_stop_length) != RGSADDLE_OK) {
     throw nb::value_error("rotation_stop_length must be finite and non-negative");
+  }
+  if (fcode != RGSADDLE_FIRE_RGMIN) {
+    const auto st = rgsaddle_minmode_set_fire_variant(out.handle, fcode);
+    if (st != RGSADDLE_OK) {
+      status_error(st);
+    }
   }
   return out;
 }
@@ -1667,7 +1691,8 @@ PyBand make_band_session(Matrix positions, double k, bool climb, double ci_after
                          const std::string &tangent, const std::string &method,
                          std::int64_t memory, double force_tol, double max_move, double time_step,
                          bool remove_translation, bool min_mode, bool string_mode,
-                         const std::string &reparametrization, nb::handle cell, nb::handle fixed) {
+                         const std::string &reparametrization, nb::handle cell, nb::handle fixed,
+                         const std::string &fire_variant) {
   if (positions.shape(0) < 3 || positions.shape(1) <= 0 || positions.shape(1) % 3 != 0) {
     throw nb::value_error("positions must be (images >= 3, 3N)");
   }
@@ -1676,6 +1701,10 @@ PyBand make_band_session(Matrix positions, double k, bool climb, double ci_after
   }
   const auto scheme = reparam_code(reparametrization);
   const auto mcode = band_method_code(method);
+  const auto fcode = fire_variant_code(fire_variant);
+  if (fcode != RGSADDLE_FIRE_RGMIN && mcode != RGSADDLE_METHOD_FIRE) {
+    throw nb::value_error("fire_variant other than rgmin needs method='fire'");
+  }
   const auto pcode = projection_code(projection);
   std::vector<double> box;
   if (!cell.is_none()) {
@@ -1743,6 +1772,12 @@ PyBand make_band_session(Matrix positions, double k, bool climb, double ci_after
   }
   if (!mask.empty()) {
     const auto st = rgsaddle_band_set_fixed_atoms(out.handle, mask.data(), n_atoms);
+    if (st != RGSADDLE_OK) {
+      status_error(st);
+    }
+  }
+  if (fcode != RGSADDLE_FIRE_RGMIN) {
+    const auto st = rgsaddle_band_set_fire_variant(out.handle, fcode);
     if (st != RGSADDLE_OK) {
       status_error(st);
     }
@@ -2710,17 +2745,21 @@ NB_MODULE(_core, m) {
           "__init__",
           [](PyMinMode *self, Vector x, Vector mode, const std::string &kind, double dr, double force_tol,
              double max_move, double rotation_tol, std::int64_t max_rotations, std::int64_t krylov_dim,
-             double rotation_stop_length) {
+             double rotation_stop_length, const std::string &method, const std::string &fire_variant) {
             new (self) PyMinMode(make_minmode(x, mode, kind, dr, force_tol, max_move, rotation_tol,
-                                              max_rotations, krylov_dim, rotation_stop_length));
+                                              max_rotations, krylov_dim, rotation_stop_length, method,
+                                              fire_variant));
           },
           nb::arg("x").noconvert(), nb::arg("mode").noconvert(), nb::arg("kind") = "dimer",
           nb::arg("dr") = 1e-3, nb::arg("force_tol") = 1e-3, nb::arg("max_move") = 0.2,
           nb::arg("rotation_tol") = 1e-4, nb::arg("max_rotations") = 20, nb::arg("krylov_dim") = 12,
-          nb::arg("rotation_stop_length") = 0.0,
-          "Dimer or Lanczos minimum-mode session translated by L-BFGS. Lengths are the caller's. A positive "
-          "rotation_stop_length stops a rotation once |C| * rotation_stop_length * |sin w| is "
-          "at most force_tol (Kastner and Sherwood 2008); 0 turns that stop off.")
+          nb::arg("rotation_stop_length") = 0.0, nb::arg("method") = "lbfgs",
+          nb::arg("fire_variant") = "rgmin",
+          "Dimer or Lanczos minimum-mode session. method is lbfgs (default) or fire. "
+          "fire_variant is rgmin (default) or guenole2020, and guenole2020 needs method='fire'. "
+          "Lengths are the caller's. A positive rotation_stop_length stops a rotation once "
+          "|C| * rotation_stop_length * |sin w| is at most force_tol (Kastner and Sherwood 2008); "
+          "0 turns that stop off.")
       .def(
           "estimate",
           [](PyMinMode &self, nb::callable fn) {
@@ -2796,11 +2835,12 @@ NB_MODULE(_core, m) {
              double ci_after_rel, const std::string &projection, const std::string &tangent,
              const std::string &method, std::int64_t memory, double force_tol, double max_move,
              double time_step, bool remove_translation, bool min_mode, bool string,
-             const std::string &reparametrization, nb::handle cell, nb::handle fixed) {
+             const std::string &reparametrization, nb::handle cell, nb::handle fixed,
+             const std::string &fire_variant) {
             new (self) PyBand(make_band_session(
                 positions, k, climb, ci_after, ci_after_rel, projection, tangent, method, memory,
                 force_tol, max_move, time_step, remove_translation, min_mode, string,
-                reparametrization, cell, fixed));
+                reparametrization, cell, fixed, fire_variant));
           },
           nb::arg("positions").noconvert(), nb::arg("k") = 5.0, nb::arg("climb") = true,
           nb::arg("ci_after") = 0.5, nb::arg("ci_after_rel") = 0.0,
@@ -2810,10 +2850,12 @@ NB_MODULE(_core, m) {
           nb::arg("remove_translation") = true, nb::arg("min_mode") = false,
           nb::arg("string") = false, nb::arg("reparametrization") = "not-a-knot",
           nb::arg("cell") = nb::none(), nb::arg("fixed") = nb::none(),
+          nb::arg("fire_variant") = "rgmin",
           "Stepping band session for NEB and the simplified string method (E, Ren and "
           "Vanden-Eijnden 2007). positions is (n_images >= 3, 3N). string=True evolves "
           "interior images under the full potential force and reparametrizes to equal arc "
-          "length on 'not-a-knot' (or 'spline') or 'linear', anchoring an armed climbing image.")
+          "length on 'not-a-knot' (or 'spline') or 'linear', anchoring an armed climbing image. "
+          "fire_variant is rgmin (default) or guenole2020, and guenole2020 needs method='fire'.")
       .def(
           "step",
           [](PyBand &self, nb::callable fn) {
