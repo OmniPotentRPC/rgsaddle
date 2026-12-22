@@ -5,7 +5,11 @@ All notable changes to rgsaddle since 0.3.2 are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.1.0] - 2026-12-20
+## [2.1.0] - 2026-12-22
+
+### Documentation
+
+- The descriptor band how-to documents `descriptor_ocineb`, the off-path climbing image in descriptor space. It gives the defaults and domains of `DescriptorOcinebConfig`, the hand-off and hand-back thresholds of `DescriptorOcinebSession`, the fields of `DescriptorOcinebReport`, and the errors.
 
 ### Changed
 

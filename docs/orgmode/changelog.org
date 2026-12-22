@@ -3,7 +3,12 @@
 
 # towncrier release notes start
 
-* 2.1.0 (2026-12-20)
+* 2.1.0 (2026-12-22)
+
+** Documentation
+
+- The descriptor band how-to documents =descriptor_ocineb=, the off-path climbing image in descriptor space.
+  It gives the defaults and domains of =DescriptorOcinebConfig=, the hand-off and hand-back thresholds of =DescriptorOcinebSession=, the fields of =DescriptorOcinebReport=, and the errors.
 
 ** Changed
 
