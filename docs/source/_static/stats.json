@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_utc": "2026-12-18T10:46:27Z",
+  "updated_utc": "2026-12-21T14:44:57Z",
   "project": {
     "name": "rgsaddle",
     "slug": "rgsaddle",
@@ -10,27 +10,27 @@
   "crates": {
     "rgsaddle": {
       "name": "rgsaddle",
-      "latest_version": "1.1.1",
-      "downloads": 9481,
-      "recent_downloads": 9468,
-      "versions": 14,
+      "latest_version": "2.0.0",
+      "downloads": 9713,
+      "recent_downloads": 9696,
+      "versions": 15,
       "url": "https://crates.io/crates/rgsaddle",
       "status": "ok",
-      "fetched_at": "2026-12-18T10:46:27Z"
+      "fetched_at": "2026-12-21T14:44:57Z"
     }
   },
   "pypi": {
     "rgsaddle": {
       "name": "rgsaddle",
       "url": "https://pypi.org/project/rgsaddle/",
-      "latest_version": "1.2.3",
-      "releases": 8,
-      "last_day": 1566,
-      "last_week": 2210,
-      "last_month": 5889,
-      "downloads": 5889,
+      "latest_version": "2.0.0",
+      "releases": 9,
+      "last_day": 130,
+      "last_week": 2713,
+      "last_month": 6616,
+      "downloads": 6616,
       "status": "ok",
-      "fetched_at": "2026-12-18T10:46:27Z"
+      "fetched_at": "2026-12-21T14:44:57Z"
     }
   },
   "conda_forge": {},
@@ -42,13 +42,13 @@
     "stars": 2,
     "forks": 1,
     "watchers": 0,
-    "open_issues": 26,
+    "open_issues": 27,
     "release_count": 4,
     "latest_tag": "v1.1.1",
     "release_downloads": 0,
     "contributors": 1,
     "status": "ok",
-    "fetched_at": "2026-12-18T10:46:27Z"
+    "fetched_at": "2026-12-21T14:44:57Z"
   },
   "scholarly": {
     "works": [
@@ -61,7 +61,7 @@
         "openalex_citations": 0,
         "citations": 0,
         "status": "ok",
-        "fetched_at": "2026-12-18T10:46:27Z"
+        "fetched_at": "2026-12-21T14:44:57Z"
       }
     ],
     "zenodo": [
@@ -72,15 +72,15 @@
         "note": "all versions",
         "unique_downloads": 3,
         "unique_views": 27,
-        "status": "ok",
-        "fetched_at": "2026-12-18T10:46:27Z"
+        "status": "cached",
+        "fetched_at": "2026-12-21T14:44:57Z"
       }
     ],
     "total_citations": 0,
     "zenodo_downloads": 3,
     "zenodo_views": 27,
     "status": "ok",
-    "fetched_at": "2026-12-18T10:46:27Z"
+    "fetched_at": "2026-12-21T14:44:57Z"
   },
   "antics": {
     "mode": "share",
@@ -89,82 +89,92 @@
     "domain": "rgsaddle.rgoswami.me",
     "dashboard_url": "https://antics.turtletech.us/share/1e1687a4-78fc-4b90-9845-9ed91ef4b99f",
     "title": "rgsaddle documentation",
-    "visitor_days": 97,
-    "pageviews": 252,
+    "visitor_days": 142,
+    "pageviews": 410,
     "top_pages": [
       {
         "label": "Crawler",
-        "visitors": 57,
-        "pageviews": 165
+        "visitors": 87,
+        "pageviews": 294
       },
       {
         "label": "/",
-        "visitors": 17,
-        "pageviews": 35
+        "visitors": 18,
+        "pageviews": 37
       },
       {
         "label": "/howto.html",
-        "visitors": 7,
-        "pageviews": 15
+        "visitors": 8,
+        "pageviews": 17
       },
       {
         "label": "/getting-started.html",
-        "visitors": 7,
-        "pageviews": 14
+        "visitors": 8,
+        "pageviews": 16
       },
       {
         "label": "/contributing/index.html",
-        "visitors": 5,
-        "pageviews": 12
+        "visitors": 6,
+        "pageviews": 13
       }
     ],
     "top_sources": [
       {
         "label": "Direct",
-        "visitors": 95,
-        "pageviews": 243
+        "visitors": 138,
+        "pageviews": 399
       },
       {
         "label": "bing.com",
         "visitors": 3,
         "pageviews": 28
+      },
+      {
+        "label": "www.google.com",
+        "visitors": 1,
+        "pageviews": 2
+      },
+      {
+        "label": "www.aocr.org",
+        "visitors": 1,
+        "pageviews": 2
       }
     ],
     "top_countries": [
       {
         "label": "US",
-        "visitors": 54,
-        "pageviews": 151
+        "visitors": 60,
+        "pageviews": 162
       },
       {
         "label": "CN",
-        "visitors": 18,
-        "pageviews": 77
+        "visitors": 32,
+        "pageviews": 101
+      },
+      {
+        "label": "BE",
+        "visitors": 1,
+        "pageviews": 85
       },
       {
         "label": "SG",
-        "visitors": 8,
-        "pageviews": 16
+        "visitors": 27,
+        "pageviews": 49
       },
       {
         "label": "HK",
         "visitors": 7,
         "pageviews": 13
-      },
-      {
-        "label": "MX",
-        "visitors": 2,
-        "pageviews": 4
       }
     ],
     "status": "ok",
-    "fetched_at": "2026-12-18T10:46:27Z"
+    "fetched_at": "2026-12-21T14:44:57Z"
   },
   "ecosystems": [],
   "totals": {
-    "all_downloads": 15373,
-    "crates_downloads": 9481,
-    "pypi_downloads": 5889,
+    "all_downloads": 16332,
+    "crates_downloads": 9713,
+    "pypi_downloads": 6616,
     "conda_forge_downloads": 0,
     "github_release_downloads": 0,
     "zenodo_downloads": 3,
@@ -182,6 +192,18 @@
       "citations": 0,
       "antics_visitor_days": 97,
       "antics_pageviews": 252
+    },
+    {
+      "date": "2026-12-21",
+      "all_downloads": 16332,
+      "crates_downloads": 9713,
+      "pypi_downloads": 6616,
+      "conda_forge_downloads": 0,
+      "github_releases": 0,
+      "github_stars": 2,
+      "citations": 0,
+      "antics_visitor_days": 142,
+      "antics_pageviews": 410
     }
   ]
 }
