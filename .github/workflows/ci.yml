@@ -31,6 +31,7 @@ jobs:
       # builds the library for the test harness only, so build it first.
       - name: Build the C ABI library
         run: cargo build --features capi --verbose
+      - uses: ./.github/actions/rgflux
       - name: Test
         run: cargo test --features capi --verbose
       - name: Clippy
@@ -218,5 +219,6 @@ jobs:
         run: cargo clippy --locked --all-targets --features capi,verify -- -D warnings
       - name: Build the C ABI library
         run: cargo build --locked --features capi
+      - uses: ./.github/actions/rgflux
       - name: Test
         run: cargo test --locked --features capi

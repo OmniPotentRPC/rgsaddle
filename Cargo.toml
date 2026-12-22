@@ -19,8 +19,8 @@ crate-type = ["lib", "cdylib", "staticlib"]
 
 [features]
 default = ["faer"]
-# The C header declares the OH-TST handle.
-capi = ["ohtst", "eindir-core/capi"]
+# The PAFI, OH-TST and lambda integration entries load librgflux at run time.
+capi = ["ohtst", "dep:libloading", "eindir-core/capi"]
 par = ["rgmin/par"]
 highs = ["rgmin/highs"]
 ohtst = []

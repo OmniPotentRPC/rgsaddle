@@ -1,6 +1,6 @@
-/* Link the four hyperplane entry points. They are declared for every
- * build. Without the ohtst feature, creation returns NULL, free is a
- * no-op, integration fails, and the observable name is unchanged. */
+/* Link the four hyperplane entry points. Null arguments are refused
+ * whether or not an rgflux library is found, a null sampler is freed as a
+ * no-op, and the observable name needs no library. */
 #include "rgsaddle.h"
 
 #include <stdio.h>

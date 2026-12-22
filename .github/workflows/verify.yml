@@ -225,5 +225,6 @@ jobs:
         run: cargo clippy --features capi,verify --all-targets -- -D warnings
       - name: Build the C ABI library
         run: cargo build --features capi,verify
+      - uses: ./.github/actions/rgflux
       - name: Test
         run: cargo test --features capi,verify
