@@ -12,7 +12,6 @@ cxx-compiler = "*"
 
 [tasks]
 test = "cargo test --locked --features capi"
-test-ohtst = "cargo test --locked --features capi,ohtst"
 clippy = "cargo clippy --locked --features capi --all-targets -- -D warnings"
 fmt-check = "cargo fmt --all -- --check"
 
