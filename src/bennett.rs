@@ -204,6 +204,13 @@ pub fn bennett_chandler<S: PointSurface>(
         ));
     }
     let tangent = &tangent / tangent_norm;
+    if !reference.iter().all(|value| value.is_finite())
+        || starts
+            .iter()
+            .any(|start| !start.iter().all(|value| value.is_finite()))
+    {
+        return Err(SaddleError::NonFinite("Bennett-Chandler coordinates"));
+    }
     let n_record = config.steps.div_ceil(config.record_every);
     if config.plateau_record >= n_record {
         return Err(SaddleError::Invalid(
@@ -242,8 +249,15 @@ pub fn bennett_chandler<S: PointSurface>(
             x = &x + &(&velocity * (0.5 * config.time_step));
             force = force_of(surface, x.view())?;
             velocity = &velocity + &(&force * half);
-            if (step + 1).is_multiple_of(config.record_every) {
-                let record = (step + 1) / config.record_every - 1;
+            let step_no = step + 1;
+            let record = if step_no.is_multiple_of(config.record_every) {
+                Some(step_no / config.record_every - 1)
+            } else if step_no == config.steps {
+                Some(n_record - 1)
+            } else {
+                None
+            };
+            if let Some(record) = record {
                 let coordinate = (&x - &reference).dot(&tangent);
                 side[shot][record] = if coordinate > 0.0 { 1.0 } else { 0.0 };
             }
@@ -266,7 +280,12 @@ pub fn bennett_chandler<S: PointSurface>(
             }
         }
         kappa_of_t.push(numer / denom);
-        time.push((record + 1) as f64 * config.record_every as f64 * config.time_step);
+        let step_no = if record + 1 == n_record {
+            config.steps
+        } else {
+            (record + 1) * config.record_every
+        };
+        time.push(step_no as f64 * config.time_step);
     }
     let record = config.plateau_record;
     let width = config.shots / config.blocks;

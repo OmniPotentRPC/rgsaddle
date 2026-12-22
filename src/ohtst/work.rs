@@ -485,11 +485,16 @@ pub fn reversible_work_along<E: HyperplaneSampler>(
         let solved = mbar(&u, &counts, &initial)?;
         let last = kept.len() - 1;
         let c = &solved.covariance;
-        let spread = (c[(last, last)] + c[(0, 0)] - 2.0 * c[(0, last)]).max(0.0);
-        for (node, f) in nodes.iter_mut().zip(solved.free_energies.iter()) {
-            node.mbar_work = Some(kt * f);
+        let contrast = c[(last, last)] + c[(0, 0)] - 2.0 * c[(0, last)];
+        if !contrast.is_finite() || solved.free_energies.iter().any(|f| !f.is_finite()) {
+            return Err(SaddleError::NonFinite("MBAR work"));
         }
-        mbar_estimate = Some((kt * solved.free_energies[last], kt * spread.sqrt()));
+        let spread = contrast.max(0.0);
+        let f0 = solved.free_energies[0];
+        for (node, f) in nodes.iter_mut().zip(solved.free_energies.iter()) {
+            node.mbar_work = Some(kt * (f - f0));
+        }
+        mbar_estimate = Some((kt * (solved.free_energies[last] - f0), kt * spread.sqrt()));
         overlap_matrix = Some(solved.overlap);
     }
     let bar = (config.bar_samples > 0).then(|| (bar_work, bar_variance.sqrt()));

@@ -55,6 +55,9 @@ use crate::{PointSurface, SaddleError};
 /// Simpson pairs per spline interval of the integral.
 const PAIRS: usize = 32;
 
+/// Most planes one basin side will place. Past this, float spacing stops growing.
+const MAX_SIDE_PLANES: usize = 1_048_576;
+
 /// Parallel-plane integration of the reactant normalization.
 #[non_exhaustive]
 #[derive(Clone, Debug)]
@@ -357,11 +360,21 @@ pub fn basin_density<S: PointSurface>(
         let (mut offset, mut slope, mut rise) = (0.0, centre.slope, 0.0);
         let mut risen = false;
         let mut start = centre.last.clone();
-        for k in 1usize.. {
+        let mut k = 0usize;
+        let mut previous_reach = 0.0;
+        loop {
+            k += 1;
             let reach = k as f64 * config.spacing;
-            if reach > config.width * (1.0 + 1.0e-12) {
+            if reach.is_finite() && reach > previous_reach && reach > config.width * (1.0 + 1.0e-12)
+            {
                 break;
             }
+            if k > MAX_SIDE_PLANES || !reach.is_finite() || reach <= previous_reach {
+                return Err(SaddleError::Invalid(
+                    "the basin width covers more planes than the spacing can resolve".into(),
+                ));
+            }
+            previous_reach = reach;
             let next = sign * reach * spread;
             let knot = planes.sample(next, Some(start.view()))?;
             rise += 0.5 * (slope + knot.slope) * (next - offset) / kt;

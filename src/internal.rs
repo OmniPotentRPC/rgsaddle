@@ -483,44 +483,17 @@ fn center_rows(pos: &mut Array2<f64>) {
     }
 }
 
-/// Sella `asinc`: `arccos(x) / sqrt((1-x)(1+x))`, Taylor near `x = 1`.
+/// Sella `asinc`: `arccos(x) / sqrt((1-x)(1+x))`, delegated to certified `rgsafemath-core`.
+#[inline]
 fn asinc(x: f64) -> f64 {
-    if x < 0.97 {
-        let c = x.clamp(-1.0, 0.97);
-        c.acos() / ((1.0 - c) * (1.0 + c)).sqrt()
-    } else {
-        asinc_taylor(x)
-    }
+    rgsafemath_core::asinc_certified(x.clamp(-1.0, 1.0))
 }
 
-fn asinc_taylor(x: f64) -> f64 {
-    let y = x - 1.0;
-    1.0 - y / 3.0 + 2.0 * y * y / 15.0 - 2.0 * y.powi(3) / 35.0 + 8.0 * y.powi(4) / 315.0
-        - 8.0 * y.powi(5) / 693.0
-        + 16.0 * y.powi(6) / 3003.0
-        - 16.0 * y.powi(7) / 6435.0
-        + 128.0 * y.powi(8) / 109395.0
-        - 128.0 * y.powi(9) / 230945.0
-}
-
-/// Exact analytic derivative of `asinc(x) = arccos(x) / sqrt(1 - x^2)`:
-/// `(x * asinc(x) - 1) / ((1 - x)(1 + x))` for `x < 0.97`, exact Taylor
-/// derivative for `x >= 0.97` (replaces noisy `h = 1e-6` finite difference).
+/// Exact analytic derivative of `asinc(x) = arccos(x) / sqrt(1 - x^2)`,
+/// delegated to certified `rgsafemath-core`.
+#[inline]
 fn asinc_deriv(x: f64) -> f64 {
-    if x < 0.97 {
-        let c = x.clamp(-1.0, 0.97);
-        (c * asinc(c) - 1.0) / ((1.0 - c) * (1.0 + c))
-    } else {
-        let y = x - 1.0;
-        -1.0 / 3.0
-            + y * (4.0 / 15.0
-                + y * (-6.0 / 35.0
-                    + y * (32.0 / 315.0
-                        + y * (-40.0 / 693.0
-                            + y * (96.0 / 3003.0
-                                + y * (-112.0 / 6435.0
-                                    + y * (1024.0 / 109395.0 - y * (1152.0 / 230945.0))))))))
-    }
+    rgsafemath_core::asinc_deriv_certified(x.clamp(-1.0, 1.0))
 }
 
 /// Gap under which two eigenvalues of the Kabsch F-matrix count as equal.

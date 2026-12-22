@@ -248,7 +248,14 @@ pub fn hessian_mode_sweep_directions<S: PointSurface>(
         eigenvalues,
         mode_indices,
         directions,
-        minimum_squared_mode_weight: (carrier / (1.0 + carrier)).powi(2),
+        minimum_squared_mode_weight: {
+            let ratio = carrier / (1.0 + carrier);
+            if ratio.is_finite() {
+                ratio * ratio
+            } else {
+                1.0
+            }
+        },
     })
 }
 
@@ -261,8 +268,14 @@ pub fn hessian_mode_sweep_directions<S: PointSurface>(
 /// precision, there is no resolved split and the full space rank `n` is used.
 #[must_use]
 pub fn spectral_gap_rank(eigenvalues: ArrayView1<'_, f64>) -> usize {
-    if eigenvalues.len() <= 1 {
-        return eigenvalues.len().max(1);
+    if eigenvalues.is_empty() {
+        return 0;
+    }
+    if eigenvalues.len() == 1 {
+        return 1;
+    }
+    if eigenvalues.iter().any(|value| !value.is_finite()) {
+        return eigenvalues.len();
     }
     let mut best_i = 0usize;
     let mut best = f64::NEG_INFINITY;
@@ -743,11 +756,8 @@ mod tests {
 
 fn fix_sign(v: &mut Array1<f64>) {
     let largest = peak(v);
-    let first = v
-        .iter()
-        .position(|x| x.abs() >= largest * (1.0 - 1.0e-6))
-        .unwrap_or(0);
-    if v[first] < 0.0 {
+    let first = v.iter().position(|x| x.abs() == largest).unwrap_or(0);
+    if largest > 0.0 && v[first] < 0.0 {
         v.mapv_inplace(|x| -x);
     }
 }

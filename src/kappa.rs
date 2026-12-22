@@ -300,7 +300,12 @@ where
 }
 
 fn norm(v: ArrayView1<f64>) -> f64 {
-    v.iter().fold(0.0_f64, |a, &b| a.hypot(b))
+    if let Some(s) = v.as_slice() {
+        rgsafemath_core::blue_norm2(s)
+    } else {
+        let owned: Vec<f64> = v.iter().copied().collect();
+        rgsafemath_core::blue_norm2(&owned)
+    }
 }
 
 /// Equation (7), retaining small parallel coefficients around kappa=0.

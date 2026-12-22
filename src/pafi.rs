@@ -276,6 +276,17 @@ impl PafiConfig {
                 "PAFI time step must be finite and positive".into(),
             ));
         }
+        let drift_scale = self.mobility * self.time_step;
+        let diffusion = 2.0 * self.mobility * self.thermal * self.time_step;
+        if !(drift_scale.is_finite()
+            && drift_scale > 0.0
+            && diffusion.is_finite()
+            && diffusion > 0.0)
+        {
+            return Err(SaddleError::Invalid(
+                "PAFI mobility, kT and time step overflow the Langevin step".into(),
+            ));
+        }
         if self.stride == 0
             || self.blocks < 2
             || self.samples < self.blocks * 2
@@ -547,7 +558,9 @@ fn check_barriers(
 /// blocks is an error: the plane does not hold the system in the basin.
 ///
 /// With [`PafiConfig::trajectories`] above one, the plane is sampled by
-/// that many independent trajectories, seeded `seed + i`, and the error is
+/// that many independent trajectories, seeded so trajectory 0 keeps
+/// `seed` and later trajectories do not reuse a neighbouring plane's
+/// stream, and the error is
 /// the spread of their means.
 pub fn average_hyperplane<S: PointSurface>(
     surface: &S,
@@ -560,10 +573,11 @@ pub fn average_hyperplane<S: PointSurface>(
     }
     let mut trajectories = Vec::with_capacity(config.trajectories);
     for index in 0..config.trajectories {
-        let local = config
-            .clone()
-            .with_trajectories(1)
-            .with_seed(config.seed.wrapping_add(index as u64));
+        let local = config.clone().with_trajectories(1).with_seed(
+            config
+                .seed
+                .wrapping_add((index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+        );
         trajectories.push(average_trajectory(surface, geometry, &local)?);
     }
     let count = trajectories.len() as f64;

@@ -316,6 +316,9 @@ pub fn update_h(b: &mut Array2<f64>, s: &Array1<f64>, y: &Array1<f64>, method: H
     if n == 0 || y.len() != n || b.nrows() != n || b.ncols() != n {
         return;
     }
+    if s.iter().any(|value| !value.is_finite()) || y.iter().any(|value| !value.is_finite()) {
+        return;
+    }
     if nrm2(s.view()) < STEP_FLOOR {
         return;
     }

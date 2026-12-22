@@ -104,6 +104,9 @@ pub unsafe extern "C" fn rgsaddle_ocineb_create(
     let per_image = parsed.per_image;
     let method = parsed.method;
     let max_move = parsed.config.max_move;
+    let Ok(max_mmf_steps) = usize::try_from(config.max_mmf_steps) else {
+        return std::ptr::null_mut();
+    };
     let ocineb = OcinebConfig::default()
         .with_band(parsed.config)
         .with_minmode(minmode_config)
@@ -111,21 +114,26 @@ pub unsafe extern "C" fn rgsaddle_ocineb_create(
         .with_trigger_force(config.trigger_force)
         .with_angle_tol(config.angle_tol)
         .with_stability_count(config.stability_count)
-        .with_max_mmf_steps(config.max_mmf_steps as usize)
+        .with_max_mmf_steps(max_mmf_steps)
         .with_restore_unhelpful(config.restore_unhelpful != 0);
     let Ok(mut session) = OcinebSession::new(ocineb, initial) else {
         return std::ptr::null_mut();
     };
-    if method == 2
-        && session
+    if method == 2 {
+        let radius = max_move * ((n_images - 2) as f64).sqrt();
+        if !radius.is_finite() || radius < 0.0 {
+            return std::ptr::null_mut();
+        }
+        if session
             .set_rtr(Some(
                 crate::rtr::RtrConfig::default()
-                    .with_radius_max(max_move * ((n_images - 2) as f64).sqrt())
+                    .with_radius_max(radius)
                     .with_reparametrization(super::rtr_reparametrization(band)),
             ))
             .is_err()
-    {
-        return std::ptr::null_mut();
+        {
+            return std::ptr::null_mut();
+        }
     }
     Box::into_raw(Box::new(RgsaddleOcineb {
         session,

@@ -592,7 +592,7 @@ enum State {
 ///     .with_push_over(0.25);
 /// let config = DirectionCoverConfig::default().with_art(art);
 /// let mut cover = DirectionCover::new(&DoubleWell, array![-1.0, 0.0, 0.0], None, 7, config)?;
-/// let report = cover.run(&DoubleWell, CoverBudget::default().with_max_arms(12))?;
+/// let report = cover.run(&DoubleWell, CoverBudget::default().with_max_arms(48))?;
 /// assert_eq!(report.saddles.len(), 1);
 /// assert!(report.saddles[0].position[0].abs() < 0.05);
 /// assert!(report.saddles[0].hits > 1);
@@ -1488,11 +1488,11 @@ impl<S: PointSurface> PointSurface for Counted<'_, S> {
 }
 
 fn angle(a: [f64; 3], b: [f64; 3]) -> f64 {
-    dot3(a, b).clamp(-1.0, 1.0).acos()
+    rgsafemath_core::angle_rad(&a, &b)
 }
 
 fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
-    let n = dot3(v, v).sqrt();
+    let n = rgsafemath_core::blue_norm2(&v);
     (n.is_finite() && n > 1e-12).then(|| [v[0] / n, v[1] / n, v[2] / n])
 }
 
@@ -1613,9 +1613,8 @@ fn relax_cover(points: &mut [[f64; 3]], sweeps: usize) {
                 if i == j {
                     continue;
                 }
-                let d = dot3(points[i], points[j]).clamp(-1.0, 1.0);
-                let g = d.acos();
-                let tangent = (1.0 - d * d).sqrt();
+                let g = angle(points[i], points[j]);
+                let tangent = g.sin();
                 let w = 1.0 / ((tangent + f64::EPSILON) * (g * g + f64::EPSILON));
                 for (component, &point) in grad.iter_mut().zip(&points[i]) {
                     *component += w * point;

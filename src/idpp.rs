@@ -99,18 +99,7 @@ pub fn initialize_path(
         PathInitializer::Idpp(config) => idpp_path(reactant, product, n_images, cell, config),
         PathInitializer::Sidpp(config) => sidpp_path(reactant, product, n_images, cell, config),
         PathInitializer::SidppAlternating(config) => {
-            if config.inverse_distance {
-                sidpp_alternating_inverse_distance_path(
-                    reactant,
-                    product,
-                    n_images,
-                    cell,
-                    &[],
-                    config,
-                )
-            } else {
-                sidpp_alternating_path(reactant, product, n_images, cell, &[], config)
-            }
+            sidpp_alternating_path(reactant, product, n_images, cell, &[], config)
         }
         PathInitializer::Trics(config) => {
             if cell.is_some() {
@@ -758,24 +747,32 @@ fn idpp_value_grad(
             if let Some(cell) = cell {
                 mic::wrap_difference_image(cell, &mut diff);
             }
-            let mut r = diff.dot(&diff).sqrt();
-            if !r.is_finite() {
+            let r2 = diff.dot(&diff);
+            if !r2.is_finite() {
                 return Err(SaddleError::NonFinite("IDPP pair distance"));
             }
-            if r < R_FLOOR {
-                r = R_FLOOR;
-            }
+            let r = r2.sqrt();
+            let r_w = r.max(R_FLOOR);
             let delta = r - target[(i, j)];
-            let r2 = r * r;
-            let r4 = r2 * r2;
+            let rw2 = r_w * r_w;
+            let r4 = rw2 * rw2;
             energy += 0.5 * delta * delta / r4;
-            // dS/dr = delta * (1 - 2 delta / r) / r^4
-            let d_s_dr = (delta * (1.0 - 2.0 * delta / r)) / r4;
-            let scale = d_s_dr / r;
-            for c in 0..3 {
-                let g = scale * diff[c];
-                grad[3 * i + c] += g;
-                grad[3 * j + c] -= g;
+            // For r >= R_FLOOR this is dS/dr. Below the floor only the weight is clamped.
+            let d_s_dr = if r >= R_FLOOR {
+                delta * (1.0 - 2.0 * delta / r) / r4
+            } else {
+                delta / r4
+            };
+            let radial = if r > 0.0 { d_s_dr / r } else { f64::NAN };
+            if r > 0.0 && radial.is_finite() {
+                for c in 0..3 {
+                    let g = radial * diff[c];
+                    grad[3 * i + c] += g;
+                    grad[3 * j + c] -= g;
+                }
+            } else if d_s_dr.is_finite() && d_s_dr != 0.0 {
+                grad[3 * i] += d_s_dr;
+                grad[3 * j] -= d_s_dr;
             }
         }
     }
@@ -1628,7 +1625,9 @@ fn band_force(
         energy += value;
         let dist_next = l2(mic_diff(path.row(i + 1), path.row(i), cell).view());
         let dist_prev = l2(mic_diff(path.row(i), path.row(i - 1), cell).view());
-        let tangent = unit(&mic_diff(path.row(i + 1), path.row(i - 1), cell));
+        let forward = &mic_diff(path.row(i), path.row(i - 1), cell)
+            + &mic_diff(path.row(i + 1), path.row(i), cell);
+        let tangent = unit(&forward);
         let mut force = -grad;
         let parallel = force.dot(&tangent);
         force.scaled_add(-parallel, &tangent);

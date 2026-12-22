@@ -842,10 +842,15 @@ fn point_from(
     let n = position.len();
     let mut modes = Array2::zeros((n, index));
     for (column, vector) in certified.vectors.iter().take(index).enumerate() {
-        modes
-            .column_mut(column)
-            .assign(&unit_column(vector.view())?);
+        let direction = unit_column(vector.view())?;
+        if direction.len() != n {
+            return Err(SaddleError::Shape(
+                "unstable eigenvector length differs from the point".into(),
+            ));
+        }
+        modes.column_mut(column).assign(&direction);
     }
+    independent_modes(&modes)?;
     Ok(CriticalPoint {
         position,
         energy,
@@ -873,13 +878,22 @@ fn unit_column(vector: ArrayView1<f64>) -> Result<Array1<f64>, SaddleError> {
     if !vector.iter().all(|v| v.is_finite()) {
         return Err(SaddleError::NonFinite("unstable eigenvector"));
     }
-    let norm = vector.dot(&vector).sqrt();
-    if !(norm.is_finite() && norm > MODE_DEPENDENCE_TOL) {
+    let scale = vector
+        .iter()
+        .fold(0.0_f64, |max, value| max.max(value.abs()));
+    if !(scale.is_finite() && scale > 0.0) {
         return Err(SaddleError::Solver(
             "certified unstable eigenvector has no length".into(),
         ));
     }
-    Ok(vector.to_owned() / norm)
+    let scaled = vector.to_owned() / scale;
+    let norm = scaled.dot(&scaled).sqrt();
+    if !(norm.is_finite() && norm * scale > MODE_DEPENDENCE_TOL) {
+        return Err(SaddleError::Solver(
+            "certified unstable eigenvector has no length".into(),
+        ));
+    }
+    Ok(scaled / norm)
 }
 
 struct Leg<'a> {

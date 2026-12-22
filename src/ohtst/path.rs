@@ -248,7 +248,7 @@ impl Leg {
         let cosine = from.normal().dot(&to.normal()).clamp(-1.0, 1.0);
         let mut w = &to.normal() - &(&from.normal() * cosine);
         let norm = w.dot(&w).sqrt();
-        if norm <= 1.0e-12 {
+        let angle = if norm <= 1.0e-12 {
             if cosine < 0.0 {
                 return Err(SaddleError::Invalid(
                     "opposite normals on a work path; orient them with Hyperplane::oriented_toward"
@@ -256,15 +256,28 @@ impl Leg {
                 ));
             }
             w.fill(0.0);
+            0.0
         } else {
             w /= norm;
-        }
+            let a = match (from.normal().as_slice(), to.normal().as_slice()) {
+                (Some(na), Some(nb)) => rgsafemath_core::angle_rad(na, nb),
+                _ => {
+                    let na: Vec<f64> = from.normal().iter().copied().collect();
+                    let nb: Vec<f64> = to.normal().iter().copied().collect();
+                    rgsafemath_core::angle_rad(&na, &nb)
+                }
+            };
+            if !a.is_finite() {
+                return Err(SaddleError::NonFinite("work path leg angle"));
+            }
+            a
+        };
         Ok(Self {
             from: from.clone(),
             to: to.clone(),
             dp: &to.point() - &from.point(),
             w,
-            angle: cosine.acos(),
+            angle,
         })
     }
 

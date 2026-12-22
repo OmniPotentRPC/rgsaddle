@@ -264,7 +264,19 @@ pub fn translated_force(
         let mode = modes.column(0).to_owned();
         return Ok(translated_gradient(&gradient, &mode, curvatures[0]));
     }
-    if curvatures.iter().all(|value| *value < 0.0) {
+    translated_block(force, modes, curvatures, 0.0)
+}
+
+fn translated_block(
+    force: ArrayView1<f64>,
+    modes: ArrayView2<f64>,
+    curvatures: ArrayView1<f64>,
+    negative_tol: f64,
+) -> Result<Array1<f64>, SaddleError> {
+    if curvatures
+        .iter()
+        .all(|value| counts_as_negative(*value, negative_tol))
+    {
         return reflect_force(force, modes);
     }
     let mut out = Array1::zeros(force.len());
@@ -289,6 +301,9 @@ fn check_modes(force: ArrayView1<f64>, modes: ArrayView2<f64>) -> Result<(), Sad
     }
     if !force.iter().all(|value| value.is_finite()) {
         return Err(SaddleError::NonFinite("index-k force"));
+    }
+    if !modes.iter().all(|value| value.is_finite()) {
+        return Err(SaddleError::NonFinite("index-k mode"));
     }
     Ok(())
 }
@@ -533,16 +548,15 @@ impl IndexKSession {
                 // curvature between that threshold and zero stays running.
                 // That session repeats its iteration once the force has
                 // vanished, and the refusal count advances the report.
-                let (status, iteration) = if report.status == MinModeStatus::Converged
+                let mut iteration = report.iteration.saturating_add(self.refused_steps);
+                let status = if report.status == MinModeStatus::Converged
                     && !counts_as_negative(report.curvature, self.negative_tol)
                 {
                     self.refused_steps = self.refused_steps.saturating_add(1);
-                    (
-                        MinModeStatus::Running,
-                        report.iteration.saturating_add(self.refused_steps),
-                    )
+                    iteration = report.iteration.saturating_add(self.refused_steps);
+                    MinModeStatus::Running
                 } else {
-                    (report.status, report.iteration)
+                    report.status
                 };
                 Ok(IndexKReport {
                     status,
@@ -615,7 +629,12 @@ impl BlockSession {
             }
             None => None,
         };
+        let moved = x != self.x;
         self.x = x;
+        if moved {
+            self.conjugate = None;
+            self.rebuild_solver();
+        }
         Ok(())
     }
 
@@ -627,11 +646,17 @@ impl BlockSession {
             self.lowest_modes(surface, &calls, gradient.view(), excluded.view())?;
         let previous = self.modes.clone();
         align_signs(&mut modes, previous.view());
-        let eff = translated_force(gradient.view(), modes.view(), curvatures.view())?;
+        let negative_tol = self.config.negative_tol;
+        let eff = translated_block(
+            gradient.view(),
+            modes.view(),
+            curvatures.view(),
+            negative_tol,
+        )?;
         let all_negative = curvatures
             .iter()
             .copied()
-            .all(|value| counts_as_negative(value, self.config.negative_tol));
+            .all(|value| counts_as_negative(value, negative_tol));
         let max_force_here = self.force_gate.value(gradient.view());
         if all_negative && max_force_here <= self.config.search.force_tol {
             self.modes = modes.clone();
@@ -649,7 +674,7 @@ impl BlockSession {
         let arrived = if all_negative {
             self.translate(surface, &calls, &gradient, &eff, &modes, &curvatures)?
         } else {
-            let direction = ascent_unit(gradient.view(), modes.view());
+            let direction = ascent_unit(gradient.view(), modes.view(), curvatures.view());
             let climbed = crate::minmode::convex_displacement(
                 self.x.view(),
                 direction.view(),
@@ -771,6 +796,18 @@ impl BlockSession {
         Ok(gradient)
     }
 
+    fn rebuild_solver(&mut self) {
+        let n = self.x.len();
+        self.solver = build_solver(
+            &self.config.search.method,
+            n,
+            self.config.search.max_move,
+            1.0,
+            false,
+            true,
+        );
+    }
+
     fn lowest_modes<S: PointSurface>(
         &mut self,
         surface: &S,
@@ -807,6 +844,7 @@ impl BlockSession {
         let g0 = gradient.clone();
         let eff0 = eff.clone();
         let dim = self.x.len();
+        let negative_tol = self.config.negative_tol;
         let eval = |xv: ArrayView1<f64>| {
             let answer = if let Some(energy) = start_energy
                 && xv == start.view()
@@ -815,7 +853,12 @@ impl BlockSession {
             } else {
                 calls.fetch_add(1, Ordering::Relaxed);
                 surface.eval(xv).and_then(|(energy, gradient)| {
-                    let eff = translated_force(gradient.view(), modes.view(), curvatures.view())?;
+                    let eff = translated_block(
+                        gradient.view(),
+                        modes.view(),
+                        curvatures.view(),
+                        negative_tol,
+                    )?;
                     Ok((energy, gradient, eff))
                 })
             };
@@ -842,20 +885,26 @@ impl BlockSession {
         };
         let mut x = self.x.clone();
         let stepped = crate::solver_step_dyn(&mut self.solver, dim, &mut x, &eval);
+        let cached = last
+            .into_inner()
+            .unwrap_or_else(|err| err.into_inner())
+            .filter(|point| point.x == x);
+        if let Some(point) = cached {
+            self.surface_error
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .take();
+            return Ok(point);
+        }
         if let Some(err) = self
             .surface_error
             .lock()
-            .ok()
-            .and_then(|mut slot| slot.take())
+            .unwrap_or_else(|err| err.into_inner())
+            .take()
         {
             return Err(err);
         }
         stepped.map_err(|err| SaddleError::Solver(err.to_string()))?;
-        if let Some(point) = last.into_inner().ok().flatten()
-            && point.x == x
-        {
-            return Ok(point);
-        }
         calls.fetch_add(1, Ordering::Relaxed);
         let (energy, gradient) = surface.eval(x.view())?;
         Ok(TrialPoint {
@@ -939,6 +988,16 @@ fn validate_config(config: &IndexKConfig, n: usize) -> Result<(), SaddleError> {
             "negative curvature tolerance must be finite and non-negative".into(),
         ));
     }
+    if !(config.search.max_move.is_finite() && config.search.max_move > 0.0) {
+        return Err(SaddleError::Invalid(
+            "maximum step must be positive and finite".into(),
+        ));
+    }
+    if !(config.search.force_tol.is_finite() && config.search.force_tol >= 0.0) {
+        return Err(SaddleError::Invalid(
+            "force tolerance must be finite and non-negative".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -999,6 +1058,11 @@ fn align_signs(modes: &mut Array2<f64>, previous: ArrayView2<f64>) {
 }
 
 fn deflate(vector: &mut Array1<f64>, excluded: ArrayView2<f64>) {
+    // One excluded direction per row, length n. A column-major or empty
+    // basis is not a constraint and must not panic in `dot`.
+    if excluded.ncols() != vector.len() || excluded.nrows() == 0 {
+        return;
+    }
     for row in excluded.rows() {
         let norm = row.dot(&row);
         if norm > 1e-24 {
@@ -1010,7 +1074,11 @@ fn deflate(vector: &mut Array1<f64>, excluded: ArrayView2<f64>) {
     }
 }
 
-fn ascent_unit(force: ArrayView1<f64>, modes: ArrayView2<f64>) -> Array1<f64> {
+fn ascent_unit(
+    force: ArrayView1<f64>,
+    modes: ArrayView2<f64>,
+    curvatures: ArrayView1<f64>,
+) -> Array1<f64> {
     let mut direction = Array1::<f64>::zeros(force.len());
     for column in 0..modes.ncols() {
         let axis = modes.column(column);
@@ -1024,7 +1092,15 @@ fn ascent_unit(force: ArrayView1<f64>, modes: ArrayView2<f64>) -> Array1<f64> {
         direction /= norm;
         direction
     } else {
-        modes.column(0).to_owned()
+        let mut fallback = 0usize;
+        let mut worst = f64::NEG_INFINITY;
+        for column in 0..modes.ncols().min(curvatures.len()) {
+            if curvatures[column] > worst {
+                worst = curvatures[column];
+                fallback = column;
+            }
+        }
+        modes.column(fallback).to_owned()
     }
 }
 
@@ -1048,10 +1124,19 @@ fn hessian_action<S: PointSurface>(
         return Ok(action);
     }
     let dr = config.dr;
+    if vector.len() != x.len() || gradient.len() != x.len() {
+        return Err(SaddleError::Shape("surface gradient length changed".into()));
+    }
     let mut plus = x.to_owned();
     plus.scaled_add(dr, &vector);
     calls.fetch_add(1, Ordering::Relaxed);
     let (_, forward) = surface.eval(plus.view())?;
+    if forward.len() != x.len() {
+        return Err(SaddleError::Shape("surface gradient length changed".into()));
+    }
+    if !forward.iter().all(|value| value.is_finite()) {
+        return Err(SaddleError::NonFinite("index-k force"));
+    }
     match config.difference {
         FiniteDifference::Forward => {
             let mut action = forward;
@@ -1065,6 +1150,12 @@ fn hessian_action<S: PointSurface>(
             minus.scaled_add(-dr, &vector);
             calls.fetch_add(1, Ordering::Relaxed);
             let (_, backward) = surface.eval(minus.view())?;
+            if backward.len() != x.len() {
+                return Err(SaddleError::Shape("surface gradient length changed".into()));
+            }
+            if !backward.iter().all(|value| value.is_finite()) {
+                return Err(SaddleError::NonFinite("index-k force"));
+            }
             let width = 2.0 * dr;
             let mut action = forward;
             Zip::from(&mut action)
@@ -1174,7 +1265,9 @@ impl LowestEigenpairs for LobpcgEigenpairs {
                 .map(|column| residual.column(column).dot(&residual.column(column)).sqrt())
                 .fold(0.0, f64::max);
             if max_residual <= tol {
-                self.conjugate = Some(residual);
+                // A converged residual is near zero. Keeping it as the next
+                // conjugate direction normalises noise into the trial space.
+                self.conjugate = None;
                 return Ok(EigenBlock {
                     modes: x,
                     values,
@@ -1269,7 +1362,7 @@ fn block_lanczos_with_exclusions(
     let mut actions = k;
     let mut last_width = k;
     if basis.ncols() < max_dim && block_residual(basis.view(), applied.view(), k)? > tol {
-        for _ in 1..max_iterations.max(1) {
+        for _ in 0..max_iterations {
             let remaining = max_dim.saturating_sub(basis.ncols());
             if remaining == 0 {
                 break;

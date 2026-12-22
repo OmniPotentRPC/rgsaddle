@@ -232,9 +232,14 @@ impl BandSurface for CCallbackSurface {
                 "descriptor band atom count exceeds i64".into(),
             ));
         };
+        let Some(g_len) = n_img.checked_mul(n_dof) else {
+            return Err(SaddleError::Shape(
+                "descriptor band gradient length overflow".into(),
+            ));
+        };
         let flat: Vec<f64> = positions.iter().copied().collect();
         let mut e_buf = vec![0.0; n_img];
-        let mut g_buf = vec![0.0; n_img * n_dof];
+        let mut g_buf = vec![0.0; g_len];
         let rc = (self.fun)(
             self.user,
             n_img_i64,

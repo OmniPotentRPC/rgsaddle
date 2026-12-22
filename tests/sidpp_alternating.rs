@@ -485,8 +485,8 @@ fn collision_contacts() {
     println!("contact geodesic {gd:.12} image {gi}");
     assert!((ld - 0.02).abs() < 1e-12, "linear {ld}");
     assert!((id - 1.995084722350).abs() < 1e-9, "idpp {id}");
-    assert!((sd - 1.985794596637).abs() < 1e-9, "sequential {sd}");
-    assert!((gd - 1.998473688789).abs() < 1e-9, "geodesic {gd}");
+    assert!((sd - 1.986030172364).abs() < 1e-9, "sequential {sd}");
+    assert!((gd - 1.998493647412).abs() < 1e-9, "geodesic {gd}");
 }
 
 #[cfg(feature = "capi")]

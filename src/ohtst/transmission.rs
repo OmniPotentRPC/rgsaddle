@@ -1085,8 +1085,6 @@ impl<S: PointSurface> Shooter<'_, S> {
         };
         let mut drawn: Array1<f64> = (0..start.len()).map(|_| rng.normal()).collect();
         project(&mut drawn, &held);
-        let along = drawn.dot(&self.flux_normal);
-        drawn.scaled_add(-along, &self.flux_normal);
         let mut free = self.flux_normal.clone();
         project(&mut free, &held);
         let free_norm = free.dot(&free).sqrt();
@@ -1096,6 +1094,10 @@ impl<S: PointSurface> Shooter<'_, S> {
             ));
         }
         free /= free_norm;
+        // Subtract the flux component of the projected normal. Using the
+        // raw normal writes its held-mode part back into the draw.
+        let along = drawn.dot(&free);
+        drawn.scaled_add(-along, &free);
         let thermal = config.thermal.sqrt();
         let rayleigh = (-2.0 * (1.0 - rng.uniform()).ln()).sqrt();
         let mut velocity = &drawn * thermal;

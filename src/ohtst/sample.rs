@@ -220,7 +220,7 @@ impl LangevinConfig {
                 "sampler friction must be finite and positive".into(),
             ));
         }
-        if self.stride == 0 || self.blocks < 2 || self.records < 2 * self.blocks {
+        if self.stride == 0 || self.blocks < 2 || self.records / self.blocks < 2 {
             return Err(SaddleError::Invalid(
                 "sampler needs a positive stride, two blocks, and two records per block".into(),
             ));
@@ -323,6 +323,15 @@ impl<'a, S: PointSurface> Dynamics<'a, S> {
         let anchor = held.iter().map(|t| dot(slice(t), slice(&start))).collect();
         let n = start.len();
         let decay = (-config.friction * config.time_step).exp();
+        let kick = (config.thermal * (1.0 - decay * decay)).sqrt();
+        if !(config.thermal.is_finite() && config.thermal > 0.0) {
+            return Err(SaddleError::Invalid(
+                "sampler kT must be finite and positive".into(),
+            ));
+        }
+        if !decay.is_finite() || !kick.is_finite() {
+            return Err(SaddleError::NonFinite("sampler Langevin coefficients"));
+        }
         let mut dynamics = Self {
             surface,
             held,
@@ -332,7 +341,7 @@ impl<'a, S: PointSurface> Dynamics<'a, S> {
             kt: config.thermal,
             h: config.time_step,
             decay,
-            kick: (config.thermal * (1.0 - decay * decay)).sqrt(),
+            kick,
             integrator: config.integrator,
             q: start,
             gradient: Array1::zeros(n),
@@ -455,6 +464,15 @@ impl<'a, S: PointSurface> Dynamics<'a, S> {
             }
         }
         self.wall_hits += hits;
+        if self
+            .walls
+            .iter()
+            .any(|wall| wall.scale > 0.0 && dot(slice(&wall.normal), q) > wall.offset)
+        {
+            return Err(SaddleError::Solver(
+                "wall reflection left the dividing surface".into(),
+            ));
+        }
         if let Some(region) = self.region {
             for _ in 0..REFLECTIONS {
                 let Some(violation) = region.violation(ArrayView1::from(&*q))? else {
@@ -493,12 +511,20 @@ impl<'a, S: PointSurface> Dynamics<'a, S> {
         let mut v = std::mem::take(&mut self.v);
         let mut q = std::mem::take(&mut self.q);
         axpy(slice_mut(&mut v), 0.5 * h, slice(&self.force));
-        self.drift(slice_mut(&mut q), slice_mut(&mut v), 0.5 * h)?;
+        if let Err(error) = self.drift(slice_mut(&mut q), slice_mut(&mut v), 0.5 * h) {
+            self.q = q;
+            self.v = v;
+            return Err(error);
+        }
         for value in slice_mut(&mut v) {
             *value = decay * *value + kick * self.rng.normal();
         }
         self.tangent(slice_mut(&mut v));
-        self.drift(slice_mut(&mut q), slice_mut(&mut v), 0.5 * h)?;
+        if let Err(error) = self.drift(slice_mut(&mut q), slice_mut(&mut v), 0.5 * h) {
+            self.q = q;
+            self.v = v;
+            return Err(error);
+        }
         self.proposed += 1;
         let evaluated = self.evaluate(q.view());
         self.q = q;
@@ -541,9 +567,17 @@ impl<'a, S: PointSurface> Dynamics<'a, S> {
         let mut blocked = self
             .walls
             .iter()
-            .any(|wall| dot(slice(&wall.normal), slice(&trial)) > wall.offset);
+            .any(|wall| wall.scale > 0.0 && dot(slice(&wall.normal), slice(&trial)) > wall.offset);
         if let Some(region) = self.region {
-            blocked |= !region.contains(trial.view())?;
+            match region.contains(trial.view()) {
+                Ok(inside) => blocked |= !inside,
+                Err(error) => {
+                    self.v = v;
+                    self.trial = trial;
+                    self.trial_v = trial_v;
+                    return Err(error);
+                }
+            }
         }
         if blocked {
             self.wall_hits += 1;
@@ -573,6 +607,13 @@ impl<'a, S: PointSurface> Dynamics<'a, S> {
         }
         let kinetic1 = 0.5 * dot(slice(&trial_v), slice(&trial_v));
         let delta = energy1 + kinetic1 - self.energy - kinetic0;
+        if !delta.is_finite() {
+            self.v = v;
+            self.trial = trial;
+            self.trial_v = trial_v;
+            self.trial_force = force1;
+            return Err(SaddleError::NonFinite("sampler energy difference"));
+        }
         let accept = delta <= 0.0 || self.rng.uniform() < (-delta / self.kt).exp();
         if accept {
             std::mem::swap(&mut self.q, &mut trial);
@@ -1000,6 +1041,9 @@ fn pilot_report(
         ));
     }
     let tau = autocorr_time(values);
+    if !tau.is_finite() {
+        return Err(SaddleError::NonFinite("equilibration time"));
+    }
     let n_eff = values.len() as f64 / (2.0 * tau).max(1.0);
     // Use equal even-length halves so a stationary period-two integrator
     // signal has the same phase balance on both sides. For the prescribed
@@ -1068,6 +1112,9 @@ fn estimate_engine_plane(
         .iter()
         .map(|observation| observation.constraint_force)
         .collect();
+    if force_series.iter().any(|value| !value.is_finite()) || !ensemble.acceptance.is_finite() {
+        return Err(SaddleError::NonFinite("OH-TST engine sample"));
+    }
     let equilibration = if let Some(false_rejection) = pilot {
         pilot_report(&force_series, config, false_rejection)?
     } else {
@@ -1082,6 +1129,9 @@ fn estimate_engine_plane(
     // The remainder is dropped so every block has that width. Ceiling the
     // width instead leaves a single block when the tail is odd and two
     // blocks were requested: 15 records would ask for width 8.
+    if !equilibration.tau.is_finite() {
+        return Err(SaddleError::NonFinite("equilibration time"));
+    }
     let correlation_width = ((2.0 * equilibration.tau).ceil() as usize).max(1);
     let Some((blocks, width)) = batch_blocks(observations.len(), config.blocks, correlation_width)
     else {
@@ -1115,6 +1165,12 @@ fn estimate_engine_plane(
                 return Err(SaddleError::Shape(
                     "OH-TST engine vectors differ from the plane".into(),
                 ));
+            }
+            if q.iter().any(|value| !value.is_finite())
+                || force.iter().any(|value| !value.is_finite())
+                || !observation.constraint_force.is_finite()
+            {
+                return Err(SaddleError::NonFinite("OH-TST engine sample"));
             }
             let d = -observation.constraint_force;
             let arm = q - &point;
@@ -1184,6 +1240,9 @@ fn estimate_engine_plane(
         variance / normal_force_error.powi(2)
     } else {
         records as f64
+    };
+    if !variance.is_finite() || !normal_force_error.is_finite() || !effective_samples.is_finite() {
+        return Err(SaddleError::NonFinite("sampler effective sample size"));
     };
     let retain_every = config
         .records

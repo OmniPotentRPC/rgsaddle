@@ -95,7 +95,8 @@ pub struct SellaMinReport {
     pub energy: f64,
     /// Convergence force norm selected by [`SellaMinConfig::force_gate`], in the host's force units.
     pub max_force: f64,
-    /// `true` once `max_force` is at or below [`SellaMinConfig::force_tol`].
+    /// `true` once `max_force` is at or below [`SellaMinConfig::force_tol`]
+    /// and any packed lattice block is within that tolerance too.
     pub at_minimum: bool,
     /// Ratio of the actual energy change to the model's prediction.
     pub rho: f64,
@@ -266,7 +267,8 @@ impl SellaMinSession {
     /// QN in packed `[x_cart; cell_params]` (Sella `CellCartesianPES`).
     ///
     /// Cell DOF are the mask-true lattice entries. The force gate
-    /// still reads the Cartesian gradient.
+    /// still reads the Cartesian gradient. `at_minimum` also requires
+    /// the packed lattice block to lie inside `force_tol`.
     pub fn on_cell(
         config: SellaMinConfig,
         x: Array1<f64>,
@@ -381,19 +383,23 @@ impl SellaMinSession {
     }
 
     /// Switch the cell chart. No-op on a non-cell session.
+    ///
+    /// The quasi-Newton Hessian, `rho`, and trust radius restart. The
+    /// previous chart's curvature is not a Hessian in the new coordinates.
     pub fn set_cell_chart(&mut self, kind: crate::CellChart) {
-        match &mut self.pes {
+        let switched = match &mut self.pes {
             SellaPes::Cell(p) => {
                 p.set_chart(kind);
-                let n = p.packed_len().max(1);
-                self.delta = self.config.delta * n as f64;
+                true
             }
             SellaPes::CellInternal(p) => {
                 p.set_chart(kind);
-                let n = p.packed_len().max(1);
-                self.delta = self.config.delta * n as f64;
+                true
             }
-            SellaPes::Cartesian(_) | SellaPes::Internal(_) => {}
+            SellaPes::Cartesian(_) | SellaPes::Internal(_) => false,
+        };
+        if switched {
+            self.restart_qn_state();
         }
     }
 
@@ -418,13 +424,18 @@ impl SellaMinSession {
     }
 
     /// Niggli-reduce a cell session. Cartesian and internals sessions
-    /// return `Ok(false)`.
+    /// return `Ok(false)`. A reduction restarts the quasi-Newton state:
+    /// the lattice basis under the stored Hessian has changed.
     pub fn maybe_niggli_reduce(&mut self, angle_threshold: f64) -> Result<bool, SaddleError> {
-        match &mut self.pes {
-            SellaPes::Cell(p) => p.maybe_niggli_reduce(angle_threshold),
-            SellaPes::CellInternal(p) => p.maybe_niggli_reduce(angle_threshold),
-            SellaPes::Cartesian(_) | SellaPes::Internal(_) => Ok(false),
+        let reduced = match &mut self.pes {
+            SellaPes::Cell(p) => p.maybe_niggli_reduce(angle_threshold)?,
+            SellaPes::CellInternal(p) => p.maybe_niggli_reduce(angle_threshold)?,
+            SellaPes::Cartesian(_) | SellaPes::Internal(_) => false,
+        };
+        if reduced {
+            self.restart_qn_state();
         }
+        Ok(reduced)
     }
 
     /// Living Sella trust radius.
@@ -439,6 +450,10 @@ impl SellaMinSession {
 
     /// Reset the quasi-Newton Hessian, trust radius `delta`, and model ratio `rho` at a surface-epoch boundary.
     pub fn reset(&mut self) {
+        self.restart_qn_state();
+    }
+
+    fn restart_qn_state(&mut self) {
         self.pes.reset();
         let n_free = match &self.pes {
             SellaPes::Internal(p) => p.n_int().max(1),
@@ -496,6 +511,17 @@ impl SellaMinSession {
         let mut s = crate::geom::u_vec(&u, &s_free);
         s = self.geom.project(&x, &s);
         s = self.config.restricted.clip_cartesian(&s, self.delta)?;
+        // Per-atom clipping is not a tangent map. Project back onto
+        // ker(J), then restore the RAS cap by a uniform scale (the
+        // tangent space is linear, so the scale stays feasible).
+        s = self.geom.project(&x, &s);
+        if self.config.restricted == crate::RestrictedKind::RestrictedAtomicStep {
+            let m = self.config.restricted.step_magnitude(&s);
+            if m.is_finite() && m > self.delta && m > 0.0 {
+                let scale = self.delta / m;
+                s.mapv_inplace(|v| v * scale);
+            }
+        }
         let vs = Vector::from_host(s.clone());
         let x1 = self.geom.retract(&x, &s);
         let s1 = self.geom.transport(&x, &x1, &s);
@@ -514,6 +540,9 @@ impl SellaMinSession {
             return Err(SaddleError::NonFinite("sella prediction"));
         }
         let (energy, g1) = pes.kick(surface, d.view())?;
+        if !energy.is_finite() || !g1.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("sella gradient"));
+        }
         let x_new = pes.position().to_owned();
         let g1_r = self.geom.egrad2rgrad(&x_new, &g1);
         let max_force = self.config.force_gate.value(g1_r.view());
@@ -561,6 +590,9 @@ impl SellaMinSession {
         }
         self.config.restricted.refuse_internal()?;
         let g_int = pes.internals_grad(g.view())?;
+        if !g_int.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("sella prediction"));
+        }
         let vg = Vector::from_host(g_int.clone());
         let h = pes.hessian().hessian();
         let (evals, evecs) = crate::exact_eigh(h.view())?;
@@ -583,6 +615,9 @@ impl SellaMinSession {
             return Err(SaddleError::NonFinite("sella prediction"));
         }
         let (energy, g1) = pes.kick(surface, s.view())?;
+        if !energy.is_finite() || !g1.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("sella gradient"));
+        }
         let max_force = self.config.force_gate.value(g1.view());
         (self.rho, self.delta) = accepted_trust(
             self.delta,
@@ -608,13 +643,18 @@ impl SellaMinSession {
             }
         };
         let x = pes.position().to_owned();
+        let n = x.len();
         let c9 = pes.cell9();
         let (energy, g) = surface.eval_in_cell(x.view(), &c9)?;
         if !g.iter().all(|v| v.is_finite()) {
             return Err(SaddleError::NonFinite("sella gradient"));
         }
         let max_force = self.config.force_gate.value(g.view());
-        if max_force <= self.config.force_tol {
+        let g_p = pes.packed_grad(surface, g.view())?;
+        if !g_p.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("sella prediction"));
+        }
+        if max_force <= self.config.force_tol && lattice_block_ok(&g_p, n, self.config.force_tol) {
             return Ok(SellaMinReport {
                 energy,
                 max_force,
@@ -623,7 +663,6 @@ impl SellaMinSession {
                 delta: self.delta,
             });
         }
-        let g_p = pes.packed_grad(surface, g.view())?;
         let vg = Vector::from_host(g_p.clone());
         let h = pes.hessian().hessian();
         let (evals, evecs) = crate::exact_eigh(h.view())?;
@@ -631,7 +670,27 @@ impl SellaMinSession {
             .config
             .restricted
             .qn_step(&evals, &evecs, &g_p, 0, self.delta);
-        s = self.config.restricted.clip_cartesian(&s, self.delta)?;
+        if s.len() < n {
+            return Err(SaddleError::Shape(
+                "packed step shorter than Cartesian positions".into(),
+            ));
+        }
+        if self.config.restricted == crate::RestrictedKind::RestrictedAtomicStep {
+            let mut sc = s.slice(s![..n]).to_owned();
+            sc = self.config.restricted.clip_cartesian(&sc, self.delta)?;
+            for i in 0..n {
+                s[i] = sc[i];
+            }
+            let cn = vnrm2(&Vector::from_host(s.slice(s![n..]).to_owned()));
+            if cn > self.delta && cn > 0.0 {
+                let scale = self.delta / cn;
+                for i in n..s.len() {
+                    s[i] *= scale;
+                }
+            }
+        } else {
+            s = self.config.restricted.clip_cartesian(&s, self.delta)?;
+        }
         let vs = Vector::from_host(s.clone());
         let e0 = energy;
         let hs = h.dot(&s);
@@ -642,9 +701,18 @@ impl SellaMinSession {
             return Err(SaddleError::NonFinite("sella prediction"));
         }
         let (energy, g1p) = pes.kick_packed(surface, s.view())?;
-        let n = x.len();
+        if g1p.len() < n {
+            return Err(SaddleError::Shape(
+                "packed gradient shorter than Cartesian positions".into(),
+            ));
+        }
+        if !energy.is_finite() || !g1p.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("sella gradient"));
+        }
         let g1_cart = g1p.slice(s![..n]).to_owned();
         let max_force = self.config.force_gate.value(g1_cart.view());
+        let stationary =
+            max_force <= self.config.force_tol && lattice_block_ok(&g1p, n, self.config.force_tol);
         (self.rho, self.delta) = accepted_trust(
             self.delta,
             pred,
@@ -655,7 +723,7 @@ impl SellaMinSession {
         Ok(SellaMinReport {
             energy,
             max_force,
-            at_minimum: max_force <= self.config.force_tol,
+            at_minimum: stationary,
             rho: self.rho,
             delta: self.delta,
         })
@@ -676,7 +744,13 @@ impl SellaMinSession {
             return Err(SaddleError::NonFinite("sella gradient"));
         }
         let max_force = self.config.force_gate.value(g.view());
-        if max_force <= self.config.force_tol {
+        let nint = pes.internals().n_int();
+        let g_p = pes.packed_grad(surface, g.view())?;
+        if !g_p.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("sella prediction"));
+        }
+        if max_force <= self.config.force_tol && lattice_block_ok(&g_p, nint, self.config.force_tol)
+        {
             return Ok(SellaMinReport {
                 energy,
                 max_force,
@@ -686,7 +760,6 @@ impl SellaMinSession {
             });
         }
         self.config.restricted.refuse_internal()?;
-        let g_p = pes.packed_grad(surface, g.view())?;
         let vg = Vector::from_host(g_p.clone());
         let h = pes.hessian().hessian();
         let (evals, evecs) = crate::exact_eigh(h.view())?;
@@ -714,9 +787,17 @@ impl SellaMinSession {
         if !pred.is_finite() {
             return Err(SaddleError::NonFinite("sella prediction"));
         }
-        let (energy, _) = pes.kick_packed(surface, s.view())?;
+        let (energy, g1p) = pes.kick_packed(surface, s.view())?;
         let (_, g1) = surface.eval_in_cell(pes.position(), &pes.cell9())?;
+        if !energy.is_finite()
+            || !g1.iter().all(|v| v.is_finite())
+            || !g1p.iter().all(|v| v.is_finite())
+        {
+            return Err(SaddleError::NonFinite("sella gradient"));
+        }
         let max_force = self.config.force_gate.value(g1.view());
+        let stationary = max_force <= self.config.force_tol
+            && lattice_block_ok(&g1p, nint, self.config.force_tol);
         (self.rho, self.delta) = accepted_trust(
             self.delta,
             pred,
@@ -727,7 +808,7 @@ impl SellaMinSession {
         Ok(SellaMinReport {
             energy,
             max_force,
-            at_minimum: max_force <= self.config.force_tol,
+            at_minimum: stationary,
             rho: self.rho,
             delta: self.delta,
         })
@@ -747,6 +828,11 @@ impl SellaMinSession {
         }
         Ok(report)
     }
+}
+
+/// Packed lattice derivatives (the tail after `prefix`) are stationary.
+fn lattice_block_ok(g: &Array1<f64>, prefix: usize, tol: f64) -> bool {
+    g.iter().skip(prefix).all(|v| v.abs() <= tol)
 }
 
 #[cfg(test)]
@@ -1137,6 +1223,35 @@ mod tests {
         assert!(
             (a00 - 2.0).abs() < 0.35,
             "lattice a00 should walk toward 2, got {a00}"
+        );
+    }
+
+    #[test]
+    fn cell_qn_relaxes_lattice_when_cartesian_force_is_zero() {
+        let x = Array1::zeros(6);
+        let cell = crate::mic::Cell::ortho(3.0, 3.0, 3.0).unwrap();
+        let mut mask = [false; 9];
+        mask[0] = true;
+        let mut sess = SellaMinSession::on_cell(
+            SellaMinConfig::default()
+                .with_delta(0.2)
+                .with_force_tol(0.05),
+            x,
+            Array1::from(vec![1.0, 1.0]),
+            cell,
+            mask,
+        )
+        .unwrap();
+        let report = sess.step(&CellQuad).unwrap();
+        assert!(
+            !report.at_minimum,
+            "cell stress must keep the step alive, max_force={}",
+            report.max_force
+        );
+        let a00 = sess.cell_pes().unwrap().cell9()[0];
+        assert!(
+            (a00 - 3.0).abs() > 1e-6,
+            "lattice did not move from the Cartesian minimum, a00={a00}"
         );
     }
 
