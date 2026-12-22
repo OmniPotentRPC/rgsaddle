@@ -42,7 +42,7 @@ $\lambda_{\mathrm{eff}} = \lambda$, or
 $\lambda_{\mathrm{eff}} = \lambda \, \lVert J \rVert_F^2 / n_{\mathrm{free}}$
 over the $n_{\mathrm{free}}$ unfrozen coordinates with =with_scale_normalized_damping=.
 
-=DescriptorChart= implements =rgsaddle::geodesic::CoordinateChart=, so
+=DescriptorChart= implements =rgsaddle::GeodesicChart=, so
 =geodesic_path= initializes bands directly along descriptor-space geodesics.
 For descriptors with exact second-order derivatives (=supports_second_order=),
 =DescriptorChart= also exposes exact isometric-graph Levi-Civita Riemannian

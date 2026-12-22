@@ -143,7 +143,7 @@ pub const RGSADDLE_STALLED: i32 = -13;
 pub const RGSADDLE_NOT_EQUILIBRATED: i32 = -14;
 /// The constrained-ensemble tail has too few effective samples.
 pub const RGSADDLE_INSUFFICIENT_EFFECTIVE_SAMPLES: i32 = -15;
-/// A geodesic interpolation used all of its sweeps with an image still moving.
+/// A geodesic interpolation ended before its path was stationary.
 pub const RGSADDLE_NOT_CONVERGED: i32 = -16;
 /// A solution-landscape search met `max_nodes` or `max_evaluations`.
 /// The report carries the counts; the pathway is not returned.

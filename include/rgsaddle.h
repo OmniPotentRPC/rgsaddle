@@ -162,8 +162,8 @@ typedef enum {
   /** The constrained-ensemble tail has too few effective samples. ABI minor 42. */
   RGSADDLE_INSUFFICIENT_EFFECTIVE_SAMPLES = -15,
   /**
-   * A geodesic interpolation used all of its sweeps with an image still
-   * moving. The outputs hold the last iterate. ABI minor 64.
+   * A geodesic interpolation ended before its path was stationary. The
+   * outputs hold the last iterate. ABI minor 64.
    */
   RGSADDLE_NOT_CONVERGED = -16,
   /**
@@ -2682,6 +2682,11 @@ typedef int (*rgsaddle_geodesic_chart_fn)(void *ctx, const double *x,
 
 /**
  * Geodesic interpolation controls. Lengths are in the path's unit.
+ * A pass is at most `max_iterations` L-BFGS steps over all interior
+ * images, and `max_sweeps` caps the passes. No step moves an image
+ * farther than `max_move`. A run ends with a pass that moves no image by
+ * more than `step_tol` and leaves the gradient norm of the path energy
+ * under `grad_tol`.
  * `flags` must be 0. `lower_ratio` is in (0, 1] and `upper_ratio` is
  * at least 1. Counts are at least 1. `bound_samples` is even and at
  * least 2, so the equal partition of a segment includes its Cartesian
@@ -2718,7 +2723,8 @@ rgsaddle_status_t rgsaddle_geodesic_config_default(
     rgsaddle_geodesic_config_t *out);
 
 /**
- * Minimize the geodesic length of an existing path. ABI minor 64.
+ * Relax an existing path to a shortest path with evenly spaced images.
+ * ABI minor 64.
  *
  * `path` and `out` hold `n_images * dof` doubles, image-major, with
  * `n_images` at least 2. The image count is unchanged: `out` has no
@@ -2736,9 +2742,10 @@ rgsaddle_status_t rgsaddle_geodesic_config_default(
  * `upper` may be NULL; otherwise they receive the Eq. (17) length and
  * the Eq. (B5) and Eq. (B18) bounds. A nonzero chart return is
  * `RGSADDLE_SURFACE_FAILED` when it happens on the starting path.
- * When a round of sweeps uses all of `max_sweeps` with an image still
- * moving by more than `step_tol`, `out`, `length`, `lower`, and `upper`
- * hold the last iterate and the call returns `RGSADDLE_NOT_CONVERGED`.
+ * When `max_sweeps` passes end before the stop is met, or no step
+ * improves a path whose gradient is still above `grad_tol`, `out`,
+ * `length`, `lower`, and `upper` hold the last iterate and the call
+ * returns `RGSADDLE_NOT_CONVERGED`.
  * `n_images * dof` and `n_coords * dof` must fit in memory sizes; an
  * overflow returns `RGSADDLE_INVALID_PARAMETER`.
  */

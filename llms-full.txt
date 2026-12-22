@@ -178,7 +178,7 @@ trigger factor is 0.
 `BandConfig::with_string(StringConfig::default())` opts out of springs and tangent projection for the simplified string method of E, Ren, and Vanden-Eijnden (2007), evolving interior images under the full potential force and reparametrizing to equal arc length on the not-a-knot cubic spline or the polyline; see [the band how-to](howto/band.html).
 
 ## Interpolate a geodesic initial path
-`howto/geodesic` minimizes the redundant coordinate length of Zhu, Thompson, and Martinez, J. Chem. Phys. 150, 164103 (2019), doi:10.1063/1.5090303. The chart is caller supplied. `MorsePairChart` is their Eq. (7). The endpoints stay fixed. This is an initial path, not a band step: it does not evaluate a potential.
+`howto/geodesic` minimizes the redundant coordinate length of Zhu, Thompson, and Martinez, J. Chem. Phys. 150, 164103 (2019), doi:10.1063/1.5090303. The chart is caller supplied. `MorsePairChart` is their Eq. (7). The endpoints stay fixed and the images end evenly spaced. This is an initial path, not a band step: it does not evaluate a potential.
 
 ## Descriptor-space NEB
 Enable the optional `descriptor` feature for `DescriptorChart` and `DescriptorSpaceOptimizer`, backed by `rgdesc` and configured over the C ABI (minor 76) from single-source `rgconf` Cap'n Proto `RgDescConfig` bytes via `rgsaddle_descriptor_band_create_from_capnp`. See [the descriptor-space NEB how-to](howto/descriptor-band.html).
@@ -321,7 +321,7 @@ The table below lists the main types.
 | `sidpp_alternating_path_image` | `sidpp_alternating_path` on an `ImageCell`, including a slab or a wire |
 | `sidpp_alternating_inverse_distance_path` | Inverse-distance form of `sidpp_alternating_path`. The call turns `inverse_distance` and `pull_to_target` on, then inserts, relaxes, and reparametrizes on that same loop, so neither flag can be left off for this entry point. Target pair distances at a path fraction are the reciprocal of the linear blend of the reciprocal endpoint distances. A short endpoint pair uses the IDPP floor in the denominators, and the distance is not left below that floor. The pull minimizes each interior image on its finished-path target and reads `pull`, which must be a usable `IdppConfig`. The errors are those of `sidpp_alternating_path`. This is not `geodesic_interpolate` |
 | `sidpp_alternating_inverse_distance_path_image` | `sidpp_alternating_inverse_distance_path` on an `ImageCell`, including a slab or a wire |
-| `geodesic_path`                | Geodesic interpolation on a caller supplied chart (Zhu, Thompson, and Martinez, J. Chem. Phys. 150, 164103 (2019)). `GeodesicConfig` and `MorsePairChart` are non-exhaustive. `geodesic_interpolate` builds the path from the two endpoints |
+| `geodesic_path`                | Geodesic interpolation on a caller supplied chart (Zhu, Thompson, and Martinez, J. Chem. Phys. 150, 164103 (2019)). All interior images relax together to a shortest path with evenly spaced images. `GeodesicConfig` and `MorsePairChart` are non-exhaustive. `geodesic_interpolate` builds the path from the two endpoints |
 | `PathInitializer`              | Initial path selector (`Linear`, `Idpp`, `Sidpp`, `SidppAlternating`, `Trics`) for `initialize_path` and `ConnectConfig::path_initializer` (`None` keeps the built-in steepest-descent IDPP band; `Some` forwards the chosen initializer to `initialize_path`). `Sidpp` calls `sidpp_path`. `SidppAlternating` calls `sidpp_alternating_inverse_distance_path` when `inverse_distance` is set and `sidpp_alternating_path` otherwise, both with an empty frozen-atom mask. `TricsStartConfig` pairs a `TricsSeed` (`Linear` or `Idpp`) with `TricsConfig` |
 | `trics_path`                   | Translation-rotation internal coordinates with splicing (TRICS). Builds per-image `TricSystem` charts (`tric_systems`) over `TricPrimitive` coordinates with `TricConfig`, scores the stability `diagnostic_matrix` (re-exported at the crate root as `tric_diagnostic_matrix`), selects overlapping `TricsSegment` intervals (`tric_segments`), inverts each segment (`interpolate_tric_segment` with `TricInversionConfig`), and splices to `TricsConfig::splice_tolerance` (`TRICS_SPLICE_TOLERANCE_ANGSTROM`), returning a `TricsReport` |
 | `connect`                      | Double-ended search. The callback returns energy and the Cartesian gradient. `evaluations` counts finite differences that decide a step or an index. The Lanczos acceptance does not build a dense Hessian |
@@ -3374,17 +3374,29 @@ Pairs are lexicographic. A periodic `cell` (a `minimage::Cell`) takes every pair
 
 `GeodesicConfig` and `MorsePairChart` are non-exhaustive.
 Start from `GeodesicConfig::default` or `MorsePairChart::new` and chain the `with_*` setters.
-The default stop is a pass displacement of 1e-6, a length gradient norm of 1e-6, and an L-BFGS step of 0.5 in the path's unit.
+The default stop is a pass that moves no image by more than 1e-6 (`step_tol`) and leaves the gradient norm of the path energy under 1e-6 (`grad_tol`).
+One L-BFGS step moves no image farther than 0.5 in the path's unit (`max_move`), and one pass is at most 40 steps (`max_iterations`).
 The default bounds are 0.95 and 1.1, the paper's insertion thresholds.
 `with_lower_ratio` and `with_upper_ratio` change them, and `with_max_sweeps` caps the passes.
 
-`geodesic_path` keeps the first and last images fixed.
-Each interior image is one L-BFGS minimization of the total length, using the analytic gradient of their Algorithm 1.
-Images are swept forward and then back until the largest displacement of a pass is at or below `step_tol`.
-A round of sweeps that uses all of `max_sweeps` with an image still moving by more than `step_tol` ends the run with `GeodesicReport::converged` false, and the path is the last iterate.
-If the bounds are still loose, Cartesian midpoints are inserted on the loose segments, up to `max_images`, and the sweeps start again.
-A trial the chart refuses is discarded. That image keeps its last accepted point.
-The pass counts as converged only when an accepted step meets the stop. A refused trial that leaves the image where it was does not.
+`geodesic_path` keeps the first and last images fixed and moves all interior images together.
+A path of \(N\) segments has \(2N\) half chords \(h_k\), and their sum is the length \(L\) of Eq. (17).
+The relaxation minimizes the path energy \(E = N \sum_k h_k^2\).
+\(L^2 \le 2E\), with equality when all half chords are equal, so the path of least energy is a shortest path with evenly spaced images (Rumpf and Wirth, IMA J. Numer. Anal. 35, 1011 (2015), doi:10.1093/imanum/dru027).
+The length alone leaves the spacing open, and images can run together on its minimum.
+
+The minimizer is L-BFGS with a strong Wolfe line search in the staging variables \(y\) of a chain with fixed ends (Tuckerman, Berne, Martyna, and Klein, J. Chem. Phys. 99, 2796 (1993), doi:10.1063/1.465188):
+
+\[ x_i = \frac{x_0 + i\, x_{i+1}}{i + 1} + \sqrt{\frac{i}{N (i + 1)}}\; y_i . \]
+
+On a flat chart \(E = |x_N - x_0|^2 / 2 + |y|^2 / 2\), so one step reaches the straight line for any number of images.
+Each accepted step lowers the energy.
+`grad_tol` applies to \(|\partial E / \partial y|\). On a flat chart every image is then within half of `grad_tol` of its place.
+
+If the bounds are still loose at the end, Cartesian midpoints are inserted on the loose segments, up to `max_images`, and the passes start again.
+A trial the chart refuses is discarded, and the line search goes on with a shorter step.
+`GeodesicReport::converged` is false when `max_sweeps` passes end before the stop is met, or when no step improves a path whose gradient is still above `grad_tol`.
+The path is then the last iterate.
 A chart that returns a `cell` from `GeodesicChart::cell` marks the rows as one 3-vector per atom in a periodic box.
 The Cartesian midpoint of Eq. (17), the subdivision samples of Eq. (B18), and the images inserted between two images all move along `Cell::displacement` of their two ends, so a segment that crosses the box takes the short way.
 The cell should be tilt-reduced, the engine convention of minimage.
@@ -3395,16 +3407,16 @@ Ten starts alternate between the reactant (odd starts) and the product (even sta
 Each start minimizes \(|q(x) - q_{\mathrm{mid}}|^2\), and the shortest three point path \([A, x, B]\) wins.
 The geodesic procedure then adjusts that middle image on the three point path with no insertion, and the result is copied onto the thirds of the images.
 The same seed repeats the path.
-`geodesic_path` then minimizes the length.
+`geodesic_path` then relaxes the whole path.
 `geodesic_lengths` reports the length and both bounds without moving the path, as `GeodesicLengths`.
 `geodesic_path` and `geodesic_interpolate` return the path with a `GeodesicReport`: the length, both bounds, the image count, and the passes run.
 
 On the Morse pair chart a dissociation whose distance only increases has length `|q(end) - q(start)|`, the equality case of Eq. (B5).
-`tests/geodesic_path.rs` checks that length for `r_e = 2` from `r = 2` to `r = 6`, and the straight segment of length 5 on a flat chart (Appendix A).
+`tests/geodesic_path.rs` checks that length for `r_e = 2` from `r = 2` to `r = 6`, and the straight segment of length 5 on a flat chart (Appendix A) with evenly spaced images for 3 to 32 of them.
 
 From C, ABI minor 64, `rgsaddle_geodesic_config_default` fills `rgsaddle_geodesic_config_t`, `rgsaddle_geodesic_path` takes a host chart and an optional row-major cell, and `rgsaddle_geodesic_morse` uses Eq. (7).
 A host chart given a cell applies the same minimum image to its own distances.
-A run that exhausts `max_sweeps` without settling returns `RGSADDLE_NOT_CONVERGED` with `out`, `length`, `lower`, and `upper` holding the last iterate.
+A run that ends before its path is stationary returns `RGSADDLE_NOT_CONVERGED` with `out`, `length`, `lower`, and `upper` holding the last iterate.
 A NULL config selects the defaults, including an image cap of 32, so it requires `n_images` of at least 32. `length`, `lower`, and `upper` may be NULL.
 A host that loads the library at run time checks `rgsaddle_abi_version()` for at least minor 64 before resolving these symbols.
 
@@ -3453,7 +3465,7 @@ $\lambda_{\mathrm{eff}} = \lambda$, or
 $\lambda_{\mathrm{eff}} = \lambda \, \lVert J \rVert_F^2 / n_{\mathrm{free}}$
 over the $n_{\mathrm{free}}$ unfrozen coordinates with `with_scale_normalized_damping`.
 
-`DescriptorChart` implements `rgsaddle::geodesic::CoordinateChart`, so
+`DescriptorChart` implements `rgsaddle::GeodesicChart`, so
 `geodesic_path` initializes bands directly along descriptor-space geodesics.
 For descriptors with exact second-order derivatives (`supports_second_order`),
 `DescriptorChart` also exposes exact isometric-graph Levi-Civita Riemannian
@@ -3956,8 +3968,8 @@ ABI minor 60 adds the per-step refine stepper. `rgsaddle_refine_method_t` is `RG
 
 ABI minor 64 adds geodesic interpolation (Zhu, Thompson, and Martinez, J. Chem. Phys. 150, 164103 (2019), doi:10.1063/1.5090303 [zhuGeodesicInterpolation2019]).
 `rgsaddle_geodesic_config_default` fills an `rgsaddle_geodesic_config_t`.
-`rgsaddle_geodesic_path` minimizes the length of an existing image-major path under a host chart callback, and `rgsaddle_geodesic_morse` builds the path between two geometries with the Morse pair coordinates of their Eq. (7) (alpha 1.7, beta 0.01).
-`rgsaddle_geodesic_path` and `rgsaddle_geodesic_morse` return `RGSADDLE_NOT_CONVERGED` when a round of sweeps uses all of `max_sweeps` with an image still moving; the outputs then hold the last iterate.
+`rgsaddle_geodesic_path` relaxes an existing image-major path to a shortest path with evenly spaced images under a host chart callback, and `rgsaddle_geodesic_morse` builds the path between two geometries with the Morse pair coordinates of their Eq. (7) (alpha 1.7, beta 0.01).
+`rgsaddle_geodesic_path` and `rgsaddle_geodesic_morse` return `RGSADDLE_NOT_CONVERGED` when a run ends before its path is stationary; the outputs then hold the last iterate.
 A NULL config selects the defaults, including `max_images` 32, so it requires `n_images` of at least 32.
 A supplied `max_images` above `n_images` is `RGSADDLE_INVALID_PARAMETER`: the output buffer cannot grow, and the cap is not clamped.
 `bound_samples` is even. `length`, `lower`, and `upper` may be NULL.
@@ -4754,7 +4766,7 @@ The inner steps of both sphere kinds use a moving constraint whose radius is mea
 
 The launch direction is the lowest eigenvector `u` of the mass-weighted Hessian `M^{-1/2} H M^{-1/2}`, taken as the Cartesian displacement `M^{-1/2} u`. A surface that supports Hessian actions can supply it without materializing a dense Hessian. An existing dense Hessian can use the corresponding eigensolver. The host chooses the method and verifies the physical saddle before tracing its branches.
 
-A geodesic initial path (Zhu, Thompson, and Martinez, J. Chem. Phys. 150, 164103 (2019), doi:10.1063/1.5090303) places images by minimizing redundant coordinate length before any potential call. `geodesic_path` does that for a caller supplied chart. It is not itself a minimum energy path.
+A geodesic initial path (Zhu, Thompson, and Martinez, J. Chem. Phys. 150, 164103 (2019), doi:10.1063/1.5090303) places images evenly along a shortest path in redundant coordinates before any potential call. `geodesic_path` does that for a caller supplied chart. It is not itself a minimum energy path.
 
 In unweighted Cartesian coordinates, a minimum energy path between two basins satisfies \(\nabla V(x)^\perp = 0\) along the curve. `BandSession` approximates that path either by the nudged elastic band, which projects the potential force perpendicular to a discrete tangent and spaces images with tangential springs, or by the simplified string method of E, Ren, and Vanden-Eijnden, J. Chem. Phys. 126, 164103 (2007), doi:10.1063/1.2720838 [eSimplifiedImprovedString2007] (`StringConfig`), which evolves images under the full potential force \(-\nabla V\) and restores equal arc length geometrically on the not-a-knot cubic spline or the polyline after each step.
 
@@ -6056,7 +6068,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - `rgsaddle_band_set_refine`. Purpose: Per-step refine stepper, ABI minor 60. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_band_is_refining`. Purpose: 1 when the last first-order step used the refine stepper, else 0. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_geodesic_config_default`. Purpose: Fill `out` with the default geodesic controls (step and gradient tolerances 1e-6, max_move 0.5, lower_ratio 0.95, upper_ratio 1.1, 40 sweeps, 40 iterations, memory 8, 10 bound samples, 32 images, seed 0). Parameters: the declaration. Units: the caller's.
-- `rgsaddle_geodesic_path`. Purpose: Minimize the geodesic length of an existing path. Parameters: the declaration. Units: the caller's.
+- `rgsaddle_geodesic_path`. Purpose: Relax an existing path to a shortest path with evenly spaced images. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_geodesic_morse`. Purpose: Morse pair geodesic between two geometries. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_dimer_rotational_force`. Purpose: Rotational force from the midpoint and image gradients, ABI minor 75. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_dimer_trial_angle`. Purpose: Trial rotation angle 0.5*atan2(0.5*norm, abs(C)), ABI minor 75. Parameters: the declaration. Units: the caller's.
