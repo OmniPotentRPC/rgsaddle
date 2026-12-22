@@ -11,8 +11,7 @@ use crate::error::SaddleError;
 use crate::projector::{Hyperplane, HyperplaneSampleBudget, HyperplaneSampler};
 use crate::stats::{EquilibrationReport, block_mean, equilibrate};
 
-/// Stable observable name for `V_full - V_harmonic`.
-pub const THERMODYNAMIC_DERIVATIVE: &str = "potential.full_minus_harmonic";
+pub use crate::projector::THERMODYNAMIC_DERIVATIVE;
 
 /// Settings for fixed-plane lambda thermodynamic integration.
 #[non_exhaustive]

@@ -172,8 +172,8 @@ pub use geodesic::{
 };
 #[cfg(feature = "ohtst")]
 pub use hyperplane_ti::{
-    THERMODYNAMIC_DERIVATIVE, ThermodynamicIntegrationConfig, ThermodynamicIntegrationEstimate,
-    ThermodynamicIntegrationNode, restricted_thermodynamic_integration, thermodynamic_integration,
+    ThermodynamicIntegrationConfig, ThermodynamicIntegrationEstimate, ThermodynamicIntegrationNode,
+    restricted_thermodynamic_integration, thermodynamic_integration,
 };
 pub use idpp::{
     IdppConfig, PathInitializer, SidppAlternatingConfig, SidppConfig, TricsSeed, TricsStartConfig,
@@ -216,7 +216,7 @@ pub use projector::flux_mass;
 pub use projector::{
     Hyperplane, HyperplaneCoordinates, HyperplaneEnsemble, HyperplaneModes, HyperplaneObservation,
     HyperplaneSampleBudget, HyperplaneSampler, ManifoldTangent, ProjectedConstraint,
-    TangentProjector, UnitNormal,
+    THERMODYNAMIC_DERIVATIVE, TangentProjector, UnitNormal,
 };
 pub use region::{
     AffineSymmetry, BoundaryViolation, CrystalSymmetryConfig, CrystalSymmetryOperation,
