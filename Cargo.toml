@@ -1,6 +1,6 @@
 [package]
 name = "rgsaddle"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
@@ -44,7 +44,9 @@ pafi-repro = ["dep:capnp", "dep:rgpot-core"]
 # would turn this feature on. The verify workflow overrides that command
 # and does not pass `--ignore-global-asm`.
 faer = ["dep:faer"]
-descriptor-core = ["dep:rgdesc-core"]
+# rgmin assembles the pullback metric; the band and the relaxation solvers
+# share that one definition.
+descriptor-core = ["dep:rgdesc-core", "rgmin/descriptor"]
 descriptor = ["descriptor-core", "dep:rgdesc-conf"]
 # Presence-aware rgconf Cap'n Proto patches. Separate from `descriptor`.
 conf = ["dep:rgconf", "dep:capnp"]

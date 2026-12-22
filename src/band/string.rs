@@ -175,6 +175,7 @@ fn string_image_force(
         zero_fixed(&config.fixed_atoms, &mut evol);
         if config.drops_translation() {
             remove_net_translation(&mut evol);
+            zero_fixed(&config.fixed_atoms, &mut evol);
         }
         let driving = match metric {
             None => None,
@@ -205,6 +206,7 @@ fn string_image_force(
                 };
                 if config.drops_translation() {
                     remove_net_translation(&mut d);
+                    zero_fixed(&config.fixed_atoms, &mut d);
                 }
                 if !d.dot(&d).is_finite() {
                     return Err(SaddleError::NonFinite("preconditioned band force norm"));
@@ -247,6 +249,7 @@ fn string_image_force(
     zero_fixed(&config.fixed_atoms, &mut evol);
     if config.drops_translation() {
         remove_net_translation(&mut evol);
+        zero_fixed(&config.fixed_atoms, &mut evol);
     }
     let driving = match metric {
         None => None,
@@ -290,6 +293,8 @@ fn string_image_force(
             if config.drops_translation() {
                 remove_net_translation(&mut d);
                 remove_net_translation(&mut evol);
+                zero_fixed(&config.fixed_atoms, &mut d);
+                zero_fixed(&config.fixed_atoms, &mut evol);
             }
             if !d.dot(&d).is_finite() {
                 return Err(SaddleError::NonFinite("preconditioned band force norm"));
@@ -473,9 +478,7 @@ impl BandSession {
         if anchor_before != self.string_state.prev_ci {
             self.string_state.pairs.clear();
             self.string_state.prev_step = None;
-            if anchor_before.is_some() {
-                self.solver.forget();
-            }
+            self.solver.forget();
             self.string_state.prev_ci = anchor_before;
         }
 

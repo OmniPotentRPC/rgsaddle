@@ -361,6 +361,19 @@ impl IrcSession {
         direction: IrcDirection,
     ) -> Result<Self, SaddleError> {
         let dimension = saddle.len();
+        if !saddle.iter().all(|v| v.is_finite()) || !mode.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("irc mode"));
+        }
+        if !config.dx.is_finite() || config.dx <= 0.0 {
+            return Err(SaddleError::Shape(
+                "irc dx must be positive and finite".into(),
+            ));
+        }
+        if !config.force_tol.is_finite() || config.force_tol < 0.0 {
+            return Err(SaddleError::Shape(
+                "irc force_tol must be finite and non-negative".into(),
+            ));
+        }
         if metric.len() != dimension || mode.len() != dimension {
             return Err(SaddleError::Shape(
                 "coordinate weights and mode must match the saddle".into(),
@@ -445,8 +458,15 @@ impl IrcSession {
                 "masses (N) and seed (3N) must match a nonzero saddle".into(),
             ));
         }
+        if !saddle.iter().all(|v| v.is_finite()) || !seed.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("irc mode"));
+        }
+        if !config.dr.is_finite() || config.dr == 0.0 {
+            return Err(SaddleError::NonFinite("irc hessian step"));
+        }
         let metric = MassMetric::atoms(masses.view(), n3)?;
-        let (_, g0) = surface.eval(saddle.view())?;
+        let (energy0, g0) = surface.eval(saddle.view())?;
+        require_finite(energy0, &g0, n3)?;
         let params = EigenParams::default()
             .with_kind(config.eigen_kind)
             .with_krylov(config.krylov_dim);
@@ -534,14 +554,17 @@ impl IrcSession {
             return;
         }
         let pred_reduction = g_norm * h;
-        if pred_reduction.is_nan() || pred_reduction <= 0.0 {
+        if !pred_reduction.is_finite() || pred_reduction <= 0.0 {
             return;
         }
         let ratio = (e_k - e_pred) / pred_reduction;
+        if !ratio.is_finite() || self.min_step > self.max_step {
+            return;
+        }
         if ratio > 0.75 {
-            self.config.dx = (1.2 * h).min(self.max_step);
+            self.config.dx = (1.2 * h).min(self.max_step).max(self.min_step);
         } else if ratio < 0.25 {
-            self.config.dx = (0.5 * h).max(self.min_step);
+            self.config.dx = (0.5 * h).max(self.min_step).min(self.max_step);
         }
     }
 
@@ -612,6 +635,9 @@ impl IrcSession {
         } else {
             self.hess.eigh()
         };
+        if !evals.iter().all(|e| e.is_finite()) || !evecs.iter().all(|e| e.is_finite()) {
+            return Err(SaddleError::NonFinite("irc spectrum"));
+        }
         let posdef = self.hess_pairs > 0 && evals.iter().all(|&e| e > 1e-8);
         Ok(ModelSpectrum {
             evals,
@@ -625,11 +651,14 @@ impl IrcSession {
     /// goes to rgmin at unit length, so its floors bound a curvature.
     fn update_model(&mut self, s_mw: &Array1<f64>, y_mw: &Array1<f64>) {
         let len = nrm2(s_mw.view());
-        if len == 0.0 {
+        if !len.is_finite() || len == 0.0 {
             return;
         }
         let s = s_mw / len;
         let y = y_mw / len;
+        if !s.iter().all(|v| v.is_finite()) || !y.iter().all(|v| v.is_finite()) {
+            return;
+        }
         if dot(y.view(), s.view()) > BFGS_CURVATURE {
             self.hess_pairs += 1;
         }
@@ -682,7 +711,11 @@ impl IrcSession {
             self.mode.view(),
             self.config.dr,
         )?;
-        Ok(dot(self.mode.view(), hv.view()) > 0.0)
+        let curv = dot(self.mode.view(), hv.view());
+        if !curv.is_finite() {
+            return Err(SaddleError::NonFinite("irc curvature"));
+        }
+        Ok(curv > 0.0)
     }
 
     /// One outer IRC move. [`IrcKind::SellaSphere`] and [`IrcKind::Gs2`]
@@ -698,6 +731,19 @@ impl IrcSession {
     /// [`SaddleError::Shape`] when a gradient length differs from the masses,
     /// and the errors of `surface`.
     pub fn step<S: PointSurface>(&mut self, surface: &S) -> Result<IrcReport, SaddleError> {
+        if !self.x.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("irc position"));
+        }
+        if !self.config.dx.is_finite() || self.config.dx <= 0.0 {
+            return Err(SaddleError::Shape(
+                "irc dx must be positive and finite".into(),
+            ));
+        }
+        if !self.config.force_tol.is_finite() || self.config.force_tol < 0.0 {
+            return Err(SaddleError::Shape(
+                "irc force_tol must be finite and non-negative".into(),
+            ));
+        }
         if self.config.kind == IrcKind::Morokuma {
             return self.step_morokuma(surface);
         }
@@ -707,6 +753,7 @@ impl IrcSession {
     fn step_sphere<S: PointSurface>(&mut self, surface: &S) -> Result<IrcReport, SaddleError> {
         let kicked = self.first;
         let x_from = self.x.clone();
+        let d1_kick = self.d1.clone();
         if self.first {
             axpy(1.0, self.d1.view(), &mut self.x);
             if self.config.kind == IrcKind::Gs2 {
@@ -717,8 +764,13 @@ impl IrcSession {
         let x_start = self.x.clone();
 
         let (energy0, g0) = surface.eval(self.x.view())?;
-        if !g0.iter().all(|v| v.is_finite()) {
-            return Err(SaddleError::NonFinite("irc gradient"));
+        if let Err(err) = require_finite(energy0, &g0, self.metric.len()) {
+            if kicked {
+                self.x = x_from.clone();
+                self.d1 = d1_kick;
+                self.first = true;
+            }
+            return Err(err);
         }
         if !kicked && self.config.kind == IrcKind::Gs2 {
             self.d1 = self.pivot_offset(&g0)?;
@@ -734,6 +786,9 @@ impl IrcSession {
             inner_steps += 1;
             let spectrum = self.model_spectrum()?;
             let s = self.restricted_increment(&g, &spectrum)?;
+            if !s.iter().all(|v| v.is_finite()) {
+                return Err(SaddleError::NonFinite("irc step"));
+            }
             let interior = spectrum.posdef
                 && self.arc > 8.0 * self.config.dx
                 && self.trust().cons(&s) + 1e-8 < self.radius();
@@ -781,6 +836,12 @@ impl IrcSession {
             axpy(1.0, s.view(), &mut self.x);
             let ev = surface.eval(self.x.view())?;
             // A quasi-Newton displacement cannot raise the IRC energy beyond the tolerance.
+            if let Err(err) = require_finite(ev.0, &ev.1, self.metric.len()) {
+                axpy(-1.0, s.view(), &mut self.x);
+                axpy(-1.0, s.view(), &mut self.d1);
+                self.last_step = None;
+                return Err(err);
+            }
             if ev.0 > energy + 1.0e-8 {
                 axpy(-1.0, s.view(), &mut self.x);
                 axpy(-1.0, s.view(), &mut self.d1);
@@ -790,11 +851,6 @@ impl IrcSession {
                 break;
             }
             energy = ev.0;
-            if ev.1.len() != self.metric.len() {
-                return Err(SaddleError::Shape(
-                    "irc gradient length differs from the masses".into(),
-                ));
-            }
             let y = &ev.1 - &g;
             let s_mw = self.metric.multiply_sqrt(s.view())?;
             let y_mw = self.metric.divide_sqrt(y.view())?;
@@ -845,14 +901,19 @@ impl IrcSession {
     /// `x_pred = x - h g/|g|`, then `x += -h g_avg/|g_avg|`.
     fn step_morokuma<S: PointSurface>(&mut self, surface: &S) -> Result<IrcReport, SaddleError> {
         let kicked = self.first;
+        let x_before = self.x.clone();
         if self.first {
             axpy(1.0, self.d1.view(), &mut self.x);
             self.first = false;
         }
 
         let (energy0, g0) = surface.eval(self.x.view())?;
-        if !g0.iter().all(|v| v.is_finite()) {
-            return Err(SaddleError::NonFinite("irc gradient"));
+        if let Err(err) = require_finite(energy0, &g0, self.metric.len()) {
+            if kicked {
+                self.x = x_before;
+                self.first = true;
+            }
+            return Err(err);
         }
         let max_force0 = self.force_scalar(g0.view());
         if !kicked && max_force0 <= self.config.force_tol {
@@ -879,6 +940,7 @@ impl IrcSession {
                 let mut reverted = self.x.clone();
                 axpy(-1.0, prev.view(), &mut reverted);
                 let (energy, g) = surface.eval(reverted.view())?;
+                require_finite(energy, &g, self.metric.len())?;
                 let max_force = self.force_scalar(g.view());
                 if !self.adaptive || max_force <= self.config.force_tol {
                     self.x = reverted;
@@ -913,21 +975,41 @@ impl IrcSession {
             *coordinate += step;
         }
         let ev_pred = surface.eval(x_pred.view())?;
-        if !ev_pred.1.iter().all(|v| v.is_finite()) {
-            return Err(SaddleError::NonFinite("irc gradient"));
-        }
+        require_finite(ev_pred.0, &ev_pred.1, self.metric.len())?;
         let g_pred_mw = self.metric.divide_sqrt(ev_pred.1.view())?;
         let mut g_avg = g_mw;
         axpy(1.0, g_pred_mw.view(), &mut g_avg);
         g_avg.mapv_inplace(|v| 0.5 * v);
         let ga = nrm2(g_avg.view());
-        if ga <= 1e-12 {
+        if ga <= 1e-8 * gn {
+            // Endpoint gradients cancel: the predictor crossed a root.
+            let step_mw = predictor.mapv(|c| 0.5 * c);
+            let step = self.metric.divide_sqrt(step_mw.view())?;
+            if !step.iter().all(|v| v.is_finite()) {
+                return Err(SaddleError::NonFinite("irc step"));
+            }
+            axpy(1.0, step.view(), &mut self.x);
+            let ev = surface.eval(self.x.view())?;
+            if let Err(err) = require_finite(ev.0, &ev.1, self.metric.len()) {
+                axpy(-1.0, step.view(), &mut self.x);
+                return Err(err);
+            }
+            if self.adaptive {
+                self.config.dx = (0.5 * h).max(self.min_step);
+                if self.min_step <= self.max_step {
+                    self.config.dx = self.config.dx.min(self.max_step);
+                }
+            }
+            self.last_outer = Some(step);
+            self.d1.fill(0.0);
+            self.arc += nrm2(step_mw.view());
+            let max_force = self.force_scalar(ev.1.view());
             return Ok(IrcReport {
-                energy: energy0,
-                max_force: max_force0,
+                energy: ev.0,
+                max_force,
                 arc: self.arc,
-                inner_steps: 1,
-                at_minimum: !kicked,
+                inner_steps: 2,
+                at_minimum: !kicked && max_force <= self.config.force_tol,
             });
         }
 
@@ -939,13 +1021,17 @@ impl IrcSession {
             *slot = dmw;
         }
         let s = self.metric.divide_sqrt(weighted_step.view())?;
+        if !s.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("irc step"));
+        }
         // A backward corrector stays while the force is above the
         // tolerance. Declaring that point a minimum stops the path short
         // of the basin the length update is still walking toward.
         axpy(1.0, s.view(), &mut self.x);
         let ev = surface.eval(self.x.view())?;
-        if !ev.1.iter().all(|v| v.is_finite()) {
-            return Err(SaddleError::NonFinite("irc gradient"));
+        if let Err(err) = require_finite(ev.0, &ev.1, self.metric.len()) {
+            axpy(-1.0, s.view(), &mut self.x);
+            return Err(err);
         }
         let max_force = self.force_scalar(ev.1.view());
         self.last_outer = Some(s);
@@ -985,6 +1071,18 @@ impl IrcSession {
     }
 }
 
+fn require_finite(energy: f64, g: &Array1<f64>, n: usize) -> Result<(), SaddleError> {
+    if g.len() != n {
+        return Err(SaddleError::Shape(
+            "irc gradient length differs from the masses".into(),
+        ));
+    }
+    if !energy.is_finite() || !g.iter().all(|v| v.is_finite()) {
+        return Err(SaddleError::NonFinite("irc gradient"));
+    }
+    Ok(())
+}
+
 /// rgmin `qn_irc_restricted` with the level shift found by bisection.
 ///
 /// In MW coordinates `s(alpha) + d1 = V w / (|L| + alpha)` with
@@ -1008,16 +1106,32 @@ fn sphere_increment(
         let (s_mw, _) = qn_irc_get_s(&spectrum.evals, &spectrum.evecs, &g_mw, &d1_mw, alpha);
         metric.divide_sqrt(s_mw.view())
     };
+    if !trust.dx.is_finite() {
+        return Err(SaddleError::NonFinite("irc radius"));
+    }
+    if trust.dx <= 0.0 {
+        return Err(SaddleError::Shape("irc radius must be positive".into()));
+    }
     let s0 = step_at(0.0)?;
+    if !s0.iter().all(|v| v.is_finite()) {
+        return Err(SaddleError::NonFinite("irc step"));
+    }
     if trust.cons(&s0) <= trust.dx + 1e-14 {
-        return match inside {
-            Inside::Keep => Ok(s0),
-            Inside::Radial => Ok(trust.project(&s0)),
-            Inside::Chord => chord_exit(&d1_mw, &s0, trust, metric),
+        let s = match inside {
+            Inside::Keep => s0,
+            Inside::Radial => trust.project(&s0),
+            Inside::Chord => chord_exit(&d1_mw, &s0, trust, metric)?,
         };
+        if !s.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("irc step"));
+        }
+        return Ok(s);
     }
     let curvature = spectrum.evals.mapv(f64::abs);
     let w = &curvature * &spectrum.evecs.t().dot(&d1_mw) - spectrum.evecs.t().dot(&g_mw);
+    if !curvature.iter().all(|v| v.is_finite()) || !w.iter().all(|v| v.is_finite()) {
+        return Err(SaddleError::NonFinite("irc level shift"));
+    }
     let radius = |alpha: f64| {
         w.iter()
             .zip(&curvature)
@@ -1026,19 +1140,37 @@ fn sphere_increment(
             .sqrt()
     };
     let mut hi = nrm2(w.view()) / trust.dx;
+    if !hi.is_finite() {
+        return Err(SaddleError::NonFinite("irc level shift"));
+    }
     let mut lo = (hi - curvature.fold(0.0, |a: f64, &b| a.max(b))).max(0.0);
+    let mut spins = 0usize;
     loop {
+        spins += 1;
+        if spins > 4096 {
+            return Err(SaddleError::Solver(
+                "IRC level shift did not converge".into(),
+            ));
+        }
         let mid = 0.5 * (lo + hi);
-        if mid <= lo || mid >= hi {
+        if !mid.is_finite() || mid <= lo || mid >= hi {
             break;
         }
-        if radius(mid) > trust.dx {
+        let rho = radius(mid);
+        if !rho.is_finite() {
+            return Err(SaddleError::NonFinite("irc level shift"));
+        }
+        if rho > trust.dx {
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    step_at(hi)
+    let s = step_at(hi)?;
+    if !s.iter().all(|v| v.is_finite()) {
+        return Err(SaddleError::NonFinite("irc step"));
+    }
+    Ok(s)
 }
 
 /// `s` scaled to `tau s / |s|` in MW coordinates, the root `tau >= 0` of
@@ -1058,6 +1190,9 @@ fn chord_exit(
     let b = dot(d1_mw.view(), s_mw.view()) / len;
     let c = dot(d1_mw.view(), d1_mw.view()) - trust.dx * trust.dx;
     let tau = -b + (b * b - c).max(0.0).sqrt();
+    if !tau.is_finite() {
+        return Err(SaddleError::NonFinite("irc step"));
+    }
     Ok(s.mapv(|v| v * tau / len))
 }
 
@@ -1095,13 +1230,31 @@ fn hessian_action<S: PointSurface>(
         return Ok(hv);
     }
     let magnitude = v.dot(&v).sqrt();
+    if !magnitude.is_finite() {
+        return Err(SaddleError::NonFinite("irc curvature"));
+    }
     if magnitude == 0.0 {
         return Ok(Array1::zeros(v.len()));
+    }
+    if !dr.is_finite() || dr == 0.0 {
+        return Err(SaddleError::NonFinite("irc hessian step"));
     }
     let unit = &v / magnitude;
     let shifted = &x + &(&unit * dr);
     let (_, g1) = surface.eval(shifted.view())?;
-    Ok((&g1 - &g0) * (magnitude / dr))
+    if g1.len() != g0.len() {
+        return Err(SaddleError::Shape(
+            "irc gradient length differs from the masses".into(),
+        ));
+    }
+    if !g1.iter().all(|v| v.is_finite()) {
+        return Err(SaddleError::NonFinite("irc gradient"));
+    }
+    let hv = (&g1 - &g0) * (magnitude / dr);
+    if !hv.iter().all(|v| v.is_finite()) {
+        return Err(SaddleError::NonFinite("irc curvature"));
+    }
+    Ok(hv)
 }
 
 /// `M^{-1/2} H M^{-1/2}` on the complement of the excluded directions.

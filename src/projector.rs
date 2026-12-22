@@ -326,10 +326,18 @@ impl Hyperplane {
     /// normalized.
     pub fn new(point: Array1<f64>, normal: Array1<f64>) -> Result<Self, SaddleError> {
         check_plane(&point, &normal)?;
-        let norm = normal.dot(&normal).sqrt();
+        let norm2 = normal.dot(&normal);
+        let normal = if norm2.is_finite() && norm2 > 0.0 {
+            normal / norm2.sqrt()
+        } else {
+            unit_from_scaled(&normal)?
+        };
+        if normal.iter().any(|value| !value.is_finite()) {
+            return Err(SaddleError::NonFinite("hyperplane"));
+        }
         Ok(Self {
             point,
-            normal: normal / norm,
+            normal,
             projection_normal: None,
         })
     }
@@ -342,7 +350,10 @@ impl Hyperplane {
     ) -> Result<Self, SaddleError> {
         let raw = derivative.to_owned();
         let mut plane = Self::new(point.to_owned(), raw.clone())?;
-        plane.projection_normal = Some(raw);
+        let denominator = raw.dot(&raw);
+        if denominator.is_finite() && denominator > 0.0 {
+            plane.projection_normal = Some(raw);
+        }
         Ok(plane)
     }
 
@@ -708,11 +719,32 @@ fn check_plane(point: &Array1<f64>, normal: &Array1<f64>) -> Result<(), SaddleEr
     if !point.iter().chain(normal).all(|value| value.is_finite()) {
         return Err(SaddleError::NonFinite("hyperplane"));
     }
-    let norm = normal.dot(normal).sqrt();
-    if norm <= 0.0 {
+    let scale = normal
+        .iter()
+        .fold(0.0_f64, |max, value| max.max(value.abs()));
+    if !(scale.is_finite() && scale > 0.0) {
         return Err(SaddleError::Invalid("hyperplane normal vanishes".into()));
     }
     Ok(())
+}
+
+fn unit_from_scaled(normal: &Array1<f64>) -> Result<Array1<f64>, SaddleError> {
+    let scale = normal
+        .iter()
+        .fold(0.0_f64, |max, value| max.max(value.abs()));
+    if !(scale.is_finite() && scale > 0.0) {
+        return Err(SaddleError::Invalid("hyperplane normal vanishes".into()));
+    }
+    let scaled = normal / scale;
+    let norm = scaled.dot(&scaled).sqrt();
+    if !(norm.is_finite() && norm > 0.0) {
+        return Err(SaddleError::Invalid("hyperplane normal vanishes".into()));
+    }
+    let unit = scaled / norm;
+    if unit.iter().any(|value| !value.is_finite()) {
+        return Err(SaddleError::NonFinite("hyperplane"));
+    }
+    Ok(unit)
 }
 
 /// Orthonormal basis of the span of `rows`, each of length `n`, by

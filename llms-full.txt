@@ -38,7 +38,7 @@ A host builds a band, steps until the projected force is under `force_tol`, and 
 ## 1. Depend on the published crate
 ```toml
 [dependencies]
-rgsaddle = "2.0.0"
+rgsaddle = "2.1.0"
 ndarray = "0.17"
 ```
 
@@ -3478,10 +3478,12 @@ pairs never distort saddle ascent.
 `DescriptorBandSession` supports frozen substrate constraints via
 `with_frozen_atoms` and `with_frozen_coordinates`, configurable L-BFGS curvature
 memory via `with_lbfgs_history`, explicit scale-normalized Frobenius
-Tikhonov damping via `with_scale_normalized_damping`, and optional
-parameter-free curvature-adaptive second-order Levi-Civita geodesic step
-retraction via `with_geodesic_retraction` (queried with
-`geodesic_retraction_enabled`).
+Tikhonov damping via `with_scale_normalized_damping`, descriptor pullback-metric
+preconditioning via `with_metric_optimizer` (installing
+`rgmin::PreconSpec::DescriptorBand` on the band solver; bands with frozen
+coordinates are refused), and optional parameter-free curvature-adaptive
+second-order Levi-Civita geodesic step retraction via
+`with_geodesic_retraction` (queried with `geodesic_retraction_enabled`).
 
 Configurations can be constructed directly from a boxed `Descriptor` or decoded
 from a single-source Cap'n Proto `RgDescConfig` wire message via

@@ -2094,6 +2094,7 @@ dependencies = [
  "ndarray",
  "rand 0.9.5",
  "rayon",
+ "rgdesc-core",
  "rgsafemath-core 0.6.0",
  "thiserror 2.0.21",
 ]
@@ -2122,7 +2123,7 @@ dependencies = [
 
 [[package]]
 name = "rgsaddle"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "approx",
  "capnp",

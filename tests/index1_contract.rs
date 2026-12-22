@@ -118,7 +118,7 @@ fn restricted_steps_accept_strided_eigenvectors_and_masses() {
             )
             .unwrap();
             assert_eq!(owned.mapv(f64::to_bits), strided.mapv(f64::to_bits));
-            assert!(strided.dot(&strided).sqrt() <= radius);
+            assert!(rgsafemath_core::blue_norm2(strided.as_slice().unwrap()) <= radius);
         }
     }
 }

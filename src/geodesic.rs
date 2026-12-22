@@ -522,16 +522,13 @@ pub fn geodesic_path<C: GeodesicChart + ?Sized>(
         }
         let settled = moved <= config.step_tol;
         let measured = measure(path.view(), chart, config.bound_samples, None)?;
-        if !settled || bounds_tight(&measured.total, config) {
+        if !settled || bounds_tight(&measured.total, measured.segments.len(), config) {
             break (measured.total, settled);
         }
-        let grown = insert_midpoints(&path, &measured.segments, config, chart.cell());
-        if grown.nrows() == path.nrows()
-            || measure(grown.view(), chart, config.bound_samples, None).is_err()
-        {
-            break (measured.total, true);
+        match accepted_growth(&path, &measured.segments, config, chart) {
+            Some(grown) => path = grown,
+            None => break (measured.total, settled),
         }
-        path = grown;
     };
     let images = path.nrows();
     Ok((
@@ -688,6 +685,7 @@ struct Sample {
     b: Array2<f64>,
 }
 
+#[derive(Clone)]
 struct Segment {
     length: f64,
     lower: f64,
@@ -735,6 +733,11 @@ fn sample<C: GeodesicChart + ?Sized>(chart: &C, x: ArrayView1<f64>) -> Result<Sa
     let mut q = Array1::zeros(nq);
     let mut b = Array2::zeros((nq, dof));
     chart.eval(x, &mut q, &mut b)?;
+    if q.len() != nq || b.dim() != (nq, dof) {
+        return Err(SaddleError::Shape(
+            "geodesic chart must keep q and the Wilson matrix at the declared shape".into(),
+        ));
+    }
     if q.iter().any(|v| !v.is_finite()) || b.iter().any(|v| !v.is_finite()) {
         return Err(SaddleError::NonFinite("geodesic chart"));
     }
@@ -923,9 +926,11 @@ fn bound_samples_include_midpoint(samples: usize) -> bool {
     samples >= 2 && samples.is_multiple_of(2)
 }
 
-fn bounds_tight(lengths: &GeodesicLengths, config: &GeodesicConfig) -> bool {
-    lengths.lower + CHORD_FLOOR >= config.lower_ratio * lengths.length
-        && lengths.upper <= config.upper_ratio * lengths.length + CHORD_FLOOR
+fn bounds_tight(lengths: &GeodesicLengths, segments: usize, config: &GeodesicConfig) -> bool {
+    // One floor per segment, so per-segment tightness implies a tight total.
+    let slack = CHORD_FLOOR * (segments.max(1) as f64);
+    lengths.lower + slack >= config.lower_ratio * lengths.length
+        && lengths.upper <= config.upper_ratio * lengths.length + slack
 }
 
 fn segment_gap(seg: &Segment, config: &GeodesicConfig) -> f64 {
@@ -1007,6 +1012,60 @@ fn insert_midpoints(
     out
 }
 
+fn poisoned(seg: &Segment) -> bool {
+    seg.length == 0.0 && seg.upper < 0.0
+}
+
+fn poison_worst(segments: &mut [Segment], config: &GeodesicConfig) -> bool {
+    let scan = |loose_only: bool| -> Option<(usize, f64)> {
+        let mut best: Option<(usize, f64)> = None;
+        for (i, seg) in segments.iter().enumerate() {
+            if poisoned(seg) {
+                continue;
+            }
+            if loose_only && !segment_loose(seg, config) {
+                continue;
+            }
+            let gap = segment_gap(seg, config);
+            if best.map(|(_, old)| gap > old).unwrap_or(true) {
+                best = Some((i, gap));
+            }
+        }
+        best
+    };
+    let Some((index, _)) = scan(true).or_else(|| scan(false)) else {
+        return false;
+    };
+    segments[index].length = 0.0;
+    segments[index].lower = 1.0;
+    segments[index].upper = -1.0;
+    true
+}
+
+/// Keep the largest set of ranked splits whose refined path still measures.
+/// A singular new sample drops the worst remaining segment and tries again.
+fn accepted_growth<C: GeodesicChart + ?Sized>(
+    path: &Array2<f64>,
+    segments: &[Segment],
+    config: &GeodesicConfig,
+    chart: &C,
+) -> Option<Array2<f64>> {
+    let mut segs = segments.to_vec();
+    for _ in 0..=segs.len() {
+        let grown = insert_midpoints(path, &segs, config, chart.cell());
+        if grown.nrows() == path.nrows() {
+            return None;
+        }
+        if measure(grown.view(), chart, config.bound_samples, None).is_ok() {
+            return Some(grown);
+        }
+        if !poison_worst(&mut segs, config) {
+            return None;
+        }
+    }
+    None
+}
+
 fn sweep<C: GeodesicChart + ?Sized>(
     path: &mut Array2<f64>,
     chart: &C,
@@ -1036,8 +1095,8 @@ fn sweep<C: GeodesicChart + ?Sized>(
             max_disp = disp;
         }
     }
-    // A refused trial reverts the image, so the displacement is zero. That
-    // zero is not an accepted step and must not settle the pass.
+    // False only when a refusal restored the original image and its gradient
+    // is still above the tolerance. That zero move must not settle the pass.
     if !accepted_stop && max_disp <= config.step_tol {
         max_disp = config.step_tol.next_up();
     }
@@ -1130,8 +1189,16 @@ fn relax_image<C: GeodesicChart + ?Sized>(
     if !rejected {
         return Ok(true);
     }
-    // The restored point settles the image only when its own gradient,
-    // measured on that accepted geometry, meets the tolerance.
+    // A later refusal keeps the last accepted step. That displacement is real.
+    // Only a refusal that restores the original image is unmoved.
+    let mut moved = 0.0;
+    for k in 0..dof {
+        let d = path[(index, k)] - start[k];
+        moved += d * d;
+    }
+    if moved.is_finite() && moved > 0.0 {
+        return Ok(true);
+    }
     Ok(image_gradient_meets(path, index, chart, samples, grad_tol))
 }
 
@@ -1405,6 +1472,60 @@ mod tests {
             None,
         );
         assert!((free[(1, 3)] - 5.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn total_bound_slack_covers_one_floor_per_segment() {
+        let config = GeodesicConfig::default();
+        let lengths = GeodesicLengths {
+            length: 1.0,
+            lower: config.lower_ratio - 1.5 * CHORD_FLOOR,
+            upper: 0.0,
+        };
+        assert!(bounds_tight(&lengths, 2, &config));
+        assert!(!bounds_tight(&lengths, 1, &config));
+    }
+
+    #[test]
+    fn a_singular_refinement_does_not_drop_the_other_segment() {
+        struct RefuseQuarter;
+        impl GeodesicChart for RefuseQuarter {
+            fn n_coords(&self) -> usize {
+                1
+            }
+            fn eval(
+                &self,
+                x: ndarray::ArrayView1<f64>,
+                q: &mut Array1<f64>,
+                b: &mut Array2<f64>,
+            ) -> Result<(), SaddleError> {
+                if x.iter().any(|v| (*v - 0.25).abs() < 1e-9) {
+                    return Err(SaddleError::Invalid("quarter".into()));
+                }
+                q[0] = x[0];
+                b.fill(0.0);
+                b[(0, 0)] = 1.0;
+                Ok(())
+            }
+        }
+        let path = Array2::from_shape_vec((3, 1), vec![0.0, 1.0, 3.0]).unwrap();
+        let loose = [
+            Segment {
+                length: 1.0,
+                lower: 0.0,
+                upper: 5.0,
+            },
+            Segment {
+                length: 1.0,
+                lower: 0.0,
+                upper: 5.0,
+            },
+        ];
+        let grown =
+            accepted_growth(&path, &loose, &GeodesicConfig::default(), &RefuseQuarter).unwrap();
+        assert_eq!(grown.nrows(), 4);
+        assert!((grown[(2, 0)] - 2.0).abs() < 1e-12, "{}", grown[(2, 0)]);
+        assert!(grown.iter().all(|v| (*v - 0.5).abs() > 1e-8));
     }
 
     #[test]

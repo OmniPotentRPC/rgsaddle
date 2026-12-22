@@ -8,8 +8,8 @@ project = "rgsaddle"
 copyright = "2026, Rohit Goswami"
 author = "Rohit Goswami"
 # [[[cog import rgsaddle_version as v; cog.outl(f'release = "{v.VERSION}"'); cog.outl(f'version = "{v.VERSION}"')]]]
-release = "2.0.0"
-version = "2.0.0"
+release = "2.1.0"
+version = "2.1.0"
 # [[[end]]]
 
 extensions = [

@@ -84,6 +84,11 @@ pub(crate) fn reject(config: &BandConfig, dof: usize) -> Result<(), SaddleError>
             "remove_rotation_and_translation is not combined with a free end".into(),
         ));
     }
+    if !dof.is_multiple_of(3) {
+        return Err(SaddleError::Invalid(
+            "remove_rotation_and_translation needs 3N coordinates".into(),
+        ));
+    }
     let atoms = dof / 3;
     if atoms < 3 {
         return Err(SaddleError::Invalid(

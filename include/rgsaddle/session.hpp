@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -29,6 +30,29 @@ inline void check(int status) {
     if (status != RGSADDLE_OK) {
         throw std::runtime_error(status_name(status));
     }
+}
+
+/// Product of up to three nonnegative counts. A negative factor or a product
+/// that does not fit in `size_t` throws instead of wrapping the allocation.
+inline std::size_t checked_count(std::int64_t a, std::int64_t b = 1, std::int64_t c = 1) {
+    if (a < 0 || b < 0 || c < 0) {
+        throw std::invalid_argument("rgsaddle count is negative");
+    }
+    const auto ua = static_cast<std::uint64_t>(a);
+    const auto ub = static_cast<std::uint64_t>(b);
+    const auto uc = static_cast<std::uint64_t>(c);
+    if (ub != 0 && ua > UINT64_MAX / ub) {
+        throw std::invalid_argument("rgsaddle buffer size overflows");
+    }
+    const auto ab = ua * ub;
+    if (uc != 0 && ab > UINT64_MAX / uc) {
+        throw std::invalid_argument("rgsaddle buffer size overflows");
+    }
+    const auto product = ab * uc;
+    if (product > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
+        throw std::invalid_argument("rgsaddle buffer size overflows");
+    }
+    return static_cast<std::size_t>(product);
 }
 
 inline int abi_version() noexcept { return rgsaddle_abi_version(); }
@@ -113,9 +137,13 @@ struct SaddleIndex {
         out.evaluations = r.evaluations;
         out.total_evaluations = r.total_evaluations;
         out.escapes = r.escapes;
-        const auto resolved = static_cast<std::size_t>(r.n_curvatures);
-        if (curvatures.size() > resolved) {
-            curvatures.resize(resolved);
+        if (r.n_curvatures < 0) {
+            curvatures.clear();
+        } else {
+            const auto resolved = static_cast<std::size_t>(r.n_curvatures);
+            if (curvatures.size() > resolved) {
+                curvatures.resize(resolved);
+            }
         }
         out.curvatures = std::move(curvatures);
         return out;
@@ -329,7 +357,7 @@ public:
     }
 
     [[nodiscard]] std::vector<double> positions() const {
-        std::vector<double> out(static_cast<std::size_t>(n_images_ * 3 * n_atoms_));
+        std::vector<double> out(checked_count(n_images_, 3, n_atoms_));
         positions(out.data());
         return out;
     }
@@ -631,7 +659,7 @@ public:
     }
 
     [[nodiscard]] std::vector<double> positions() const {
-        std::vector<double> out(static_cast<std::size_t>(n_images_ * 3 * n_atoms_));
+        std::vector<double> out(checked_count(n_images_, 3, n_atoms_));
         check(rgsaddle_ocineb_positions(handle_, out.data()));
         return out;
     }
@@ -710,7 +738,7 @@ public:
     void translated(double* out) const { check(rgsaddle_indexk_translated(handle_, out)); }
 
     [[nodiscard]] std::vector<double> position() const {
-        std::vector<double> out(static_cast<std::size_t>(3 * n_atoms_));
+        std::vector<double> out(checked_count(3, n_atoms_));
         position(out.data());
         return out;
     }
@@ -795,14 +823,14 @@ public:
 
     [[nodiscard]] std::vector<double> positions() const {
         const auto rows = n_images();
-        std::vector<double> out(static_cast<std::size_t>(rows * 3 * n_atoms_));
+        std::vector<double> out(checked_count(rows, 3, n_atoms_));
         positions(out.data());
         return out;
     }
 
     [[nodiscard]] std::vector<std::uint64_t> ids() const {
         const auto rows = n_images();
-        std::vector<std::uint64_t> out(static_cast<std::size_t>(rows));
+        std::vector<std::uint64_t> out(checked_count(rows));
         check(rgsaddle_growing_string_ids(handle_, out.data()));
         return out;
     }

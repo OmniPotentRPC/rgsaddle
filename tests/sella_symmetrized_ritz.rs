@@ -79,19 +79,22 @@ fn walk(symmetrized: Option<bool>) -> (Vec<usize>, Array1<f64>) {
 /// same per-step evaluation counts `[8, 2, 2, 2]`, with positions moved
 /// by at most 6.7e-13 relative to the `c5db52aa` walk by the compensated
 /// reductions.
+/// Refreshed for rgsafemath-core 0.10.0 + rgmin 1.6.0 (DGKS selective
+/// reorthogonalization and `blue_norm2` norms): identical `[8, 2, 2, 2]`
+/// evaluation counts, positions shifted at the `1e-13` rounding floor.
 const DEFAULT_BITS: [u64; 12] = [
-    0xbfff7a56b3b930c4,
-    0xbfec29aa047b93ce,
-    0xbfa8f3f517a5185f,
-    0x3fecdce5b34f0b3a,
-    0x3fe15c67823c9e0e,
-    0x3fa1bca4339c308c,
-    0x3fe709b76c7b616a,
-    0x3fd43e6e43dc4793,
-    0x3fbdb120d09b136a,
-    0x3fe0d09fa3d0eab7,
-    0x3fc87abcdd6c3dbd,
-    0x3fadc094618b12f6,
+    0xbfff7a56b3b930bc,
+    0xbfec29aa047b9400,
+    0xbfa8f3f517a51766,
+    0x3fecdce5b34f0b18,
+    0x3fe15c67823c9e1f,
+    0x3fa1bca4339c2f4a,
+    0x3fe709b76c7b6172,
+    0x3fd43e6e43dc4781,
+    0x3fbdb120d09b14da,
+    0x3fe0d09fa3d0eac4,
+    0x3fc87abcdd6c3e64,
+    0x3fadc094618b105d,
 ];
 
 #[test]

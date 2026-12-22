@@ -5,6 +5,16 @@ All notable changes to rgsaddle since 0.3.2 are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-20
+
+### Changed
+
+- Upgrade `rgsafemath-core` to `0.10.1` across dimer, OCI-NEB, AutoNEB, IRC, Sella, OH-TST, NPT, force-matching, and descriptor-band kernels using Blue-scaled norms, Kahan angles, compensated reductions, and overflow-safe projections.
+
+### Fixed
+
+- Return `SaddleError::NonFinite` on overflowing Sella internal projections and NPT barostat couplings, preserve `report.saddle_index` on higher-index saddle escape steps, and refresh bit-exact trajectory pins for `rgsafemath-core` 0.10.1.
+
 ## [2.0.0] - 2026-12-20
 
 ### Breaking

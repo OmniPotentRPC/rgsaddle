@@ -165,8 +165,13 @@ pub fn numerical_hvp_proj<S: PointSurface>(
             "numerical HVP gradient length must match the 3N frame".into(),
         ));
     }
+    if !(eta.is_finite() && eta > 0.0) {
+        return Err(SaddleError::Invalid(
+            "finite-difference step must be positive and finite".into(),
+        ));
+    }
     let vn = nrm2(v_full.view());
-    if vn < 1e-12 {
+    if !vn.is_finite() || vn < 1e-12 {
         return Ok(Array1::zeros(v.len()));
     }
     let sign = hessian_vec_sign(v_full.view(), g0, x0);
@@ -214,7 +219,7 @@ pub fn retract_hvp<M: Manifold>(
     sign: f64,
 ) -> Array1<f64> {
     let vn = nrm2(v.view());
-    if vn < 1e-12 {
+    if !vn.is_finite() || vn < 1e-12 {
         return x.clone();
     }
     let mut s = Array1::zeros(v.len());
@@ -258,10 +263,15 @@ pub fn numerical_hvp_on<S: PointSurface, M: Manifold>(
             "numerical HVP length must match the 3N frame".into(),
         ));
     }
+    if !(eta.is_finite() && eta > 0.0) {
+        return Err(SaddleError::Invalid(
+            "finite-difference step must be positive and finite".into(),
+        ));
+    }
     let x = x0.to_owned();
     let v_t = project_hvp(man, &x, &v.to_owned());
     let vn = nrm2(v_t.view());
-    if vn < 1e-12 {
+    if !vn.is_finite() || vn < 1e-12 {
         return Ok(Array1::zeros(x.len()));
     }
     let sign = hessian_vec_sign(v_t.view(), g0, x0);
@@ -486,12 +496,18 @@ pub(crate) fn finite_difference_hessian<S: PointSurface>(
     Ok(h)
 }
 
-/// Euclidean norm `√(v · v)` with the `ndarray` dot product.
+/// Overflow- and underflow-safe Euclidean norm `||v||_2` via `rgsafemath-core`.
 pub(crate) fn l2(v: ArrayView1<f64>) -> f64 {
-    v.dot(&v).sqrt()
+    if let Some(s) = v.as_slice() {
+        rgsafemath_core::blue_norm2(s)
+    } else {
+        let owned: Vec<f64> = v.iter().copied().collect();
+        rgsafemath_core::blue_norm2(&owned)
+    }
 }
 
-/// Modified Gram-Schmidt. Columns of `x` are orthonormalized against
+/// Modified Gram-Schmidt with Daniel-Gragg-Kaufman-Stewart (1976) selective
+/// reorthogonalization. Columns of `x` are orthonormalized against
 /// each other and against the optional `y` basis, which is assumed
 /// orthonormal already. Columns with residual norm at most `eps` are dropped.
 ///
@@ -513,11 +529,19 @@ pub fn modified_gram_schmidt(
     let y_keep = cols.len();
     for j in 0..x.ncols() {
         let mut v = x.column(j).to_owned();
+        let orig_norm = nrm2(v.view());
         for b in &cols {
             let c = dot(v.view(), b.view());
             axpy(-c, b.view(), &mut v);
         }
-        let nn = nrm2(v.view());
+        let mut nn = nrm2(v.view());
+        if nn > eps && nn < 0.707_106_781_186_547_5 * orig_norm {
+            for b in &cols {
+                let c = dot(v.view(), b.view());
+                axpy(-c, b.view(), &mut v);
+            }
+            nn = nrm2(v.view());
+        }
         if nn > eps {
             v.mapv_inplace(|a| a / nn);
             cols.push(v);

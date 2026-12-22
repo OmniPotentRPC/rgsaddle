@@ -92,8 +92,8 @@ const COINCIDENT: f64 = 1e-12;
 #[cfg(test)]
 const PIVOT_TOLERANCE: f64 = 1e-14;
 
-/// A target arc this close to an end of the curve, as a fraction of the
-/// total arc length, is that end, and one further out is refused.
+/// A target past an end by at most this fraction of the arc length is
+/// that end. A target further outside is refused.
 const ARC_END_TOLERANCE: f64 = 1e-9;
 
 /// [`Spline::at_arc`] stops when the arc at the iterate is within this
@@ -144,7 +144,16 @@ fn not_a_knot_equal_arc(positions: &mut Array2<f64>, anchor: Option<usize>, cell
         return;
     }
     let mut targets: Vec<(usize, f64)> = Vec::with_capacity(n);
-    let split = anchor.and_then(|a| kept.iter().position(|&i| i == a).map(|k| (a, arc[k])));
+    let split = match anchor {
+        Some(a) => {
+            let at = spline_arc_at(&spline, &arc, s[a]);
+            if !at.is_finite() {
+                return;
+            }
+            Some((a, at.clamp(0.0, length)))
+        }
+        None => None,
+    };
     match split {
         Some((a, at)) => {
             let left = at / a as f64;
@@ -154,11 +163,7 @@ fn not_a_knot_equal_arc(positions: &mut Array2<f64>, anchor: Option<usize>, cell
         }
         None => {
             let h = length / (n - 1) as f64;
-            targets.extend(
-                (1..n - 1)
-                    .filter(|&j| Some(j) != anchor)
-                    .map(|j| (j, j as f64 * h)),
-            );
+            targets.extend((1..n - 1).map(|j| (j, j as f64 * h)));
         }
     }
     // A target the curve cannot reach leaves every image where it was.
@@ -196,6 +201,29 @@ fn distinct_knots(s: &[f64], anchor: Option<usize>, tol: f64) -> Vec<usize> {
         }
     }
     kept
+}
+
+/// Arc length of `spline` at polyline parameter `param`.
+///
+/// `param` is clamped to the knot interval. A non-finite parameter, or a
+/// `knot_arc` whose length differs from the knot count, yields `NaN`.
+fn spline_arc_at(spline: &Spline, knot_arc: &[f64], param: f64) -> f64 {
+    let knots = spline.knots();
+    if knots.is_empty() || knot_arc.len() != knots.len() || !param.is_finite() {
+        return f64::NAN;
+    }
+    let last = knots.len() - 1;
+    if !knot_arc[last].is_finite() {
+        return f64::NAN;
+    }
+    if param <= knots[0] {
+        return knot_arc[0];
+    }
+    if param >= knots[last] {
+        return knot_arc[last];
+    }
+    let seg = spline.segment(param);
+    knot_arc[seg] + spline.arc_between(seg, knots[seg], param)
 }
 
 /// Value and the first two derivatives of a [`Spline`] at one parameter.
@@ -551,10 +579,10 @@ impl Spline {
     /// the knot arcs `arc`: Newton on the arc, kept inside a bisection
     /// bracket of the segment.
     ///
-    /// A target within [`ARC_END_TOLERANCE`] of an end of the curve, or
-    /// beyond it by no more than that, is that end's knot. A target further
-    /// out, or one that is not finite, has no parameter and gives `None`,
-    /// as does a set of knot arcs that does not rise.
+    /// A target on an end, or past it by at most [`ARC_END_TOLERANCE`],
+    /// is that end's knot. A target further out, or one that is not
+    /// finite, has no parameter and gives `None`, as does a set of knot
+    /// arcs that does not rise.
     pub(crate) fn at_arc(&self, arc: &[f64], target: f64) -> Option<f64> {
         let k = self.t.len();
         if arc.len() != k {
@@ -863,9 +891,12 @@ pub fn segment_lengths(
         return chords;
     };
     let arcs = spline.knot_arcs();
-    let mut lengths = vec![0.0; n - 1];
-    for (k, pair) in kept.windows(2).enumerate() {
-        lengths[pair[1] - 1] = arcs[k + 1] - arcs[k];
+    let mut prev = spline_arc_at(&spline, &arcs, t[0]);
+    let mut lengths = Vec::with_capacity(n - 1);
+    for &ti in &t[1..n] {
+        let here = spline_arc_at(&spline, &arcs, ti);
+        lengths.push(here - prev);
+        prev = here;
     }
     lengths
 }
@@ -999,6 +1030,29 @@ mod tests {
         let s = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0];
         assert_eq!(distinct_knots(&s, None, 1e-12), vec![0, 2, 5]);
         assert_eq!(distinct_knots(&s, Some(3), 1e-12), vec![0, 3, 5]);
+    }
+
+    #[test]
+    fn segment_arcs_follow_the_image_parameters() {
+        let tail = array![[0.0], [1.0], [1.0]];
+        let tail_lengths = segment_lengths(&tail, None, Reparametrization::NotAKnot);
+        assert_abs_diff_eq!(tail_lengths[0], 1.0, epsilon = 1e-12);
+        assert_abs_diff_eq!(tail_lengths[1], 0.0, epsilon = 1e-12);
+        let head = array![[0.0], [0.0], [1.0]];
+        let head_lengths = segment_lengths(&head, None, Reparametrization::NotAKnot);
+        assert_abs_diff_eq!(head_lengths[0], 0.0, epsilon = 1e-12);
+        assert_abs_diff_eq!(head_lengths[1], 1.0, epsilon = 1e-12);
+    }
+
+    #[test]
+    fn anchor_coincident_with_the_start_does_not_fold_the_band() {
+        let mut band = array![[0.0], [0.0], [0.0], [1.0], [2.0]];
+        not_a_knot_equal_arc(&mut band, Some(2), None);
+        assert_abs_diff_eq!(band[[0, 0]], 0.0, epsilon = 1e-12);
+        assert_abs_diff_eq!(band[[1, 0]], 0.0, epsilon = 1e-12);
+        assert_abs_diff_eq!(band[[2, 0]], 0.0, epsilon = 1e-12);
+        assert_abs_diff_eq!(band[[3, 0]], 1.0, epsilon = 1e-12);
+        assert_abs_diff_eq!(band[[4, 0]], 2.0, epsilon = 1e-12);
     }
 
     fn curve() -> (Spline, Vec<f64>) {
