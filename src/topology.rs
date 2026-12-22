@@ -503,11 +503,6 @@ pub(crate) fn join_frame(x: ArrayView1<f64>, dummies: ArrayView1<f64>) -> Array1
     f
 }
 
-/// Angle between `u` and `v` in `[0, pi]` without an arccosine domain.
-fn angle_between(u: [f64; 3], v: [f64; 3]) -> f64 {
-    norm3(cross3(u, v)).atan2(dot3(u, v))
-}
-
 fn negate(s: Shift) -> Shift {
     [-s[0], -s[1], -s[2]]
 }
@@ -883,7 +878,7 @@ impl<'a> Builder<'a> {
     }
 
     fn bend(&self, centre: usize, a: Nbr, c: Nbr) -> f64 {
-        angle_between(self.arm(centre, a), self.arm(centre, c))
+        rgsafemath_core::angle_rad(&self.arm(centre, a), &self.arm(centre, c))
     }
 
     fn push_angle(&mut self, centre: usize, p: Nbr, q: Nbr) {
@@ -1187,7 +1182,7 @@ pub(crate) fn arm_angle(
         }
         sub3(p, [x[3 * centre], x[3 * centre + 1], x[3 * centre + 2]])
     };
-    angle_between(at(a), at(c))
+    rgsafemath_core::angle_rad(&at(a), &at(c))
 }
 
 /// The direction of a dummy atom for arms `va` and `vc`: along

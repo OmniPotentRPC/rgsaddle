@@ -2476,7 +2476,7 @@ impl MinModeSession {
         let mode = checked_mode(mode)?;
         // The solver's cached force at this point was inverted along the
         // old mode; a turn past the Householder cone also retires the pairs.
-        let turned = crate::vec3::acute_unit_angle_slice(
+        let turned = rgsafemath_core::acute_angle_rad(
             self.mode.as_slice().unwrap(),
             mode.as_slice().unwrap(),
         );
@@ -2502,7 +2502,7 @@ impl MinModeSession {
     /// also drops the L-BFGS pairs and the FIRE velocity. Inside the
     /// cone the history stays: it is the same mode, turned.
     fn retire_translation_memory(&mut self, turned: f64) {
-        if turned > MODE_RESET_ANGLE {
+        if !turned.is_finite() || turned > MODE_RESET_ANGLE {
             self.solver.forget();
             self.lbfgs_shadow.clear();
             self.clear_cg();
@@ -2859,7 +2859,7 @@ impl MinModeSession {
         };
         let old = self.mode.clone();
         let (curvature, rotations) = self.refresh_mode(&counted, g0.view())?;
-        self.pending_turn = crate::vec3::acute_unit_angle_slice(
+        self.pending_turn = rgsafemath_core::acute_angle_rad(
             old.as_slice().unwrap(),
             self.mode.as_slice().unwrap(),
         );
@@ -3718,7 +3718,7 @@ impl MinModeSession {
             // The solver cached the inverted force at this point under the
             // previous mode; the step must see the latest one. The mode's
             // sign is arbitrary, so the angle reads |cos|.
-            let turned = crate::vec3::acute_unit_angle_slice(
+            let turned = rgsafemath_core::acute_angle_rad(
                 previous_mode.as_slice().unwrap(),
                 self.mode.as_slice().unwrap(),
             );
@@ -3749,7 +3749,7 @@ impl MinModeSession {
                 });
                 let previous_mode = self.mode.clone();
                 let (arrived, arrived_rotations) = self.refresh_mode(&counted, gradient.view())?;
-                let turned = crate::vec3::acute_unit_angle_slice(
+                let turned = rgsafemath_core::acute_angle_rad(
                     previous_mode.as_slice().unwrap(),
                     self.mode.as_slice().unwrap(),
                 );
@@ -3886,7 +3886,7 @@ impl MinModeSession {
             // confirmation pays only for the required Hessian actions.
             let (mode, accepted_curvature, accepted_rotations, ready) =
                 self.mode_into_krylov(&counted, x.view(), centre.gradient.view())?;
-            let turned = crate::vec3::acute_unit_angle_slice(
+            let turned = rgsafemath_core::acute_angle_rad(
                 self.mode.as_slice().unwrap(),
                 mode.as_slice().unwrap(),
             );
@@ -5262,8 +5262,11 @@ mod tests {
             // the converged mode, times the curvature and the length, is
             // inside force_tol.
             assert!(curvature < 0.0, "{kind:?}: {curvature}");
-            let cosine = cut_mode.dot(&full_mode).abs().min(1.0);
-            let sine = (1.0 - cosine * cosine).sqrt();
+            let sine = rgsafemath_core::acute_angle_rad(
+                cut_mode.as_slice().unwrap(),
+                full_mode.as_slice().unwrap(),
+            )
+            .sin();
             assert!(2.0 * 1e-3 * sine <= 1e-3, "{kind:?}: sin {sine}");
         }
     }

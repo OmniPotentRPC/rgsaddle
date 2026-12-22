@@ -1,0 +1,4 @@
+Every angle between two vectors comes from =rgsafemath_core::angle_rad= or =acute_angle_rad=, twice the arctangent of the half chords between the unit vectors.
+The value and the derivative of a TRIC angle keep their digits near a straight and a folded bend, where the arccosine of the scaled dot product was off by 1.2e-9 rad at a distance of 1e-7 and lost the whole angle at 1e-9.
+The gradient of an angle constraint keeps them too.
+It refuses a bend whose sine is under 1.5e-8, because fewer than half of the digits of its direction are left there.
