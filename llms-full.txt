@@ -204,7 +204,7 @@ Enable the optional `descriptor` feature for `DescriptorChart` and `DescriptorSp
 ## Rates and free energies
 Fixed-energy tunneling paths and harmonic quantum rates from 0.8 live in [rginstanton](https://rginstanton.rgoswami.me/guide.html). [Move a search from ASE or eOn](howto/migrate.html) maps the retired `lineb` APIs.
 
-PAFI, OH-TST, Bennett-Chandler shooting and the defect-pair rate catalogue live in rgflux, which drives the `PointSurface`, `Hyperplane` and `HyperplaneSampler` types of this crate. Their guides are in the rgflux documentation, https://github.com/OmniPotentRPC/rgflux.
+PAFI, OH-TST, Bennett-Chandler shooting and the defect-pair rate catalogue live in rgflux, which drives the `PointSurface`, `Hyperplane` and `HyperplaneSampler` types of this crate. Their guides are in the rgflux documentation, https://github.com/OmniPotentRPC/rgflux. The C, Fortran and Python calls of this library for PAFI, OH-TST and lambda integration load rgflux at run time; [the C interface how-to](howto/c-abi.html) says how the library is found.
 
 The guides that moved there from this documentation:
 
@@ -251,8 +251,8 @@ Call `reset` after any model update. That is the documented boundary. A host tha
 > Exhaustive inventory of Rust modules, types, functions, configs, C ABI, and Python bindings
 
 ## Public Rust types
-The hosted [Rust API reference](https://docs.rs/rgsaddle) includes the default solver, C ABI, OH-TST, and readcon interfaces.
-`cargo doc --no-deps --features capi,ohtst,readcon-db --open` builds these pages from a checkout.
+The hosted [Rust API reference](https://docs.rs/rgsaddle) includes the default solver, C ABI and readcon interfaces.
+`cargo doc --no-deps --features capi,readcon-db --open` builds these pages from a checkout.
 The `lammps` feature adds the LAMMPS adapter to a local documentation build.
 Runnable examples open `BandSession`, `AutoNeb`, `OcinebSession`, `MinModeSession`, `Index1Session`, `IndexKSession`, `SolidDimer`, `SolidNeb` and `Stencil`, and, with `--features capi`, the C band, min-mode and stencil handles.
 `meson -Dfortran=enabled` adds the Fortran 2008 `rgsaddle` module on the same C ABI.
@@ -361,7 +361,6 @@ Every public module exported by `src/lib.rs`, with its public types, free functi
 | `force_match` | Types: `ForceMatchOpts`, `ForceMatchReport`, `ForceMatchedHessian`, `PairKind`. Functions: `bond_hessian`, `covalent_pairs`, `covalent_radius`, `fit_bond_ks`, `force_match`, `force_match_hessian`, `force_match_on`, `project_force_match`, `retract_force_match`, `transport_force_match` |
 | `geom` | Types: `SellaGeom`, `TrustSchedule`. Functions: `trust_update`, `u_t_h_u`, `u_t_vec`, `u_vec`, `update_trust` |
 | `gpu` | Types: `GpuPolicy`. Functions: `clear_oom_floor`, `cuda_available`, `cuda_device`, `fail_next_cuda_claim`, `gpu_eigh`, `gpu_eigh_env`, `gpu_eigh_t`, `gpu_eigh_with`, `gpu_ok`, `gpu_ok_env`, `gpu_project`, `gpu_project_env`, `gpu_project_with`, `gpu_qr`, `gpu_qr_env`, `gpu_qr_with`, `lock_oom_for_test`, `oom_floor`, `record_oom`, `to_gpu`, `to_gpu_matrix`, `to_gpu_view`. Constants: `DEFAULT_MIN_DIM`, `GPU_MIN_DIM` |
-| `hyperplane_ti` | With `ohtst`. Types: `ThermodynamicIntegrationConfig`, `ThermodynamicIntegrationEstimate`, `ThermodynamicIntegrationNode`. Functions: `restricted_thermodynamic_integration`, `thermodynamic_integration`. Constants: `THERMODYNAMIC_DERIVATIVE` |
 | `idpp` | Types: `IdppConfig`, `PathInitializer`, `SidppAlternatingConfig`, `SidppConfig`, `TricsSeed`, `TricsStartConfig`. Functions: `idpp_path`, `idpp_path_fixed`, `idpp_path_fixed_image`, `initialize_path`, `linear_path`, `linear_path_image`, `sidpp_alternating_inverse_distance_path`, `sidpp_alternating_inverse_distance_path_image`, `sidpp_alternating_path`, `sidpp_alternating_path_image`, `sidpp_path` |
 | `indexk` | Types: `BlockEigenKind`, `HessianProduct`, `IndexKConfig`, `IndexKReport`, `IndexKSession`, `WithHessian`. Functions: `indexk_step`, `reflect_force`, `translated_force` |
 | `internal` | Types: `CartAxis`, `Displacement`, `InternalSlot`, `Rotation`, `Translation`. Functions: `pack_cart`, `seam_nrm2` |
@@ -387,7 +386,7 @@ Every public module exported by `src/lib.rs`, with its public types, free functi
 | `prfo` | Types: `PartitionedRationalFunctionOptimization`, `PrfoKind`. Functions: `partitioned_rfo_eigen`, `prfo_get_s`, `prfo_stepper`, `prfo_trust_region`, `restricted_partitioned_rfo`, `restricted_prfo_displacement`. Constants: `SYNONYMS` |
 | `prfo_restricted` | Types: `PrfoKind`. Functions: `partitioned_rfo_eigen`, `restricted_partitioned_rfo`, `restricted_prfo_displacement` |
 | `projection` | Types: `ProjectionKind`. Functions: `climbing_image_force`, `dneb_component`, `force_perp` |
-| `projector` | Types: `Hyperplane`, `HyperplaneCoordinates`, `HyperplaneEnsemble`, `HyperplaneModes`, `HyperplaneObservation`, `HyperplaneSampleBudget`, `HyperplaneSampler`, `ManifoldTangent`, `ProjectedConstraint`, `TangentProjector`, `UnitNormal`. Functions: `flux_mass`, `orthonormal_rows` |
+| `projector` | Types: `Hyperplane`, `HyperplaneCoordinates`, `HyperplaneEnsemble`, `HyperplaneModes`, `HyperplaneObservation`, `HyperplaneSampleBudget`, `HyperplaneSampler`, `ManifoldTangent`, `ProjectedConstraint`, `TangentProjector`, `UnitNormal`. Functions: `flux_mass`, `orthonormal_rows`. Constants: `THERMODYNAMIC_DERIVATIVE` |
 | `qn` | Types: `HessUpdate`, `QuasiNewton`, `StepperKind`. Functions: `get_stepper`, `matches`, `qn_get_s`, `qn_restricted`, `qn_retract`, `qn_tangent`, `retract_qn`, `symmetrize_y`, `symmetrize_y_cols`, `symmetrize_y_pair`, `update_h`, `update_h_ms`, `update_hessian`, `update_hessian_cols`. Constants: `ALPHA0`, `ALPHA_MAX`, `ALPHA_MIN`, `NEWTON_SAFE`, `SLOPE`, `SYNONYMS` |
 | `region` | Types: `AffineSymmetry`, `BoundaryViolation`, `CrystalSymmetryConfig`, `CrystalSymmetryOperation`, `CrystalSymmetryRegion`, `PathSlab`, `PeriodicSymmetryOperations`, `PlanarBoundary`, `Region`, `RegionIntersection`, `SymmetryOperations`, `SymmetrySource`, `SymmetryUniqueRegion`. Functions: `reflect_velocity` |
 | `relax` | Types: `RelaxConfig`, `Relaxation`. Functions: `max_atom_force`, `relax_to_tolerance`. Constants: `DEFAULT_FORCE_TOL`, `DEFAULT_MAX_STEPS` |
@@ -492,7 +491,6 @@ Every public configuration struct, its public fields, and the corresponding chai
 | `StressCheck` | `absolute` (`with_absolute`, `with_tolerance`), `relative` (`with_relative`), `step` (`with_step`) |
 | `StringConfig` | `reparametrization` (`with_reparametrization`) |
 | `SymmetryOperations` | `operations` (`with_operations`) |
-| `ThermodynamicIntegrationConfig` | `blocks` (`with_blocks`), `nodes` (`with_nodes`), `observable` (`with_observable`), `samples` (`with_samples`), `seed` (`with_seed`), `stride` (`with_stride`), `thermal` (`with_thermal`), `thermalize` (`with_thermalize`) |
 | `TopologyConfig` | `back_transform_iterations` (`with_back_transform_iterations`), `back_transform_tol` (`with_back_transform_tol`), `bond_scale` (`with_bond_scale`), `dummy_distance` (`with_dummy_distance`), `linear_tol` (`with_linear_tol`), `max_weld_rounds` (`with_max_weld_rounds`), `planar_tol` (`with_planar_tol`), `require_complete` (`with_require_complete`), `sv_tol` (`with_sv_tol`), `weld_growth` (`with_weld_growth`) |
 | `TricConfig` | `bond_factor` (`with_bond_factor`), `bonds` (`with_bonds`), `rank_tolerance` (`with_rank_tolerance`) |
 | `TricInversionConfig` | `max_atom_move` (`with_max_atom_move`), `max_iterations` (`with_max_iterations`), `tolerance` (`with_tolerance`) |
@@ -583,6 +581,9 @@ It also carries the kind (`s`, `u`, or `f`), the Hessian index and the evaluatio
 That count includes the finite differences that decide a step or an index.
 The Lanczos acceptance does not build a dense Hessian.
 `howto/fortran` wraps this ABI for Fortran with finalizer-backed handles for band, min-mode, PAFI, and OH-TST sessions (`rgsaddle_pafi_*` and `rgsaddle_ohtst_*`, ABI minor 72).
+From minor 78 the `rgsaddle_hyperplane_*`, `rgsaddle_pafi_*` and `rgsaddle_ohtst_*` calls run in rgflux, which the first of them loads at run time.
+`RGFLUX_LIBRARY` names the file, and without it the platform's loader searches for `librgflux.so`, `librgflux.dylib` or `rgflux.dll`.
+Without that library a create call returns NULL, every other call returns `RGSADDLE_INVALID_PARAMETER`, and `rgsaddle_last_error` names the file that was tried.
 Band flag bit 2 is `RGSADDLE_BAND_CI_AFTER`.
 It arms the climbing image under `ci_trigger_force` or `ci_trigger_factor` times the first force.
 Either of the two may be 0.
@@ -601,14 +602,14 @@ The report's `evaluations` field took the place of `reserved` at minor 5.
 `cargo cinstall` installs `include/rgsaddle.h` as written.
 
 ## Fortran module (meson `-Dfortran=enabled`)
-`fortran/rgsaddle.f90` defines the Fortran 2008 module `rgsaddle` on top of `include/rgsaddle.h` at ABI 2.77. Use `RGSADDLE_ABI_MAJOR` and `RGSADDLE_ABI_MINOR` from the installed module. Meson installs `librgsaddle_fortran.a`, `include/rgsaddle/fortran/rgsaddle.mod`, `rgsaddle-fortran.pc`, and the relocatable CMake package `rgsaddleFortran` (imported target `rgsaddle::fortran`). `librgsaddle` itself is built by cargo (`--features capi`). Narrative and runnable programs are in [howto/fortran](howto/fortran.html).
+`fortran/rgsaddle.f90` defines the Fortran 2008 module `rgsaddle` on top of `include/rgsaddle.h` at ABI 2.78. Use `RGSADDLE_ABI_MAJOR` and `RGSADDLE_ABI_MINOR` from the installed module. Meson installs `librgsaddle_fortran.a`, `include/rgsaddle/fortran/rgsaddle.mod`, `rgsaddle-fortran.pc`, and the relocatable CMake package `rgsaddleFortran` (imported target `rgsaddle::fortran`). `librgsaddle` itself is built by cargo (`--features capi`). Narrative and runnable programs are in [howto/fortran](howto/fortran.html).
 
 | Item | Role |
 | --- | --- |
 | `band_handle` | Owning NEB session. `create(config, n_images, n_atoms, positions)`, `step(callback[, user, out])`, `step_c(surface[, user, out])`, `positions(positions)`, `move_from(src)`, `release()`, scope-exit finalizer. Empty handle returns `RGSADDLE_NULL_BAND` |
 | `minmode_handle` | Owning dimer or Lanczos session. `create(config, n_atoms, position, mode)`, `step(callback[, user, out])`, `step_c(surface[, user, out])`, `position(position)`, `mode(mode)`, `move_from(src)`, `release()`, scope-exit finalizer. Empty handle returns `RGSADDLE_NULL_SESSION` |
-| `pafi_handle` | Owning PAFI session. `create(config, n_frames, n_dof, frames[, arcs])`, `set_config(config)`, `run(callback[, user])`, `run_c(surface[, user])`, `result(out)`, `profile(arcs, gradients, gradient_errors, free_energy, free_energy_errors[, written])`, `move_from(src)`, `release()`, scope-exit finalizer |
-| `ohtst_handle` | Owning OH-TST session. `create(config, n_dof, point, normal)`, `set_config(config)`, `run(callback[, user])`, `run_c(surface[, user])`, `result(out)`, `curve(times, kappa_of_t[, written])`, `move_from(src)`, `release()`, scope-exit finalizer |
+| `pafi_handle` | Owning PAFI session. `create(config, n_frames, n_dof, frames[, arcs])`, `set_config(config)`, `run(callback[, user])`, `run_c(surface[, user])`, `result(out)`, `profile(arcs, gradients, gradient_errors, free_energy, free_energy_errors[, written])`, `move_from(src)`, `release()`, scope-exit finalizer. Needs the rgflux library at run time |
+| `ohtst_handle` | Owning OH-TST session. `create(config, n_dof, point, normal)`, `set_config(config)`, `run(callback[, user])`, `run_c(surface[, user])`, `result(out)`, `curve(times, kappa_of_t[, written])`, `move_from(src)`, `release()`, scope-exit finalizer. Needs the rgflux library at run time |
 | `assignment(=)` | Overloaded on all four handle types; executes `error stop RGSADDLE_HANDLE_NOT_ASSIGNABLE` (17) so raw C session pointers are never copied |
 | `init_band_config`, `init_minmode_config`, `init_pafi_config`, `init_ohtst_config` | Populate default settings and stamp `version` with `abi_stamp`. `init_minmode_config(config[, kind])` defaults to `RGSADDLE_MINMODE_DIMER` and sets the five-degree `rotation_angle_tol` |
 | `abi_stamp`, `status_name`, `uint64_bits` | Stamp an `rgsaddle_version_t`, map a status code to an allocatable `character(len=:)` (`UNKNOWN` when unmapped), and pack two 32-bit halves `(high, low)` into a signed `c_int64_t` bit pattern for C `uint64_t` seeds |
@@ -632,7 +633,7 @@ The importable package is `rgsaddle`. `rgsaddle._core` is the nanobind extension
 | `rgsaddle.Stencil` | Point search. `point`, `band`, `step`, `run`, `positions`, `mode`, `curvature`. `band` raises `ValueError` because band presets are not implemented. Step report is `StencilReport` (`status`, `max_force`, `curvature`, `iteration`, `evaluations`, `converged`) |
 | `rgsaddle.__version__` | Package version string returned by `rgsaddle._core.version` |
 | `rgsaddle.THERMODYNAMIC_DERIVATIVE` | Observable name `potential.full_minus_harmonic` used by `rgsaddle.hyperplane_thermodynamic_integration` |
-| `rgsaddle.hyperplane_thermodynamic_integration` | Constrained hyperplane thermodynamic integration, BAR, MBAR, and PAFI profile estimation from hyperplane sample batches |
+| `rgsaddle.hyperplane_thermodynamic_integration` | Lambda thermodynamic integration on a fixed hyperplane through a Python sampler, returning the free energy, its error and the record count. Runs in rgflux, which the call loads at run time. Without that library it raises `RuntimeError` with the name of the file that was tried |
 | `rgsaddle.saddle_index` | Standalone point saddle-index certification on a callback surface, returning `SaddleIndex` (`certified`, `index`, `converged`, `curvatures`, `evaluations`, `total_evaluations`, `escapes`) |
 | `rgsaddle.reparametrize` | Equal-arc-length reparametrization of a path with `scheme="linear"` or `"not-a-knot"` (`"spline"`) |
 | `rgsaddle.spline_resample` | Interior images at equal steps of the normalized cumulative chord length on the not-a-knot cubic (ABI minor 70) |
@@ -2842,9 +2843,8 @@ It prints the pressure of 125 non-interacting atoms against `(N - 1) k T / V`. R
 
 ## Build the optional stack
 
-Enable the `lammps` feature. It also enables `ohtst`, the hyperplane
-thermodynamic integration and its C entry points. Default builds do not
-compile rgpot or load LAMMPS.
+Enable the `lammps` feature. Default builds do not compile rgpot or load
+LAMMPS.
 
 The supported native stack is:
 
@@ -3810,7 +3810,7 @@ CMAKE_POLICY_VERSION_MINIMUM=3.5 cargo build --locked --features chemfiles
 
 > Stepping bands, minimum-mode sessions, Sella, IRC, and strings from C and C++
 
-`include/rgsaddle.h` declares the C application binary interface (ABI), major 2, minor 77. It preserves the main band, minimum-mode and index-1 layouts and adds intrinsic reaction coordinate (IRC), Sella, constraint and geometry controls. Include this header rather than duplicating its structures. Check `rgsaddle_abi_stamp` before constructing a session. A meson project takes the headers from the top-level `meson.build`; see [the meson how-to](meson.html).
+`include/rgsaddle.h` declares the C application binary interface (ABI), major 2, minor 78. It preserves the main band, minimum-mode and index-1 layouts and adds intrinsic reaction coordinate (IRC), Sella, constraint and geometry controls. Include this header rather than duplicating its structures. Check `rgsaddle_abi_stamp` before constructing a session. A meson project takes the headers from the top-level `meson.build`; see [the meson how-to](meson.html).
 
 A surface callback returns `rgsaddle_status_t` and receives one `rgsaddle_surface_request_t`. Positions and gradients are image-major Cartesian triples. The host supplies the energy and gradient arrays for every requested image; the library performs no Message Passing Interface (MPI) communication.
 From ABI minor 42, `RGSADDLE_NOT_EQUILIBRATED` and `RGSADDLE_INSUFFICIENT_EFFECTIVE_SAMPLES` report constrained-ensemble tails that fail the drift or effective-sample guards.
@@ -3978,7 +3978,7 @@ From minor 70, `RGSADDLE_TANGENT_SPLINE` selects the cubic-spline tangent on `rg
 
 ABI minor 71 adds three initial paths. `rgsaddle_idpp_fixed_path` is `rgsaddle_idpp_path` with a frozen atom mask: NULL moves every atom, 1 keeps that atom at the reactant coordinates, and 0 lets it move. `rgsaddle_sidpp_alternating_path` inserts images from both ends at `alpha` (inside (0, 1), default 0.33), runs a short collective quick-min, places the band at equal minimum-image arc length, and runs a final collective quick-min. A count of 0 skips that stage. `rgsaddle_sidpp_alternating_inverse_distance_path` is the same loop with inverse distance targets and a last per-image pull onto the finished target. Its `final_iterations` is at least 1 and its `force_tol` is positive. This entry is not `rgsaddle_geodesic_path`. A row of zeros on these three paths is an open axis. An all-zero matrix returns `RGSADDLE_INVALID_PARAMETER` and is not the null pointer. Three nonzero rows stay on the fully periodic minimum image. A host that loads the library at run time checks `rgsaddle_abi_version()` for at least minor 71 before resolving these symbols. That host check is minor 71. The PAFI and OH-TST layout names in the C contract use minor 72.
 
-ABI minor 72 adds PAFI and OH-TST sessions. `rgsaddle_pafi_run` and `rgsaddle_ohtst_run` call `rgsaddle_point_surface_fn` from worker threads. That callback must be thread safe, because one run may enter it from more than one thread at once.
+ABI minor 72 adds PAFI and OH-TST sessions. `rgsaddle_pafi_run` and `rgsaddle_ohtst_run` call `rgsaddle_point_surface_fn` from worker threads. That callback must be thread safe, because one run may enter it from more than one thread at once. From minor 78 these sessions run in rgflux, as described at the end of this page.
 
 ABI minor 73 adds `rgsaddle_energy_weighted_spring_ks`, the energy-weighted spring constants of Ásgeirsson et al. for a band's energies, ready for `rgsaddle_band_config_t.spring_ks`. Its `reference` argument picks the endpoint energy the rule measures from: `RGSADDLE_ENERGY_REFERENCE_HIGHER_ENDPOINT` leaves every segment at or below both endpoints soft, and `RGSADDLE_ENERGY_REFERENCE_LOWER_ENDPOINT` already stiffens a segment that lies between the two endpoint energies. The Rust function is `energy_weighted_constants_from`, and `EnergyReference` names that endpoint. A host that loads the library at run time checks `rgsaddle_abi_version()` for at least minor 73 before resolving it.
 
@@ -4015,11 +4015,40 @@ A uniform spring or live Onsager-Machlup spring ordinal 2 is accepted
 when `enabled` is 1.
 `rgsaddle_band_set_zoom` still refuses every non-uniform spring.
 
+## PAFI, OH-TST and lambda integration run in rgflux
+Rates and free energies belong to rgflux (https://github.com/OmniPotentRPC/rgflux).
+From ABI minor 78 the `rgsaddle_pafi_*`, `rgsaddle_ohtst_*` and `rgsaddle_hyperplane_*` calls keep their names, layouts and results, and forward to that library.
+The first of them loads it at run time, so a program that never makes these calls needs no rgflux.
+Build it with `cargo build --release --features capi` in an rgflux checkout, or install it where the loader of the platform looks.
+
+`RGFLUX_LIBRARY` names the file.
+When it is unset or empty, the loader searches for `librgflux.so`, `librgflux.dylib` or `rgflux.dll`.
+A named file that cannot be used is an error; no other library takes its place.
+
+```sh
+RGFLUX_LIBRARY=/path/to/librgflux.so RGSADDLE_RGFLUX_REPORT=1 ./host
+```
+
+With `RGSADDLE_RGFLUX_REPORT` set, one line on the standard error says which library was loaded, its version, and its ABI version beside the one this library was built against.
+
+The library must serve ABI major 1 of rgflux and the sizes of the structs that cross the boundary, and it must export every function these calls use.
+Its ABI minor is informational.
+A library that passes stays loaded for the life of the process.
+
+| Library | Create calls | Free calls | Other calls | `rgsaddle_last_error()` |
+| --- | --- | --- | --- | --- |
+| Found | A session, or NULL when rgflux refuses the arguments | Free the session | The status of rgflux | The reason rgflux gives for a failure |
+| Not found | NULL | No effect | `RGSADDLE_INVALID_PARAMETER` | The file that was tried and the loader's message |
+| Another ABI | NULL | No effect | `RGSADDLE_INVALID_PARAMETER` | The file and the two versions or sizes that differ |
+
+A failed search is not remembered: the next call searches again.
+`rgsaddle_thermodynamic_derivative_observable` needs no library.
+
 # Use the Fortran bindings (`docs/orgmode/howto/fortran.org`)
 
 > Fortran 2008 module for the band, minimum-mode, PAFI, and OH-TST C ABI
 
-The optional Fortran layer builds a Fortran 2008 module, `rgsaddle`, over `include/rgsaddle.h` (ABI major 2, minor 77) using `iso_c_binding`. See [the reference page](../reference.html) for the full symbol table of the module.
+The optional Fortran layer builds a Fortran 2008 module, `rgsaddle`, over `include/rgsaddle.h` (ABI major 2, minor 78) using `iso_c_binding`. See [the reference page](../reference.html) for the full symbol table of the module.
 
 ## Build and link
 The feature is off by default in the top-level `meson.build`. Build the Rust C ABI library first, then configure and install the Fortran wrapper with meson:
@@ -4056,12 +4085,14 @@ target_link_libraries(app PRIVATE rgsaddle::fortran)
 - *Meson*: resolve `dependency('rgsaddle-fortran')` from `PKG_CONFIG_PATH` (or from a subproject configured with `-Dfortran=enabled`) and pass the link directory for `librgsaddle`.
 
 ## Bound subset and status handling
-`rgsaddle` binds four session families from the C ABI at minor 77:
+`rgsaddle` binds four session families from the C ABI at minor 78:
 
 - `band_handle`: `create`, `step`, `step_c`, `positions`, `move_from`, `release`
 - `minmode_handle`: `create`, `step`, `step_c`, `position`, `mode`, `move_from`, `release`
 - `pafi_handle`: `create`, `set_config`, `run`, `run_c`, `result`, `profile`, `move_from`, `release`
 - `ohtst_handle`: `create`, `set_config`, `run`, `run_c`, `result`, `curve`, `move_from`, `release`
+
+`pafi_handle` and `ohtst_handle` run in rgflux, which the first call loads at run time. `RGFLUX_LIBRARY` names the library. Without it, `create` returns `RGSADDLE_INVALID_PARAMETER`, and `RGSADDLE_RGFLUX_REPORT=1` prints which file was tried and why it was refused. See [the C and C++ how-to](c-abi.html).
 
 Entry points outside this subset (`set_positions`, `restart`, `reset`, `evaluation`, `estimate`, `connect`, `index1`, `indexk`, `sella_*`, `irc`, `solid_*`, `stencil`, and standalone `saddle_index`) remain on the C header; see [the C and C++ how-to](c-abi.html).
 
@@ -4073,7 +4104,7 @@ Configuration initializers stamp `config%version` via `abi_stamp`:
 - `init_minmode_config(config[, kind])` fills the Rust `MinModeConfig` defaults (`RGSADDLE_MINMODE_DIMER` when `kind` is omitted, FIRE, `dr = 0.001`, `rotation_tol = 0.0001`, `max_rotations = 20`, `krylov_dim = 12`, `force_tol = 0.001`, `max_move = 0.2`, and the five-degree `rotation_angle_tol`).
 - `init_pafi_config(config)` fills the PAFI sampling defaults. `init_ohtst_config(config)` fills the Rust `LangevinConfig` and `TransmissionConfig` defaults: sample step 0.05, burn-in 500, 2000 records, 20 blocks, retain 16, shooting friction 0, 256 shots, shooting seed 1, and first-crossing counts. Their `seed`, `sample_seed`, and `shooting_seed` fields hold the 64-bit pattern of C `uint64_t` in `integer(c_int64_t)`; values above \(2^{63} - 1\) appear negative in signed 64-bit arithmetic and can be constructed from two 32-bit halves with `uint64_bits(high, low)`.
 
-On `create`, the wrapper checks the ABI major and dimensions before or alongside the C constructor so that a major version other than 1 returns `RGSADDLE_ABI_MISMATCH`, non-positive or overflowing dimensions return `RGSADDLE_SHAPE`, and invalid configuration values (such as negative temperature or non-monotonic `arcs`) return `RGSADDLE_INVALID_PARAMETER`.
+On `create`, the wrapper checks the ABI major and dimensions before or alongside the C constructor so that a major version other than `RGSADDLE_ABI_MAJOR` returns `RGSADDLE_ABI_MISMATCH`, non-positive or overflowing dimensions return `RGSADDLE_SHAPE`, and invalid configuration values (such as negative temperature or non-monotonic `arcs`) return `RGSADDLE_INVALID_PARAMETER`.
 
 `pafi_handle%profile` and `ohtst_handle%curve` take assumed-shape 1D slices and pass the minimum slice length as `capacity`. When any slice is shorter than the stored series, the call returns `RGSADDLE_INVALID_PARAMETER` and sets the optional `written` output to the required length.
 
@@ -4357,7 +4388,7 @@ PKG_CONFIG_PATH="$PWD/dist/lib/pkgconfig:$PWD/dist/share/pkgconfig" \
   -Ltarget/debug -Wl,-rpath,"$PWD/target/debug" \
   $(pkg-config --libs rgsaddle-fortran) \
   -o pafi_ohtst_demo.x
-./pafi_ohtst_demo.x
+RGFLUX_LIBRARY=/path/to/librgflux.so ./pafi_ohtst_demo.x
 ```
 
 `ci/fortran_abi.sh` runs both documented programs and the full `tests/fortran/` suite (NEB, per-image requests, dimer, Lanczos, PAFI 1D and 2D widening profiles, OH-TST aligned and tilted planes under BAOAB and GHMC, handle move/release/non-assignability, optional and forwarded `user` pointers on `step`, `step_c`, `run`, and `run_c`, and nested outer band, min-mode, PAFI, and OH-TST re-entrancy).
@@ -4680,7 +4711,7 @@ ART pushes along the seed until the curvature falls under `art_threshold` (defau
 
 `Stencil::band` checks the array and returns `BAND_PRESET_SEAM` (`band presets stay on feat/band-methods-zoom`, kept for compatibility) because band presets are not implemented in the stencil builder. Use `BandSession`, `AutoNeb`, or `OcinebSession` directly for a band search, and `BandConfig::zoom` or `SpringKind::EnergyWeighted` for zoom-NEB and energy-weighted springs. The chain, the mesh (remesh, insert, window), and the point controller are implemented.
 
-From C, `rgsaddle_stencil_config_new` takes the preset discriminant. Unknown keys return `RGSADDLE_INVALID_PARAMETER`. `rgsaddle_last_error` is thread-local. `rgsaddle_stencil_run` loops over `rgsaddle_stencil_step`. The report opens with `struct_size`. The older band and min-mode entries stay step-only; the stencil symbols were added at ABI minor 16 and remain additive under the current ABI minor 77.
+From C, `rgsaddle_stencil_config_new` takes the preset discriminant. Unknown keys return `RGSADDLE_INVALID_PARAMETER`. `rgsaddle_last_error` is thread-local. `rgsaddle_stencil_run` loops over `rgsaddle_stencil_step`. The report opens with `struct_size`. The older band and min-mode entries stay step-only; the stencil symbols were added at ABI minor 16 and remain additive under the current ABI minor 78.
 
 From Python, `rgsaddle.Stencil.point(x, preset="dimer")` takes a C-contiguous float64 vector. `step(surface)` releases the thread, and the surface callback re-attaches. `rgsaddle.ase.Point(atoms, preset="dimer").run(fmax, steps)` is an ASE `Optimizer` whose `step` is one stencil step. A second thread that enters the same handle raises `RuntimeError`.
 
@@ -4771,6 +4802,13 @@ algorithms/, /AIP Advances/ 15 (2025), doi:10.1063/5.0283639.  These papers
 are cited first because they are the direct provenance of the implementation
 and its comparisons; they did not introduce PAFI or OH-TST.
 
+This crate owns the plane geometry, the interface to a constrained ensemble
+and the statistics of its records.  The estimators that use them (PAFI,
+OH-TST, Bennett-Chandler shooting and lambda integration) are in rgflux,
+https://github.com/OmniPotentRPC/rgflux.  The C, Fortran and Python calls of
+this library for those estimators load rgflux at run time, as
+[the C interface how-to](/howto/c-abi.html) describes.
+
 The method sources are:
 
 - Swinburne and Marinica, /Unsupervised Calculation of Free Energy Barriers
@@ -4837,7 +4875,7 @@ Predicate faces without a geometric penetration depth return to the last
 contained point before velocity reflection.
 
 The engine-neutral sampling budget carries the same region.  The analytic
-BAOAB/GHMC implementation consumes it through its existing drift or proposal
+BAOAB/GHMC implementation of rgflux consumes it through its existing drift or proposal
 step.  LAMMPS hard-region sampling is pending a lammpc capability that applies
 a host boundary callback after every `lammpc_session_md_step`, restores a
 complete accepted state on rejection, and refreshes forces after reflection.
@@ -4908,7 +4946,7 @@ Projected Brownian dynamics removes the normal part of drift and noise with
 \psi(q,s)=(q-X(s))^Tn'(s),
 \]
 
-the mean-force estimator used in `pafi.rs` is
+the mean-force estimator of rgflux is
 
 \[
 {dF\over ds}
@@ -4917,7 +4955,7 @@ the mean-force estimator used in `pafi.rs` is
   \right\rangle_{{\cal H}_s}.
 \]
 
-`average_hyperplane` estimates this expression and its block error.
+In rgflux, `average_hyperplane` estimates this expression and its block error.
 `pafi_profile` evaluates independent fixed planes along the path.
 `integrate_profile` applies the trapezoid rule and propagates the plane
 errors.  PAFI optimises neither \(X\) nor a plane normal; path quality and
@@ -4954,7 +4992,7 @@ or the oriented sphere equivalent.  At \(\nu\), a normal update \(w\) is
 projected by \(P_\nu=I-\nu\nu^T\), and the retraction is
 \((\nu+w)/\|\nu+w\|\).  Held translations, rotations, or user directions
 replace the sphere by rgmin's `SubspaceSphere`.  The offset is a Euclidean
-factor.  `PlaneOptimizer` assembles those factors as an rgmin
+factor.  `PlaneOptimizer` of rgflux assembles those factors as an rgmin
 `ProductManifold` and minimizes \(-A\) with its Riemannian trust region.
 In ambient dimension \(D=3N\), a unit normal on \(S^{D-1}\) has \(D-1=3N-1\)
 degrees of freedom and the signed offset has one, so the combined family has
@@ -4965,11 +5003,13 @@ the one-dimensional translation along the reaction coordinate; they do not
 say which direction that count leaves out.
 
 Sample sizing and convergence are separate.  The gradient norm test may grow
-the constrained ensemble up to `max_records`.  It does not decide
-convergence: the accepted translation and orientation steps must instead be
-smaller than `confidence` times their gradient errors propagated through the
-current model curvature, or smaller than `tolerance`, for `patience`
-consecutive accepted steps.  `max_iterations` and `max_evaluations` return a
+the constrained ensemble up to `max_records`.  Convergence asks two things of
+the translation and of the orientation: the gradient lies within `confidence`
+times its error, and the step lies within that error propagated through the
+current model curvature.  A step cut at the trust radius is short whatever the
+gradient is, so the step alone decides nothing.  With `tolerance` in place of
+the error, the step and the gradient over the curvature must lie within it.
+Both must hold for `patience` consecutive accepted steps.  `max_iterations` and `max_evaluations` return a
 finite last estimate with `PlaneOptimizerStatus::MaxIterations` or
 `PlaneOptimizerStatus::MaxEvaluations`; sampling noise cannot make the run
 unbounded.
@@ -4987,10 +5027,10 @@ followed by tangent projection.  Moving the pivot inside the plane is a
 gauge.  Recentering it at the sample centroid leaves the plane unchanged
 and expresses the rotational derivative as the corresponding covariance.
 
-The `ohtst` Cargo feature is opt-in.  There is one shared `Hyperplane` type;
+There is one shared `Hyperplane` type;
 `Hyperplane::new` stores a unit normal and `Hyperplane::from_path` retains
 PAFI's path derivative only to preserve the historical \(nn^T/(n^Tn)\)
-operation order.  The analytic two-dimensional unit test uses
+operation order.  The analytic two-dimensional unit test of rgflux uses
 \(V(x,y)=-x^2/2+y^2\), whose constrained Gaussian has its closed-form
 optimal plane at \(x=0\), normal to the unstable mode.
 
@@ -5004,8 +5044,9 @@ V(x,y)={V_0\over\cosh^2(\alpha x/2)}
 the checked analytic reference integrates each line through the saddle only
 to the stated \(V_0+22k_BT\) energy cutoff.  It scans the line orientation
 and compares free energies relative to the paper's reference orientation.
-The same test then exercises the rotation-only `PlaneOptimizer` through
-`AnalyticSurfaceSampler` and `HyperplaneSampler`.
+The same test, `tests/ohtst_bligaard_jonsson.rs` in rgflux, then exercises the
+rotation-only `PlaneOptimizer` through `AnalyticSurfaceSampler` and
+`HyperplaneSampler`.
 
 At \(T=0.01E_a/k_B\), the cutoff quadrature gives a low-angle maximum of
 \(1.16954^\circ\); the paper quotes \(1.24^\circ\).  The test records that
@@ -5023,8 +5064,8 @@ chosen path supplies the corresponding family of plane normals.
 
 ## The constrained ensemble belongs to an MD engine
 
-rgsaddle owns plane geometry and statistical estimators, not production
-molecular dynamics.  `HyperplaneSampler` is the engine boundary.  Its input
+rgsaddle owns plane geometry and the statistics of correlated series, rgflux
+the free-energy estimators, and neither owns production molecular dynamics.  `HyperplaneSampler` is the engine boundary.  Its input
 is a `HyperplaneSampleBudget` containing \(k_BT\), seed, equilibration,
 stride, record count, position-retention request, and an explicit coordinate
 convention.  `MassWeighted` means \(q=M^{1/2}x\), with a Euclidean unit
@@ -5036,7 +5077,7 @@ Each `HyperplaneObservation` reports the mechanical constraint force
 Jacobian term \(\psi\), an optional position, the force after constrained
 directions have been removed, and any velocity component removed by the
 integrator.  A general engine need only return positions and the unit-normal
-constraint force for PAFI: rgsaddle derives \(\psi\) and the path-normal
+constraint force for PAFI: rgflux derives \(\psi\) and the path-normal
 scaling from the path geometry.  The complete PAFI record is used by the
 analytic reference backend to retain its historical floating-point operation
 order.  `HyperplaneEnsemble` adds engine force-call accounting and an
@@ -5044,7 +5085,8 @@ acceptance fraction.  PAFI and OH-TST consume these records; they compute
 means, torques, Jacobian corrections, autocorrelation times, block errors,
 and retained configurations without knowing the engine handle type.
 
-`AnalyticSurfaceSampler<S: PointSurface>` is the named reference backend.
+`AnalyticSurfaceSampler<S: PointSurface>` of rgflux is the named reference
+backend.
 It keeps the existing projected BAOAB/GHMC dynamics for analytic-surface
 tests only.  PAFI's historical overdamped analytic sampler also implements
 the interface so its seeded bit dump remains unchanged.  Neither is the
@@ -5086,7 +5128,7 @@ Hessian-action and finite-difference evaluation counts.  The analytic test
 checks the restricted Ritz values and vectors against the exact projected
 Hessian.
 
-An `ExactGaussianPlaneSampler` implements `HyperplaneSampler` for a
+The `ExactGaussianPlaneSampler` of rgflux implements `HyperplaneSampler` for a
 quadratic model \(V(q)=V_c+g^T(q-c)+\tfrac12(q-c)^TH(q-c)\).  It obtains the
 positive in-plane spectrum from `Hyperplane::lowest_modes`, draws independent
 normal coordinates with variance \(k_BT/\lambda_i\), and reports the same
@@ -5100,7 +5142,8 @@ V_\lambda=(1-\lambda)V_{\rm harmonic}+\lambda V_{\rm full},\qquad
 =\left\langle V_{\rm full}-V_{\rm harmonic}\right\rangle_{\lambda,{\cal H}} .
 \]
 The sampler request has an extensible observable selector and each returned
-record has named scalar observables.  The implemented estimator API is:
+record has named scalar observables.  The first item below is the trait of
+this crate, and the second the estimator of rgflux:
 
 ```rust
 trait HyperplaneSampler {
@@ -5129,7 +5172,8 @@ fixed-plane MD/TI use: it does not optimize or move the chosen plane.
 ### Complete OH-TST workflow on engine traits
 
 Amsel's Cu run demonstrates why a sampled plane factor must not be labelled
-OH-TST by itself.  The complete path has three first-class operations:
+OH-TST by itself.  The complete path has three first-class operations, all in
+rgflux:
 
 ```rust
 optimize_plane(&mut impl HyperplaneSampler, initial, config)
@@ -5218,36 +5262,31 @@ estimate is silently emitted.
 The C ABI is callback based so the engine retains ownership:
 
 ```c
-typedef struct rgsaddle_hyperplane_sampler rgsaddle_hyperplane_sampler;
-typedef struct rgsaddle_hyperplane_budget rgsaddle_hyperplane_budget;
-typedef struct rgsaddle_hyperplane_observation rgsaddle_hyperplane_observation;
+typedef int32_t (*rgsaddle_hyperplane_emit_fn)(
+    void *emit_context, const rgsaddle_hyperplane_observation_t *observation);
 
 typedef int32_t (*rgsaddle_sample_hyperplane_fn)(
-    void *engine_context,
-    const double *point,
-    const double *unit_normal,
-    size_t dimension,
-    const rgsaddle_hyperplane_budget *budget,
-    int32_t (*emit)(void *, const rgsaddle_hyperplane_observation *),
-    void *emit_context);
+    void *context, const double *point, const double *unit_normal,
+    size_t dimension, const rgsaddle_hyperplane_budget_t *budget,
+    rgsaddle_hyperplane_emit_fn emit, void *emit_context);
 
-int32_t rgsaddle_hyperplane_thermodynamic_integration(
-    rgsaddle_hyperplane_sampler *, /* plane, config, output */);
+RgsaddleHyperplaneSampler *rgsaddle_hyperplane_sampler_create(
+    void *context, rgsaddle_sample_hyperplane_fn sample);
 ```
 
-The opaque sampler stores the callback, engine context, coordinate
-convention, units, and masses.  The observation uses borrowed arrays valid
-only during `emit`.  Construction, destruction, fixed-layout budget and
-observation structs, and fixed-plane TI are implemented at ABI minor 42.
+The opaque sampler stores the callback and the engine context.  The
+observation uses borrowed arrays valid only during `emit`.
+`rgsaddle_hyperplane_thermodynamic_integration` integrates over lambda on one
+fixed plane with such a sampler (ABI minor 42), and from minor 78 it does so
+in rgflux.
 The Python binding presents the same operation as
 `hyperplane_thermodynamic_integration` and calls a Python-owned sampler at
 every Gauss-Legendre node.
 The callback receives the plane point and normal, the coupling lambda, the
 thermal energy, the seed, and the thermalize, stride, and sample counts, and
 returns float64 C-contiguous observations of `V_full - V_harmonic`.
-Callback bindings for plane optimization,
-reversible work, PAFI profiles, and unconstrained shooting remain designed
-but not implemented.
+The PAFI and OH-TST sessions of the C ABI take a point surface instead of a
+sampler.  Plane optimization and reversible work are reached from Rust alone.
 
 ## Dimer, Lanczos, bands, and Sella are one operator family
 
@@ -5288,9 +5327,9 @@ The first shared code piece is deliberately small:
   `Constraints`, at a point.
 - PAFI, OH-TST, and `stencil::perp` use these shared implementations.
 
-The checked-in before/after bit dump covers a seeded PAFI sample and the
-unit-normal projector.  It is in addition to the existing PAFI, band,
-min-mode, Sella, and rgmin manifold tests.
+The checked-in before/after bit dump, `tests/projector_dump.rs` in rgflux,
+covers a seeded PAFI sample and the unit-normal projector.  It is in addition
+to the existing PAFI, band, min-mode, Sella, and rgmin manifold tests.
 
 ## Reproducing the OH-TST paper is a separate validation piece
 
@@ -5643,8 +5682,8 @@ Hessian storage and updates live in `pes` and `qn`. `linalg` supplies numerical 
 
 ## Cargo feature
 
-`lammps` is opt-in and enables `ohtst`. It adds the pinned
-`rgpot-core` profile dependency. `liblammpc` and `liblammps` are runtime
+`lammps` is opt-in. It adds the pinned `rgpot-core` profile
+dependency. `liblammpc` and `liblammps` are runtime
 shared libraries and are not needed by default builds.
 
 ## Public types
@@ -5961,7 +6000,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - `rgsaddle_band_set_string`. Purpose: Select the simplified string method on the band, ABI minor 44. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_band_set_dynamic`. Purpose: Select dynamic NEB on the band, ABI minor 65. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_dyneb_mask`. Purpose: ASE 3.29 DyNEB mask, ABI minor 65. Parameters: the declaration. Units: the caller's.
-- `rgsaddle_last_error`. Purpose: Diagnostic for the calling thread. Parameters: the declaration. Units: the caller's.
+- `rgsaddle_last_error`. Purpose: Diagnostic for the calling thread, from the stencil calls and from the calls that rgflux supplies. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_stencil_config_new`. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_stencil_config_set_f64`. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - `rgsaddle_stencil_config_set_i64`. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
@@ -6394,6 +6433,19 @@ CMAKE_POLICY_VERSION_MINIMUM=3.5 cargo clippy --locked --all-targets --all-featu
 cargo fmt --check
 ```
 
+The PAFI, OH-TST and lambda integration calls run in rgflux, which this library loads at run time.
+The tests of the loading build a stand-in library with `cc` and need nothing else.
+The tests of the numbers need rgflux: they skip without `RGFLUX_LIBRARY`, and `RGSADDLE_REQUIRE_RGFLUX=1` makes that a failure, as in CI.
+`ci/build_rgflux.sh` builds the library at the commit that `third_party/rgflux/PIN` names and prints its path:
+
+```sh
+export RGFLUX_LIBRARY="$(ci/build_rgflux.sh)" RGSADDLE_REQUIRE_RGFLUX=1
+cargo test --locked --features capi
+```
+
+`third_party/rgflux/rgflux.h` is the header at that commit, and `src/capi/rgflux.rs` mirrors its table of functions.
+A new pin changes `PIN` and the header together, and the script refuses a header that differs from the pinned one.
+
 Optional features are checked with their dependencies enabled.
 The `faer` feature is part of the default set.
 It is the dense self-adjoint spectrum used by connect and SQNM.
@@ -6431,8 +6483,7 @@ These commands reproduce the job:
 ```sh
 msrv=$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "rgsaddle") | .rust_version')
 rustup toolchain install "$msrv" --profile minimal --component clippy
-cargo +"$msrv" clippy --locked --features capi -- -D warnings
-cargo +"$msrv" clippy --locked --all-targets --features capi,ohtst -- -D warnings
+cargo +"$msrv" clippy --locked --all-targets --features capi -- -D warnings
 cargo +"$msrv" clippy --locked --all-targets --features readcon -- -D warnings
 cargo +"$msrv" clippy --locked --all-targets --features readcon,readcon-db -- -D warnings
 cargo +"$msrv" clippy --locked --all-targets --features capi,verify -- -D warnings
