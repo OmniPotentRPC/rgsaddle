@@ -17,6 +17,13 @@ algorithms/, /AIP Advances/ 15 (2025), doi:10.1063/5.0283639.  These papers
 are cited first because they are the direct provenance of the implementation
 and its comparisons; they did not introduce PAFI or OH-TST.
 
+This crate owns the plane geometry, the interface to a constrained ensemble
+and the statistics of its records.  The estimators that use them (PAFI,
+OH-TST, Bennett-Chandler shooting and lambda integration) are in rgflux,
+https://github.com/OmniPotentRPC/rgflux.  The C, Fortran and Python calls of
+this library for those estimators load rgflux at run time, as
+@@rst::doc:`the C interface how-to </howto/c-abi>`@@ describes.
+
 The method sources are:
 
 - Swinburne and Marinica, /Unsupervised Calculation of Free Energy Barriers
@@ -83,7 +90,7 @@ Predicate faces without a geometric penetration depth return to the last
 contained point before velocity reflection.
 
 The engine-neutral sampling budget carries the same region.  The analytic
-BAOAB/GHMC implementation consumes it through its existing drift or proposal
+BAOAB/GHMC implementation of rgflux consumes it through its existing drift or proposal
 step.  LAMMPS hard-region sampling is pending a lammpc capability that applies
 a host boundary callback after every =lammpc_session_md_step=, restores a
 complete accepted state on rejection, and refreshes forces after reflection.
@@ -154,7 +161,7 @@ Projected Brownian dynamics removes the normal part of drift and noise with
 \psi(q,s)=(q-X(s))^Tn'(s),
 \]
 
-the mean-force estimator used in =pafi.rs= is
+the mean-force estimator of rgflux is
 
 \[
 {dF\over ds}
@@ -163,7 +170,7 @@ the mean-force estimator used in =pafi.rs= is
   \right\rangle_{{\cal H}_s}.
 \]
 
-=average_hyperplane= estimates this expression and its block error.
+In rgflux, =average_hyperplane= estimates this expression and its block error.
 =pafi_profile= evaluates independent fixed planes along the path.
 =integrate_profile= applies the trapezoid rule and propagates the plane
 errors.  PAFI optimises neither \(X\) nor a plane normal; path quality and
@@ -200,7 +207,7 @@ or the oriented sphere equivalent.  At \(\nu\), a normal update \(w\) is
 projected by \(P_\nu=I-\nu\nu^T\), and the retraction is
 \((\nu+w)/\|\nu+w\|\).  Held translations, rotations, or user directions
 replace the sphere by rgmin's =SubspaceSphere=.  The offset is a Euclidean
-factor.  =PlaneOptimizer= assembles those factors as an rgmin
+factor.  =PlaneOptimizer= of rgflux assembles those factors as an rgmin
 =ProductManifold= and minimizes \(-A\) with its Riemannian trust region.
 In ambient dimension \(D=3N\), a unit normal on \(S^{D-1}\) has \(D-1=3N-1\)
 degrees of freedom and the signed offset has one, so the combined family has
@@ -211,11 +218,13 @@ the one-dimensional translation along the reaction coordinate; they do not
 say which direction that count leaves out.
 
 Sample sizing and convergence are separate.  The gradient norm test may grow
-the constrained ensemble up to =max_records=.  It does not decide
-convergence: the accepted translation and orientation steps must instead be
-smaller than =confidence= times their gradient errors propagated through the
-current model curvature, or smaller than =tolerance=, for =patience=
-consecutive accepted steps.  =max_iterations= and =max_evaluations= return a
+the constrained ensemble up to =max_records=.  Convergence asks two things of
+the translation and of the orientation: the gradient lies within =confidence=
+times its error, and the step lies within that error propagated through the
+current model curvature.  A step cut at the trust radius is short whatever the
+gradient is, so the step alone decides nothing.  With =tolerance= in place of
+the error, the step and the gradient over the curvature must lie within it.
+Both must hold for =patience= consecutive accepted steps.  =max_iterations= and =max_evaluations= return a
 finite last estimate with =PlaneOptimizerStatus::MaxIterations= or
 =PlaneOptimizerStatus::MaxEvaluations=; sampling noise cannot make the run
 unbounded.
@@ -233,10 +242,10 @@ followed by tangent projection.  Moving the pivot inside the plane is a
 gauge.  Recentering it at the sample centroid leaves the plane unchanged
 and expresses the rotational derivative as the corresponding covariance.
 
-The =ohtst= Cargo feature is opt-in.  There is one shared =Hyperplane= type;
+There is one shared =Hyperplane= type;
 =Hyperplane::new= stores a unit normal and =Hyperplane::from_path= retains
 PAFI's path derivative only to preserve the historical \(nn^T/(n^Tn)\)
-operation order.  The analytic two-dimensional unit test uses
+operation order.  The analytic two-dimensional unit test of rgflux uses
 \(V(x,y)=-x^2/2+y^2\), whose constrained Gaussian has its closed-form
 optimal plane at \(x=0\), normal to the unstable mode.
 
@@ -250,8 +259,9 @@ V(x,y)={V_0\over\cosh^2(\alpha x/2)}
 the checked analytic reference integrates each line through the saddle only
 to the stated \(V_0+22k_BT\) energy cutoff.  It scans the line orientation
 and compares free energies relative to the paper's reference orientation.
-The same test then exercises the rotation-only =PlaneOptimizer= through
-=AnalyticSurfaceSampler= and =HyperplaneSampler=.
+The same test, =tests/ohtst_bligaard_jonsson.rs= in rgflux, then exercises the
+rotation-only =PlaneOptimizer= through =AnalyticSurfaceSampler= and
+=HyperplaneSampler=.
 
 At \(T=0.01E_a/k_B\), the cutoff quadrature gives a low-angle maximum of
 \(1.16954^\circ\); the paper quotes \(1.24^\circ\).  The test records that
@@ -269,8 +279,8 @@ chosen path supplies the corresponding family of plane normals.
 
 * The constrained ensemble belongs to an MD engine
 
-rgsaddle owns plane geometry and statistical estimators, not production
-molecular dynamics.  =HyperplaneSampler= is the engine boundary.  Its input
+rgsaddle owns plane geometry and the statistics of correlated series, rgflux
+the free-energy estimators, and neither owns production molecular dynamics.  =HyperplaneSampler= is the engine boundary.  Its input
 is a =HyperplaneSampleBudget= containing \(k_BT\), seed, equilibration,
 stride, record count, position-retention request, and an explicit coordinate
 convention.  =MassWeighted= means \(q=M^{1/2}x\), with a Euclidean unit
@@ -282,7 +292,7 @@ Each =HyperplaneObservation= reports the mechanical constraint force
 Jacobian term \(\psi\), an optional position, the force after constrained
 directions have been removed, and any velocity component removed by the
 integrator.  A general engine need only return positions and the unit-normal
-constraint force for PAFI: rgsaddle derives \(\psi\) and the path-normal
+constraint force for PAFI: rgflux derives \(\psi\) and the path-normal
 scaling from the path geometry.  The complete PAFI record is used by the
 analytic reference backend to retain its historical floating-point operation
 order.  =HyperplaneEnsemble= adds engine force-call accounting and an
@@ -290,7 +300,8 @@ acceptance fraction.  PAFI and OH-TST consume these records; they compute
 means, torques, Jacobian corrections, autocorrelation times, block errors,
 and retained configurations without knowing the engine handle type.
 
-=AnalyticSurfaceSampler<S: PointSurface>= is the named reference backend.
+=AnalyticSurfaceSampler<S: PointSurface>= of rgflux is the named reference
+backend.
 It keeps the existing projected BAOAB/GHMC dynamics for analytic-surface
 tests only.  PAFI's historical overdamped analytic sampler also implements
 the interface so its seeded bit dump remains unchanged.  Neither is the
@@ -332,7 +343,7 @@ Hessian-action and finite-difference evaluation counts.  The analytic test
 checks the restricted Ritz values and vectors against the exact projected
 Hessian.
 
-An =ExactGaussianPlaneSampler= implements =HyperplaneSampler= for a
+The =ExactGaussianPlaneSampler= of rgflux implements =HyperplaneSampler= for a
 quadratic model \(V(q)=V_c+g^T(q-c)+\tfrac12(q-c)^TH(q-c)\).  It obtains the
 positive in-plane spectrum from =Hyperplane::lowest_modes=, draws independent
 normal coordinates with variance \(k_BT/\lambda_i\), and reports the same
@@ -346,7 +357,8 @@ V_\lambda=(1-\lambda)V_{\rm harmonic}+\lambda V_{\rm full},\qquad
 =\left\langle V_{\rm full}-V_{\rm harmonic}\right\rangle_{\lambda,{\cal H}} .
 \]
 The sampler request has an extensible observable selector and each returned
-record has named scalar observables.  The implemented estimator API is:
+record has named scalar observables.  The first item below is the trait of
+this crate, and the second the estimator of rgflux:
 
 #+begin_src rust
 trait HyperplaneSampler {
@@ -375,7 +387,8 @@ fixed-plane MD/TI use: it does not optimize or move the chosen plane.
 ** Complete OH-TST workflow on engine traits
 
 Amsel's Cu run demonstrates why a sampled plane factor must not be labelled
-OH-TST by itself.  The complete path has three first-class operations:
+OH-TST by itself.  The complete path has three first-class operations, all in
+rgflux:
 
 #+begin_src rust
 optimize_plane(&mut impl HyperplaneSampler, initial, config)
@@ -464,36 +477,31 @@ estimate is silently emitted.
 The C ABI is callback based so the engine retains ownership:
 
 #+begin_src c
-typedef struct rgsaddle_hyperplane_sampler rgsaddle_hyperplane_sampler;
-typedef struct rgsaddle_hyperplane_budget rgsaddle_hyperplane_budget;
-typedef struct rgsaddle_hyperplane_observation rgsaddle_hyperplane_observation;
+typedef int32_t (*rgsaddle_hyperplane_emit_fn)(
+    void *emit_context, const rgsaddle_hyperplane_observation_t *observation);
 
 typedef int32_t (*rgsaddle_sample_hyperplane_fn)(
-    void *engine_context,
-    const double *point,
-    const double *unit_normal,
-    size_t dimension,
-    const rgsaddle_hyperplane_budget *budget,
-    int32_t (*emit)(void *, const rgsaddle_hyperplane_observation *),
-    void *emit_context);
+    void *context, const double *point, const double *unit_normal,
+    size_t dimension, const rgsaddle_hyperplane_budget_t *budget,
+    rgsaddle_hyperplane_emit_fn emit, void *emit_context);
 
-int32_t rgsaddle_hyperplane_thermodynamic_integration(
-    rgsaddle_hyperplane_sampler *, /* plane, config, output */);
+RgsaddleHyperplaneSampler *rgsaddle_hyperplane_sampler_create(
+    void *context, rgsaddle_sample_hyperplane_fn sample);
 #+end_src
 
-The opaque sampler stores the callback, engine context, coordinate
-convention, units, and masses.  The observation uses borrowed arrays valid
-only during =emit=.  Construction, destruction, fixed-layout budget and
-observation structs, and fixed-plane TI are implemented at ABI minor 42.
+The opaque sampler stores the callback and the engine context.  The
+observation uses borrowed arrays valid only during =emit=.
+=rgsaddle_hyperplane_thermodynamic_integration= integrates over lambda on one
+fixed plane with such a sampler (ABI minor 42), and from minor 78 it does so
+in rgflux.
 The Python binding presents the same operation as
 =hyperplane_thermodynamic_integration= and calls a Python-owned sampler at
 every Gauss-Legendre node.
 The callback receives the plane point and normal, the coupling lambda, the
 thermal energy, the seed, and the thermalize, stride, and sample counts, and
 returns float64 C-contiguous observations of =V_full - V_harmonic=.
-Callback bindings for plane optimization,
-reversible work, PAFI profiles, and unconstrained shooting remain designed
-but not implemented.
+The PAFI and OH-TST sessions of the C ABI take a point surface instead of a
+sampler.  Plane optimization and reversible work are reached from Rust alone.
 
 * Dimer, Lanczos, bands, and Sella are one operator family
 
@@ -534,9 +542,9 @@ The first shared code piece is deliberately small:
   =Constraints=, at a point.
 - PAFI, OH-TST, and =stencil::perp= use these shared implementations.
 
-The checked-in before/after bit dump covers a seeded PAFI sample and the
-unit-normal projector.  It is in addition to the existing PAFI, band,
-min-mode, Sella, and rgmin manifold tests.
+The checked-in before/after bit dump, =tests/projector_dump.rs= in rgflux,
+covers a seeded PAFI sample and the unit-normal projector.  It is in addition
+to the existing PAFI, band, min-mode, Sella, and rgmin manifold tests.
 
 * Reproducing the OH-TST paper is a separate validation piece
 

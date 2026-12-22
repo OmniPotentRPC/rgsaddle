@@ -1,7 +1,7 @@
 #+TITLE: Use the Fortran bindings
 #+OPTIONS: toc:nil num:nil author:nil
 
-The optional Fortran layer builds a Fortran 2008 module, =rgsaddle=, over =include/rgsaddle.h= (ABI major 2, minor 77) using =iso_c_binding=. See @@rst::doc:`the reference page <../reference>`@@ for the full symbol table of the module.
+The optional Fortran layer builds a Fortran 2008 module, =rgsaddle=, over =include/rgsaddle.h= (ABI major 2, minor 78) using =iso_c_binding=. See @@rst::doc:`the reference page <../reference>`@@ for the full symbol table of the module.
 
 * Build and link
 The feature is off by default in the top-level =meson.build=. Build the Rust C ABI library first, then configure and install the Fortran wrapper with meson:
@@ -38,12 +38,14 @@ target_link_libraries(app PRIVATE rgsaddle::fortran)
 - *Meson*: resolve =dependency('rgsaddle-fortran')= from =PKG_CONFIG_PATH= (or from a subproject configured with =-Dfortran=enabled=) and pass the link directory for =librgsaddle=.
 
 * Bound subset and status handling
-=rgsaddle= binds four session families from the C ABI at minor 77:
+=rgsaddle= binds four session families from the C ABI at minor 78:
 
 - =band_handle=: =create=, =step=, =step_c=, =positions=, =move_from=, =release=
 - =minmode_handle=: =create=, =step=, =step_c=, =position=, =mode=, =move_from=, =release=
 - =pafi_handle=: =create=, =set_config=, =run=, =run_c=, =result=, =profile=, =move_from=, =release=
 - =ohtst_handle=: =create=, =set_config=, =run=, =run_c=, =result=, =curve=, =move_from=, =release=
+
+=pafi_handle= and =ohtst_handle= run in rgflux, which the first call loads at run time. =RGFLUX_LIBRARY= names the library. Without it, =create= returns =RGSADDLE_INVALID_PARAMETER=, and =RGSADDLE_RGFLUX_REPORT=1= prints which file was tried and why it was refused. See @@rst::doc:`the C and C++ how-to <c-abi>`@@.
 
 Entry points outside this subset (=set_positions=, =restart=, =reset=, =evaluation=, =estimate=, =connect=, =index1=, =indexk=, =sella_*=, =irc=, =solid_*=, =stencil=, and standalone =saddle_index=) remain on the C header; see @@rst::doc:`the C and C++ how-to <c-abi>`@@.
 
@@ -55,7 +57,7 @@ Configuration initializers stamp =config%version= via =abi_stamp=:
 - =init_minmode_config(config[, kind])= fills the Rust =MinModeConfig= defaults (=RGSADDLE_MINMODE_DIMER= when =kind= is omitted, FIRE, ~dr = 0.001~, ~rotation_tol = 0.0001~, ~max_rotations = 20~, ~krylov_dim = 12~, ~force_tol = 0.001~, ~max_move = 0.2~, and the five-degree =rotation_angle_tol=).
 - =init_pafi_config(config)= fills the PAFI sampling defaults. =init_ohtst_config(config)= fills the Rust =LangevinConfig= and =TransmissionConfig= defaults: sample step 0.05, burn-in 500, 2000 records, 20 blocks, retain 16, shooting friction 0, 256 shots, shooting seed 1, and first-crossing counts. Their =seed=, =sample_seed=, and =shooting_seed= fields hold the 64-bit pattern of C =uint64_t= in =integer(c_int64_t)=; values above \(2^{63} - 1\) appear negative in signed 64-bit arithmetic and can be constructed from two 32-bit halves with =uint64_bits(high, low)=.
 
-On =create=, the wrapper checks the ABI major and dimensions before or alongside the C constructor so that a major version other than 1 returns =RGSADDLE_ABI_MISMATCH=, non-positive or overflowing dimensions return =RGSADDLE_SHAPE=, and invalid configuration values (such as negative temperature or non-monotonic =arcs=) return =RGSADDLE_INVALID_PARAMETER=.
+On =create=, the wrapper checks the ABI major and dimensions before or alongside the C constructor so that a major version other than =RGSADDLE_ABI_MAJOR= returns =RGSADDLE_ABI_MISMATCH=, non-positive or overflowing dimensions return =RGSADDLE_SHAPE=, and invalid configuration values (such as negative temperature or non-monotonic =arcs=) return =RGSADDLE_INVALID_PARAMETER=.
 
 =pafi_handle%profile= and =ohtst_handle%curve= take assumed-shape 1D slices and pass the minimum slice length as =capacity=. When any slice is shorter than the stored series, the call returns =RGSADDLE_INVALID_PARAMETER= and sets the optional =written= output to the required length.
 
@@ -339,7 +341,7 @@ PKG_CONFIG_PATH="$PWD/dist/lib/pkgconfig:$PWD/dist/share/pkgconfig" \
   -Ltarget/debug -Wl,-rpath,"$PWD/target/debug" \
   $(pkg-config --libs rgsaddle-fortran) \
   -o pafi_ohtst_demo.x
-./pafi_ohtst_demo.x
+RGFLUX_LIBRARY=/path/to/librgflux.so ./pafi_ohtst_demo.x
 #+end_src
 
 =ci/fortran_abi.sh= runs both documented programs and the full =tests/fortran/= suite (NEB, per-image requests, dimer, Lanczos, PAFI 1D and 2D widening profiles, OH-TST aligned and tilted planes under BAOAB and GHMC, handle move/release/non-assignability, optional and forwarded =user= pointers on =step=, =step_c=, =run=, and =run_c=, and nested outer band, min-mode, PAFI, and OH-TST re-entrancy).

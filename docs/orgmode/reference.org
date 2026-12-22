@@ -2,8 +2,8 @@
 #+options: toc:nil num:nil
 
 * Public Rust types
-The hosted [[https://docs.rs/rgsaddle][Rust API reference]] includes the default solver, C ABI, OH-TST, and readcon interfaces.
-=cargo doc --no-deps --features capi,ohtst,readcon-db --open= builds these pages from a checkout.
+The hosted [[https://docs.rs/rgsaddle][Rust API reference]] includes the default solver, C ABI and readcon interfaces.
+=cargo doc --no-deps --features capi,readcon-db --open= builds these pages from a checkout.
 The =lammps= feature adds the LAMMPS adapter to a local documentation build.
 Runnable examples open =BandSession=, =AutoNeb=, =OcinebSession=, =MinModeSession=, =Index1Session=, =IndexKSession=, =SolidDimer=, =SolidNeb= and =Stencil=, and, with =--features capi=, the C band, min-mode and stencil handles.
 ~meson -Dfortran=enabled~ adds the Fortran 2008 =rgsaddle= module on the same C ABI.
@@ -112,7 +112,6 @@ Every public module exported by =src/lib.rs=, with its public types, free functi
 | =force_match= | Types: =ForceMatchOpts=, =ForceMatchReport=, =ForceMatchedHessian=, =PairKind=. Functions: =bond_hessian=, =covalent_pairs=, =covalent_radius=, =fit_bond_ks=, =force_match=, =force_match_hessian=, =force_match_on=, =project_force_match=, =retract_force_match=, =transport_force_match= |
 | =geom= | Types: =SellaGeom=, =TrustSchedule=. Functions: =trust_update=, =u_t_h_u=, =u_t_vec=, =u_vec=, =update_trust= |
 | =gpu= | Types: =GpuPolicy=. Functions: =clear_oom_floor=, =cuda_available=, =cuda_device=, =fail_next_cuda_claim=, =gpu_eigh=, =gpu_eigh_env=, =gpu_eigh_t=, =gpu_eigh_with=, =gpu_ok=, =gpu_ok_env=, =gpu_project=, =gpu_project_env=, =gpu_project_with=, =gpu_qr=, =gpu_qr_env=, =gpu_qr_with=, =lock_oom_for_test=, =oom_floor=, =record_oom=, =to_gpu=, =to_gpu_matrix=, =to_gpu_view=. Constants: =DEFAULT_MIN_DIM=, =GPU_MIN_DIM= |
-| =hyperplane_ti= | With =ohtst=. Types: =ThermodynamicIntegrationConfig=, =ThermodynamicIntegrationEstimate=, =ThermodynamicIntegrationNode=. Functions: =restricted_thermodynamic_integration=, =thermodynamic_integration=. Constants: =THERMODYNAMIC_DERIVATIVE= |
 | =idpp= | Types: =IdppConfig=, =PathInitializer=, =SidppAlternatingConfig=, =SidppConfig=, =TricsSeed=, =TricsStartConfig=. Functions: =idpp_path=, =idpp_path_fixed=, =idpp_path_fixed_image=, =initialize_path=, =linear_path=, =linear_path_image=, =sidpp_alternating_inverse_distance_path=, =sidpp_alternating_inverse_distance_path_image=, =sidpp_alternating_path=, =sidpp_alternating_path_image=, =sidpp_path= |
 | =indexk= | Types: =BlockEigenKind=, =HessianProduct=, =IndexKConfig=, =IndexKReport=, =IndexKSession=, =WithHessian=. Functions: =indexk_step=, =reflect_force=, =translated_force= |
 | =internal= | Types: =CartAxis=, =Displacement=, =InternalSlot=, =Rotation=, =Translation=. Functions: =pack_cart=, =seam_nrm2= |
@@ -138,7 +137,7 @@ Every public module exported by =src/lib.rs=, with its public types, free functi
 | =prfo= | Types: =PartitionedRationalFunctionOptimization=, =PrfoKind=. Functions: =partitioned_rfo_eigen=, =prfo_get_s=, =prfo_stepper=, =prfo_trust_region=, =restricted_partitioned_rfo=, =restricted_prfo_displacement=. Constants: =SYNONYMS= |
 | =prfo_restricted= | Types: =PrfoKind=. Functions: =partitioned_rfo_eigen=, =restricted_partitioned_rfo=, =restricted_prfo_displacement= |
 | =projection= | Types: =ProjectionKind=. Functions: =climbing_image_force=, =dneb_component=, =force_perp= |
-| =projector= | Types: =Hyperplane=, =HyperplaneCoordinates=, =HyperplaneEnsemble=, =HyperplaneModes=, =HyperplaneObservation=, =HyperplaneSampleBudget=, =HyperplaneSampler=, =ManifoldTangent=, =ProjectedConstraint=, =TangentProjector=, =UnitNormal=. Functions: =flux_mass=, =orthonormal_rows= |
+| =projector= | Types: =Hyperplane=, =HyperplaneCoordinates=, =HyperplaneEnsemble=, =HyperplaneModes=, =HyperplaneObservation=, =HyperplaneSampleBudget=, =HyperplaneSampler=, =ManifoldTangent=, =ProjectedConstraint=, =TangentProjector=, =UnitNormal=. Functions: =flux_mass=, =orthonormal_rows=. Constants: =THERMODYNAMIC_DERIVATIVE= |
 | =qn= | Types: =HessUpdate=, =QuasiNewton=, =StepperKind=. Functions: =get_stepper=, =matches=, =qn_get_s=, =qn_restricted=, =qn_retract=, =qn_tangent=, =retract_qn=, =symmetrize_y=, =symmetrize_y_cols=, =symmetrize_y_pair=, =update_h=, =update_h_ms=, =update_hessian=, =update_hessian_cols=. Constants: =ALPHA0=, =ALPHA_MAX=, =ALPHA_MIN=, =NEWTON_SAFE=, =SLOPE=, =SYNONYMS= |
 | =region= | Types: =AffineSymmetry=, =BoundaryViolation=, =CrystalSymmetryConfig=, =CrystalSymmetryOperation=, =CrystalSymmetryRegion=, =PathSlab=, =PeriodicSymmetryOperations=, =PlanarBoundary=, =Region=, =RegionIntersection=, =SymmetryOperations=, =SymmetrySource=, =SymmetryUniqueRegion=. Functions: =reflect_velocity= |
 | =relax= | Types: =RelaxConfig=, =Relaxation=. Functions: =max_atom_force=, =relax_to_tolerance=. Constants: =DEFAULT_FORCE_TOL=, =DEFAULT_MAX_STEPS= |
@@ -243,7 +242,6 @@ Every public configuration struct, its public fields, and the corresponding chai
 | =StressCheck= | =absolute= (=with_absolute=, =with_tolerance=), =relative= (=with_relative=), =step= (=with_step=) |
 | =StringConfig= | =reparametrization= (=with_reparametrization=) |
 | =SymmetryOperations= | =operations= (=with_operations=) |
-| =ThermodynamicIntegrationConfig= | =blocks= (=with_blocks=), =nodes= (=with_nodes=), =observable= (=with_observable=), =samples= (=with_samples=), =seed= (=with_seed=), =stride= (=with_stride=), =thermal= (=with_thermal=), =thermalize= (=with_thermalize=) |
 | =TopologyConfig= | =back_transform_iterations= (=with_back_transform_iterations=), =back_transform_tol= (=with_back_transform_tol=), =bond_scale= (=with_bond_scale=), =dummy_distance= (=with_dummy_distance=), =linear_tol= (=with_linear_tol=), =max_weld_rounds= (=with_max_weld_rounds=), =planar_tol= (=with_planar_tol=), =require_complete= (=with_require_complete=), =sv_tol= (=with_sv_tol=), =weld_growth= (=with_weld_growth=) |
 | =TricConfig= | =bond_factor= (=with_bond_factor=), =bonds= (=with_bonds=), =rank_tolerance= (=with_rank_tolerance=) |
 | =TricInversionConfig= | =max_atom_move= (=with_max_atom_move=), =max_iterations= (=with_max_iterations=), =tolerance= (=with_tolerance=) |
@@ -334,6 +332,9 @@ It also carries the kind (=s=, =u=, or =f=), the Hessian index and the evaluatio
 That count includes the finite differences that decide a step or an index.
 The Lanczos acceptance does not build a dense Hessian.
 =howto/fortran= wraps this ABI for Fortran with finalizer-backed handles for band, min-mode, PAFI, and OH-TST sessions (=rgsaddle_pafi_*= and =rgsaddle_ohtst_*=, ABI minor 72).
+From minor 78 the =rgsaddle_hyperplane_*=, =rgsaddle_pafi_*= and =rgsaddle_ohtst_*= calls run in rgflux, which the first of them loads at run time.
+=RGFLUX_LIBRARY= names the file, and without it the platform's loader searches for =librgflux.so=, =librgflux.dylib= or =rgflux.dll=.
+Without that library a create call returns NULL, every other call returns =RGSADDLE_INVALID_PARAMETER=, and =rgsaddle_last_error= names the file that was tried.
 Band flag bit 2 is =RGSADDLE_BAND_CI_AFTER=.
 It arms the climbing image under =ci_trigger_force= or =ci_trigger_factor= times the first force.
 Either of the two may be 0.
@@ -352,14 +353,14 @@ The report's =evaluations= field took the place of =reserved= at minor 5.
 =cargo cinstall= installs =include/rgsaddle.h= as written.
 
 * Fortran module (meson ~-Dfortran=enabled~)
-=fortran/rgsaddle.f90= defines the Fortran 2008 module =rgsaddle= on top of =include/rgsaddle.h= at ABI 2.77. Use =RGSADDLE_ABI_MAJOR= and =RGSADDLE_ABI_MINOR= from the installed module. Meson installs =librgsaddle_fortran.a=, =include/rgsaddle/fortran/rgsaddle.mod=, =rgsaddle-fortran.pc=, and the relocatable CMake package =rgsaddleFortran= (imported target =rgsaddle::fortran=). =librgsaddle= itself is built by cargo (=--features capi=). Narrative and runnable programs are in @@rst::doc:`howto/fortran <howto/fortran>`@@.
+=fortran/rgsaddle.f90= defines the Fortran 2008 module =rgsaddle= on top of =include/rgsaddle.h= at ABI 2.78. Use =RGSADDLE_ABI_MAJOR= and =RGSADDLE_ABI_MINOR= from the installed module. Meson installs =librgsaddle_fortran.a=, =include/rgsaddle/fortran/rgsaddle.mod=, =rgsaddle-fortran.pc=, and the relocatable CMake package =rgsaddleFortran= (imported target =rgsaddle::fortran=). =librgsaddle= itself is built by cargo (=--features capi=). Narrative and runnable programs are in @@rst::doc:`howto/fortran <howto/fortran>`@@.
 
 | Item | Role |
 |------+------|
 | =band_handle= | Owning NEB session. =create(config, n_images, n_atoms, positions)=, =step(callback[, user, out])=, =step_c(surface[, user, out])=, =positions(positions)=, =move_from(src)=, =release()=, scope-exit finalizer. Empty handle returns =RGSADDLE_NULL_BAND= |
 | =minmode_handle= | Owning dimer or Lanczos session. =create(config, n_atoms, position, mode)=, =step(callback[, user, out])=, =step_c(surface[, user, out])=, =position(position)=, =mode(mode)=, =move_from(src)=, =release()=, scope-exit finalizer. Empty handle returns =RGSADDLE_NULL_SESSION= |
-| =pafi_handle= | Owning PAFI session. =create(config, n_frames, n_dof, frames[, arcs])=, =set_config(config)=, =run(callback[, user])=, =run_c(surface[, user])=, =result(out)=, =profile(arcs, gradients, gradient_errors, free_energy, free_energy_errors[, written])=, =move_from(src)=, =release()=, scope-exit finalizer |
-| =ohtst_handle= | Owning OH-TST session. =create(config, n_dof, point, normal)=, =set_config(config)=, =run(callback[, user])=, =run_c(surface[, user])=, =result(out)=, =curve(times, kappa_of_t[, written])=, =move_from(src)=, =release()=, scope-exit finalizer |
+| =pafi_handle= | Owning PAFI session. =create(config, n_frames, n_dof, frames[, arcs])=, =set_config(config)=, =run(callback[, user])=, =run_c(surface[, user])=, =result(out)=, =profile(arcs, gradients, gradient_errors, free_energy, free_energy_errors[, written])=, =move_from(src)=, =release()=, scope-exit finalizer. Needs the rgflux library at run time |
+| =ohtst_handle= | Owning OH-TST session. =create(config, n_dof, point, normal)=, =set_config(config)=, =run(callback[, user])=, =run_c(surface[, user])=, =result(out)=, =curve(times, kappa_of_t[, written])=, =move_from(src)=, =release()=, scope-exit finalizer. Needs the rgflux library at run time |
 | ~assignment(=)~ | Overloaded on all four handle types; executes =error stop RGSADDLE_HANDLE_NOT_ASSIGNABLE= (17) so raw C session pointers are never copied |
 | =init_band_config=, =init_minmode_config=, =init_pafi_config=, =init_ohtst_config= | Populate default settings and stamp =version= with =abi_stamp=. =init_minmode_config(config[, kind])= defaults to =RGSADDLE_MINMODE_DIMER= and sets the five-degree =rotation_angle_tol= |
 | =abi_stamp=, =status_name=, =uint64_bits= | Stamp an =rgsaddle_version_t=, map a status code to an allocatable ~character(len=:)~ (=UNKNOWN= when unmapped), and pack two 32-bit halves =(high, low)= into a signed =c_int64_t= bit pattern for C =uint64_t= seeds |
@@ -383,7 +384,7 @@ The importable package is =rgsaddle=. =rgsaddle._core= is the nanobind extension
 | =rgsaddle.Stencil= | Point search. =point=, =band=, =step=, =run=, =positions=, =mode=, =curvature=. =band= raises =ValueError= because band presets are not implemented. Step report is =StencilReport= (=status=, =max_force=, =curvature=, =iteration=, =evaluations=, =converged=) |
 | =rgsaddle.__version__= | Package version string returned by =rgsaddle._core.version= |
 | =rgsaddle.THERMODYNAMIC_DERIVATIVE= | Observable name =potential.full_minus_harmonic= used by =rgsaddle.hyperplane_thermodynamic_integration= |
-| =rgsaddle.hyperplane_thermodynamic_integration= | Constrained hyperplane thermodynamic integration, BAR, MBAR, and PAFI profile estimation from hyperplane sample batches |
+| =rgsaddle.hyperplane_thermodynamic_integration= | Lambda thermodynamic integration on a fixed hyperplane through a Python sampler, returning the free energy, its error and the record count. Runs in rgflux, which the call loads at run time. Without that library it raises =RuntimeError= with the name of the file that was tried |
 | =rgsaddle.saddle_index= | Standalone point saddle-index certification on a callback surface, returning =SaddleIndex= (=certified=, =index=, =converged=, =curvatures=, =evaluations=, =total_evaluations=, =escapes=) |
 | =rgsaddle.reparametrize= | Equal-arc-length reparametrization of a path with ~scheme="linear"~ or ="not-a-knot"= (="spline"=) |
 | =rgsaddle.spline_resample= | Interior images at equal steps of the normalized cumulative chord length on the not-a-knot cubic (ABI minor 70) |

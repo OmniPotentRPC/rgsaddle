@@ -3,9 +3,8 @@
 
 * Build the optional stack
 
-Enable the =lammps= feature. It also enables =ohtst=, the hyperplane
-thermodynamic integration and its C entry points. Default builds do not
-compile rgpot or load LAMMPS.
+Enable the =lammps= feature. Default builds do not compile rgpot or load
+LAMMPS.
 
 The supported native stack is:
 
