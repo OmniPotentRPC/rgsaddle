@@ -4,31 +4,46 @@
 //! again: the trust-region stepper reads the products a rejected step
 //! took around the same base, the base itself comes back from the
 //! cache after the rejection, and a stepper that returns to the point
-//! before its trial finds it in the cache. The trajectories are those
-//! of the parent, pinned by hashes taken on it.
+//! before its trial finds it in the cache. The surfaces count the bands
+//! by the bits of their coordinates. After every step the energies and
+//! gradients the session holds are those of the band it holds.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use ndarray::{Array1, Array2, ArrayView2};
-use rgsaddle::rtr::RtrConfig;
-use rgsaddle::{BandConfig, BandSession, BandStatus, BandSurface, CiConfig, SaddleError};
+use rgsaddle::rtr::{RtrConfig, band_forces};
+use rgsaddle::{
+    BandConfig, BandSession, BandStatus, BandSurface, CiConfig, SaddleError, solve_dense_matrix,
+};
 
-const DOF: usize = 6;
+/// Energy of one image; fills its gradient.
+type Potential = fn(&[f64], &mut [f64]) -> f64;
 
-/// Coupled double wells; counts each band it is handed, by bits.
-#[derive(Default)]
-struct Wells {
-    seen: Mutex<HashMap<Vec<u64>, usize>>,
+/// Counts the bands it is handed.
+struct Counted {
+    potential: Potential,
+    bands: Mutex<HashMap<Vec<u64>, usize>>,
 }
 
-impl Wells {
+impl Counted {
+    fn new(potential: Potential) -> Self {
+        Self {
+            potential,
+            bands: Mutex::default(),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.bands.lock().unwrap().values().sum()
+    }
+
     fn repeated_calls(&self) -> usize {
-        self.seen.lock().unwrap().values().map(|n| n - 1).sum()
+        self.calls() - self.bands.lock().unwrap().len()
     }
 }
 
-impl BandSurface for Wells {
+impl BandSurface for Counted {
     fn eval(
         &self,
         positions: ArrayView2<f64>,
@@ -36,26 +51,35 @@ impl BandSurface for Wells {
         gradients: &mut Array2<f64>,
     ) -> Result<(), SaddleError> {
         let key = positions.iter().map(|v| v.to_bits()).collect();
-        *self.seen.lock().unwrap().entry(key).or_insert(0) += 1;
+        *self.bands.lock().unwrap().entry(key).or_insert(0) += 1;
         for (r, row) in positions.outer_iter().enumerate() {
-            let mut e = 0.0;
-            for j in 0..DOF {
-                let w = row[j] * row[j] - 1.0;
-                e += w * w;
-                gradients[(r, j)] = 4.0 * row[j] * w;
-            }
-            for j in 1..DOF {
-                e += 0.3 * row[j] * row[j - 1];
-                gradients[(r, j)] += 0.3 * row[j - 1];
-                gradients[(r, j - 1)] += 0.3 * row[j];
-            }
-            energies[r] = e;
+            let x = row.as_slice().expect("contiguous rows");
+            let g = gradients.row_mut(r).into_slice().expect("contiguous rows");
+            energies[r] = (self.potential)(x, g);
         }
         Ok(())
     }
 }
 
-fn band(n_images: usize) -> Array2<f64> {
+const DOF: usize = 6;
+
+/// Coupled double wells.
+fn wells(x: &[f64], gradient: &mut [f64]) -> f64 {
+    let mut energy = 0.0;
+    for j in 0..DOF {
+        let w = x[j] * x[j] - 1.0;
+        energy += w * w;
+        gradient[j] = 4.0 * x[j] * w;
+    }
+    for j in 1..DOF {
+        energy += 0.3 * x[j] * x[j - 1];
+        gradient[j] += 0.3 * x[j - 1];
+        gradient[j - 1] += 0.3 * x[j];
+    }
+    energy
+}
+
+fn wells_band(n_images: usize) -> Array2<f64> {
     let start: [f64; DOF] = [-1.0, -0.9, -1.1, -1.0, -0.95, -1.05];
     let end: [f64; DOF] = [1.0, 1.1, 0.9, 1.05, 1.0, 0.95];
     Array2::from_shape_fn((n_images, DOF), |(i, c)| {
@@ -65,66 +89,163 @@ fn band(n_images: usize) -> Array2<f64> {
     })
 }
 
-fn fnv1a(hash: &mut u64, value: f64) {
-    for byte in value.to_bits().to_le_bytes() {
-        *hash ^= u64::from(byte);
-        *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-}
-
-/// Run to convergence or `steps`; the trajectory hash, the summed
-/// surface rows, and the surface.
-fn run(config: BandConfig, rtr: Option<RtrConfig>, steps: usize) -> (u64, usize, Wells) {
-    let mut session = BandSession::new(config, band(7)).unwrap();
-    session.set_rtr(rtr).unwrap();
-    let surface = Wells::default();
-    let mut hash = 0xcbf2_9ce4_8422_2325;
-    let mut rows = 0;
-    for _ in 0..steps {
-        let report = match session.step(&surface) {
-            Ok(report) => report,
-            Err(_) => break,
-        };
-        rows += report.surface_rows;
-        fnv1a(&mut hash, report.max_force);
-        session
-            .positions()
-            .iter()
-            .for_each(|&v| fnv1a(&mut hash, v));
-        if report.status != BandStatus::Running {
-            break;
-        }
-    }
-    (hash, rows, surface)
-}
-
-fn base() -> BandConfig {
+/// The wells are fixed in space, so the mean force stays in.
+fn config() -> BandConfig {
     BandConfig::default()
         .with_climbing(CiConfig::after(0.5))
         .with_min_mode(None)
-        .with_max_move(0.1)
+        .with_saddle_check(None)
+        .with_remove_translation(false)
         .with_force_tol(1e-6)
 }
 
+struct Run {
+    session: BandSession,
+    surface: Counted,
+    status: Result<BandStatus, SaddleError>,
+    /// Surface rows, summed over the reports.
+    rows: usize,
+    /// Steps that ended where they began.
+    unmoved: usize,
+}
+
+/// Steps until the band converges or a step fails, at most `steps` times.
+fn run(
+    config: BandConfig,
+    rtr: Option<RtrConfig>,
+    potential: Potential,
+    band: Array2<f64>,
+    steps: usize,
+) -> Run {
+    let mut run = Run {
+        session: BandSession::new(config, band).unwrap(),
+        surface: Counted::new(potential),
+        status: Ok(BandStatus::Running),
+        rows: 0,
+        unmoved: 0,
+    };
+    run.session.set_rtr(rtr).unwrap();
+    for _ in 0..steps {
+        let before = run.session.positions().to_owned();
+        match run.session.step(&run.surface) {
+            Ok(report) => {
+                run.rows += report.surface_rows;
+                run.unmoved += usize::from(run.session.positions() == before);
+                let held = run.session.evaluation().unwrap();
+                let mut gradient = vec![0.0; before.ncols()];
+                for (i, image) in run.session.positions().outer_iter().enumerate() {
+                    let energy = potential(image.as_slice().unwrap(), &mut gradient);
+                    assert_eq!(held.energies[i], energy);
+                    assert_eq!(held.gradients.row(i).as_slice().unwrap(), gradient);
+                }
+                run.status = Ok(report.status);
+                if report.status != BandStatus::Running {
+                    break;
+                }
+            }
+            Err(error) => {
+                assert_eq!(run.session.positions(), before);
+                run.status = Err(error);
+                break;
+            }
+        }
+    }
+    run
+}
+
+/// Newton's method on the band equations of the wells, from `start` and
+/// with the climbing image held: the root, and the row-sum norm of the
+/// inverse Jacobian there.
+fn newton(start: ArrayView2<f64>, ci: Option<usize>) -> (Array2<f64>, f64) {
+    let surface = Counted::new(wells);
+    let force = |x: &Array2<f64>| band_forces(&config(), &surface, x.view(), ci).unwrap();
+    let size = (start.nrows() - 2) * DOF;
+    let entry = |k: usize| (1 + k / DOF, k % DOF);
+    let step = 1e-5;
+    let mut root = start.to_owned();
+    let mut norm = f64::INFINITY;
+    for _ in 0..10 {
+        let here = force(&root);
+        if here.max_force <= 1e-13 {
+            return (root, norm);
+        }
+        let mut jacobian = Array2::zeros((size, size));
+        for k in 0..size {
+            let mut ahead = root.clone();
+            ahead[entry(k)] += step;
+            let mut behind = root.clone();
+            behind[entry(k)] -= step;
+            jacobian
+                .column_mut(k)
+                .assign(&((force(&ahead).force - force(&behind).force) / (2.0 * step)));
+        }
+        let inverse = solve_dense_matrix(jacobian.view(), Array2::eye(size).view()).unwrap();
+        norm = inverse
+            .outer_iter()
+            .map(|row| row.iter().map(|v| v.abs()).sum())
+            .fold(0.0, f64::max);
+        for (k, move_by) in inverse.dot(&here.force).into_iter().enumerate() {
+            root[entry(k)] -= move_by;
+        }
+    }
+    panic!("Newton's method did not converge");
+}
+
+/// The band converges to the root of its equations. A force under the
+/// tolerance leaves a coordinate within the row-sum norm of the inverse
+/// Jacobian times the tolerance of the root, and by the trapezoidal rule
+/// an energy within that distance times the mean absolute sum of the two
+/// gradients.
+///
+/// The number of rows does not hang on the last bits: starts moved by
+/// relative 1e-15 to 1e-9 need the same number.
 #[test]
 fn the_trust_region_stepper_evaluates_each_band_once() {
-    let (hash, rows, surface) = run(base(), Some(RtrConfig::default()), 200);
-    assert_eq!(surface.repeated_calls(), 0, "rows {rows}");
-    // Pinned against rgmin 1.4 (Kahan Citardauq boundary_tau).
-    assert_eq!(
-        hash, 0xc07f_7468_9db8_cc05,
-        "rtr trajectory {hash:#018x}, rows {rows}"
+    let n_images = 13;
+    let end = run(
+        config(),
+        Some(RtrConfig::default()),
+        wells,
+        wells_band(n_images),
+        200,
     );
+    assert!(matches!(end.status, Ok(BandStatus::Converged)));
+    assert!(end.unmoved > 0, "no step was rejected");
+    assert_eq!(end.surface.repeated_calls(), 0);
+    let calls = end.surface.calls();
+    assert_eq!(end.rows, n_images + (n_images - 2) * (calls - 1));
+    assert_eq!(end.rows, 11365);
+
+    let ci = end.session.climbing_image();
+    let (root, norm) = newton(end.session.positions(), ci);
+    let within = norm * config().force_tol;
+    for (i, (image, there)) in end
+        .session
+        .positions()
+        .outer_iter()
+        .zip(root.outer_iter())
+        .enumerate()
+    {
+        let mut gradients = [[0.0; DOF]; 2];
+        let energy = wells(image.as_slice().unwrap(), &mut gradients[0]);
+        let reference = wells(there.as_slice().unwrap(), &mut gradients[1]);
+        for (value, exact) in image.iter().zip(there) {
+            assert!((value - exact).abs() <= within, "image {i} at {image}");
+        }
+        let steepness: f64 = gradients.iter().flatten().map(|g| g.abs()).sum();
+        assert!(
+            (energy - reference).abs() <= steepness * within,
+            "image {i}: {energy} against {reference}"
+        );
+        // The climbing image ends on a stationary point of the surface.
+        if ci == Some(i) {
+            assert!(gradients[1].iter().all(|g| g.abs() <= 1e-12), "{there}");
+        }
+    }
 }
 
-/// LJ38 with cutoff 40, the kernel of `connect_driver.rs`; counts
-/// each band it is handed, by bits.
-#[derive(Default)]
-struct Lj38 {
-    seen: Mutex<HashMap<Vec<u64>, usize>>,
-}
-
-fn lj(x: &[f64], gradient: &mut [f64]) -> f64 {
+/// LJ38 with cutoff 40, the kernel of `connect_driver.rs`.
+fn lj38(x: &[f64], gradient: &mut [f64]) -> f64 {
     let n = x.len() / 3;
     let rc = 40.0;
     let mut energy = 0.0;
@@ -156,24 +277,6 @@ fn lj(x: &[f64], gradient: &mut [f64]) -> f64 {
     energy
 }
 
-impl BandSurface for Lj38 {
-    fn eval(
-        &self,
-        positions: ArrayView2<f64>,
-        energies: &mut Array1<f64>,
-        gradients: &mut Array2<f64>,
-    ) -> Result<(), SaddleError> {
-        let key = positions.iter().map(|v| v.to_bits()).collect();
-        *self.seen.lock().unwrap().entry(key).or_insert(0) += 1;
-        for (r, row) in positions.outer_iter().enumerate() {
-            let x = row.as_slice().expect("contiguous rows");
-            let g = gradients.row_mut(r).into_slice().expect("contiguous rows");
-            energies[r] = lj(x, g);
-        }
-        Ok(())
-    }
-}
-
 fn read_xyz(path: &str) -> Vec<f64> {
     let text = std::fs::read_to_string(path).unwrap();
     let mut coords = Vec::new();
@@ -188,14 +291,16 @@ fn read_xyz(path: &str) -> Vec<f64> {
 
 /// ODE12r on the LJ38 pair 0 band ends rejecting trial after trial
 /// from one point until it reports the stall; each rejection returns
-/// to that point.
+/// to that point. How many steps lead there depends on the last bits
+/// (starts moved by relative 2e-16 to 1e-10 take 350 to 386), the
+/// rejections before the stall and the cost of a call do not.
 #[test]
 fn ode12r_evaluates_each_band_once() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/lj38");
     let a = read_xyz(&format!("{root}/start_0.xyz"));
     let b = read_xyz(&format!("{root}/end_0.xyz"));
     let n_images = 9;
-    let positions = Array2::from_shape_fn((n_images, a.len()), |(i, c)| {
+    let band = Array2::from_shape_fn((n_images, a.len()), |(i, c)| {
         let t = i as f64 / (n_images - 1) as f64;
         (1.0 - t) * a[c] + t * b[c]
     });
@@ -205,35 +310,13 @@ fn ode12r_evaluates_each_band_once() {
         .with_min_mode(None)
         .with_max_move(0.1)
         .with_force_tol(1e-3);
-    let mut session = BandSession::new(config, positions).unwrap();
-    let surface = Lj38::default();
-    let mut hash = 0xcbf2_9ce4_8422_2325;
-    let mut rows = 0;
-    let mut stalled = false;
-    for _ in 0..3000 {
-        match session.step(&surface) {
-            Ok(report) => {
-                rows += report.surface_rows;
-                fnv1a(&mut hash, report.max_force);
-                session
-                    .positions()
-                    .iter()
-                    .for_each(|&v| fnv1a(&mut hash, v));
-                if report.status != BandStatus::Running {
-                    break;
-                }
-            }
-            Err(_) => {
-                stalled = true;
-                break;
-            }
-        }
-    }
-    let repeated: usize = surface.seen.lock().unwrap().values().map(|n| n - 1).sum();
-    assert!(stalled, "the fixture ends in the stall");
-    assert_eq!(repeated, 0, "rows {rows}");
-    assert_eq!(
-        hash, 0x52b0_0c84_6a97_32c0,
-        "ode12r trajectory {hash:#018x}, rows {rows}"
+    let end = run(config, None, lj38, band, 3000);
+    assert!(
+        matches!(end.status, Err(SaddleError::Stalled(_))),
+        "the fixture ends in the stall"
     );
+    assert!(end.unmoved >= 64, "{} rejections", end.unmoved);
+    assert_eq!(end.surface.repeated_calls(), 0);
+    let calls = end.surface.calls();
+    assert_eq!(end.rows, n_images + (n_images - 2) * (calls - 1));
 }

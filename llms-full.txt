@@ -678,6 +678,8 @@ The importable package is `rgsaddle`. `rgsaddle._core` is the nanobind extension
 - `tests/band_repeat_evaluations.rs`: no band reaches the surface twice
   under the trust-region stepper on coupled double wells or under ODE12r
   on LJ38 through its stall.
+  The trust-region band ends at the root of its equations that Newton's
+  method finds.
 - `tests/minmode_workspace.rs`: outside the surface,
   a dimer estimate allocates as often at eight rotations as at two,
   and Lanczos as often at eight Krylov products as at two.
