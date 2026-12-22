@@ -431,8 +431,9 @@ The importable package is =rgsaddle=. =rgsaddle._core= is the nanobind extension
   on LJ38 through its stall.
 - =tests/minmode_workspace.rs=: outside the surface,
   a dimer estimate allocates as often at eight rotations as at two,
-  and Lanczos as often at eight Krylov products as at two,
-  and five searches keep the hashes of the allocating code.
+  and Lanczos as often at eight Krylov products as at two.
+  Five searches repeat the bits of a fresh session in used buffers,
+  and end at the saddle of Newton's method.
 - =tests/nichols_saddle.rs= — Nichols step against i-PI on the same Hessian and gradient, Muller-Brown saddles, quadratic saddle
 - =tests/prfo_saddle.rs= — partitioned RFO against the augmented Hessian, trust sphere changes the mode ratio
 - =tests/sella_symmetrized_ritz.rs=: the Sella saddle walk on a linear gradient field with an antisymmetric Jacobian part.
