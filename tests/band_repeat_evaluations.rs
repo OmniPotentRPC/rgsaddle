@@ -244,6 +244,37 @@ fn the_trust_region_stepper_evaluates_each_band_once() {
     }
 }
 
+/// A double well along x, harmonic across it.
+fn double_well(x: &[f64], gradient: &mut [f64]) -> f64 {
+    let w = x[0] * x[0] - 1.0;
+    gradient[0] = 4.0 * x[0] * w;
+    gradient[1] = 4.0 * x[1];
+    gradient[2] = 4.0 * x[2];
+    w * w + 2.0 * (x[1] * x[1] + x[2] * x[2])
+}
+
+/// The increment of a rejected step often lies inside the smaller sphere
+/// too. The next step then takes the same products and tries the same
+/// band again.
+#[test]
+fn an_increment_inside_the_smaller_sphere_repeats_no_band() {
+    let n_images = 5;
+    for tenths in 1..=8 {
+        let band = Array2::from_shape_fn((n_images, 3), |(i, c)| {
+            let t = i as f64 / (n_images - 1) as f64;
+            match c {
+                0 => 2.0 * t - 1.0,
+                1 => 0.1 * f64::from(tenths) * (std::f64::consts::PI * t).sin(),
+                _ => 0.0,
+            }
+        });
+        let end = run(config(), Some(RtrConfig::default()), double_well, band, 200);
+        assert!(matches!(end.status, Ok(BandStatus::Converged)));
+        assert!(end.unmoved > 0, "no step was rejected at {tenths}");
+        assert_eq!(end.surface.repeated_calls(), 0, "at {tenths}");
+    }
+}
+
 /// LJ38 with cutoff 40, the kernel of `connect_driver.rs`.
 fn lj38(x: &[f64], gradient: &mut [f64]) -> f64 {
     let n = x.len() / 3;

@@ -13,6 +13,20 @@
 //! its trapezoidal force integral. NEB forces are nonconservative, so this
 //! band update is a heuristic and carries no energy-descent guarantee.
 //!
+//! The radius shortens the increment, but not the redistribution of an
+//! unevenly spaced band. Where the redistribution runs against the
+//! perpendicular force, the model can therefore predict no decrease along
+//! the complete displacement at any radius. Under [`RtrConfig::fd_step`],
+//! the length over which the products difference the force, only the
+//! linear term of the model is left and a smaller radius changes nothing.
+//! From there on a trial takes the share of the redistribution with the
+//! largest model decrease, until the complete displacement predicts a
+//! decrease again. That share decreases the model at least as much as the
+//! increment does, as the convergence theory of the reference requires of
+//! a step. A band without a perpendicular force takes the redistribution
+//! alone. A radius under the spacing of the coordinates ends in
+//! [`SaddleError::Stalled`].
+//!
 //! This quadratic has its Newton point inside the trust sphere:
 //! ```
 //! use ndarray::array;
@@ -505,6 +519,23 @@ pub struct RtrReport {
     pub ci: Option<usize>,
 }
 
+impl RtrReport {
+    /// A step that left the band where it was.
+    fn unmoved(radius: f64, tcg: &TcgResult, max_force: f64, ci: Option<usize>) -> Self {
+        Self {
+            accepted: false,
+            rho: f64::NAN,
+            radius,
+            stop: tcg.stop,
+            cg_iterations: tcg.iterations,
+            model_decrease: 0.0,
+            actual_decrease: 0.0,
+            max_force,
+            ci,
+        }
+    }
+}
+
 /// Band trust-region stepper. Endpoints (rows 0 and `n_images - 1`) never
 /// move; the climbing image is the highest interior image once
 /// `climb` is set, the plain band otherwise.
@@ -520,20 +551,27 @@ pub struct BandRtr {
     pub iteration: usize,
     force_gate: ForceGate,
     memo: HvpMemo,
+    /// The radius fell under the finite-difference step and the complete
+    /// displacement has not predicted a decrease since.
+    sharing: bool,
 }
 
 /// Band forces of the Hessian-vector products around one base band
 /// and climbing image. A rejected step leaves the base, the gradient
 /// and so the truncated-CG directions as they were; the next step
 /// reads their forces here instead of evaluating the same bands again.
+/// The directions do not depend on the radius, so a rejection adds
+/// one product, that of the increment on the smaller sphere.
 /// The products of the step's displacement change with the radius, so
-/// only the latest pair is kept. Keyed by the bits of the displaced
-/// band.
+/// only the latest pair is kept, and only the latest trial: an
+/// increment inside the smaller sphere ends there again. Keyed by the
+/// bits of the displaced band.
 #[derive(Clone, Debug, Default)]
 struct HvpMemo {
     base: Option<(Array2<f64>, Option<usize>)>,
     products: Vec<(Array2<f64>, Array1<f64>)>,
     displacement: Vec<(Array2<f64>, Array1<f64>)>,
+    trial: Option<(Array2<f64>, BandForces)>,
 }
 
 fn same_bits(a: &Array2<f64>, b: &Array2<f64>) -> bool {
@@ -558,9 +596,10 @@ impl HvpMemo {
             .as_ref()
             .is_some_and(|(b, c)| *c == ci && same_bits(b, base));
         if !kept {
-            self.products.clear();
-            self.displacement.clear();
-            self.base = Some((base.clone(), ci));
+            *self = Self {
+                base: Some((base.clone(), ci)),
+                ..Self::default()
+            };
         }
     }
 }
@@ -575,6 +614,7 @@ impl BandRtr {
             iteration: 0,
             force_gate: ForceGate::LinfNorm,
             memo: HvpMemo::default(),
+            sharing: false,
         }
     }
 
@@ -602,7 +642,9 @@ impl BandRtr {
 
     /// One RTR-tCG step on `positions` (modified in place when accepted).
     /// Two surface evaluations per Hessian-vector product, one for the trial
-    /// point.
+    /// point. A step too short to change the band is
+    /// [`SaddleError::Stalled`] while the force is above
+    /// [`BandConfig::force_tol`].
     pub fn step<S: BandSurface + ?Sized>(
         &mut self,
         band: &BandConfig,
@@ -639,8 +681,6 @@ impl BandRtr {
         let h = self.config.fd_step;
         let base = positions.clone();
         self.memo.around(&base, ci);
-        // Two bands per product, at most `max_cg` products per step.
-        let products_capacity = 2 * self.config.max_cg;
         let memo = std::cell::RefCell::new(std::mem::take(&mut self.memo));
         // Set while the products of the step's displacement are taken,
         // which go to `fresh` and replace the previous step's pair.
@@ -659,10 +699,7 @@ impl BandRtr {
             if displacing.get() {
                 fresh.borrow_mut().push((x, force.clone()));
             } else {
-                let mut memo = memo.borrow_mut();
-                if memo.products.len() < products_capacity {
-                    memo.products.push((x, force.clone()));
-                }
+                memo.borrow_mut().products.push((x, force.clone()));
             }
             Ok(force)
         };
@@ -706,19 +743,16 @@ impl BandRtr {
             return Err(error);
         }
         self.iteration += 1;
-        if tcg.stop == TcgStop::ZeroGradient {
+        // Without a perpendicular force the step is the redistribution
+        // alone, which a band within its tolerance does not need.
+        if tcg.stop == TcgStop::ZeroGradient && here.max_force <= band.force_tol {
             self.memo = memo.take();
-            return Ok(RtrReport {
-                accepted: false,
-                rho: f64::NAN,
-                radius: self.radius.radius,
-                stop: tcg.stop,
-                cg_iterations: 0,
-                model_decrease: 0.0,
-                actual_decrease: 0.0,
-                max_force: here.max_force,
+            return Ok(RtrReport::unmoved(
+                self.radius.radius,
+                &tcg,
+                here.max_force,
                 ci,
-            });
+            ));
         }
         let mut trial = positions.clone();
         for i in 1..n_images - 1 {
@@ -747,28 +781,70 @@ impl BandRtr {
         if length > self.radius.radius {
             displacement *= self.radius.radius / length;
         }
+        let decrease = |step: &Array1<f64>, h_step: &Array1<f64>| {
+            -dot(grad.view(), step.view()) - 0.5 * dot(step.view(), h_step.view())
+        };
+        displacing.set(true);
+        let h_displacement = hvp(&displacement);
+        displacing.set(false);
+        let mut model_decrease = decrease(&displacement, &h_displacement);
+        let sharing = model_decrease <= 0.0 && (self.sharing || self.radius.radius <= h);
+        if sharing {
+            // On the segment from the increment `eta` to the complete
+            // displacement the model decrease is
+            // `m(eta) + share * slope - share^2 / 2 * curvature`.
+            // It is not negative at the start, which is the step of the
+            // truncated CG, and not positive at the end, so it is
+            // largest at the start or at the vertex.
+            let h_eta = hvp(&tcg.eta);
+            let shift = &displacement - &tcg.eta;
+            let h_shift = &h_displacement - &h_eta;
+            let slope = -dot(grad.view(), shift.view())
+                - 0.5 * (dot(tcg.eta.view(), h_shift.view()) + dot(shift.view(), h_eta.view()));
+            let curvature = dot(shift.view(), h_shift.view());
+            let share = if slope <= 0.0 {
+                0.0
+            } else if slope >= curvature {
+                1.0
+            } else {
+                slope / curvature
+            };
+            displacement = &tcg.eta + &(shift * share);
+            model_decrease = decrease(&displacement, &(h_eta + h_shift * share));
+        }
+        if let Some(error) = hvp_error.borrow_mut().take() {
+            return Err(error);
+        }
+        self.sharing = sharing;
         for i in 1..n_images - 1 {
             let row = &base.row(i) + &displacement.slice(s![(i - 1) * dof..i * dof]);
             trial.row_mut(i).assign(&row);
-        }
-        displacing.set(true);
-        let h_displacement = hvp(&displacement);
-        if let Some(error) = hvp_error.borrow_mut().take() {
-            return Err(error);
         }
         self.memo = memo.take();
         let fresh = fresh.take();
         if !fresh.is_empty() {
             self.memo.displacement = fresh;
         }
-        let model_decrease = -dot(grad.view(), displacement.view())
-            - 0.5 * dot(displacement.view(), h_displacement.view());
-        // A displacement under the spacing of the coordinates leaves
-        // the trial on the base.
-        let there = if same_bits(&trial, &base) {
-            here.clone()
-        } else {
-            band_forces_with_gate(band, surface, trial.view(), ci, self.force_gate)?
+        // The radius fell under the spacing of the coordinates, or no
+        // force moves the band.
+        if trial == base {
+            if here.max_force > band.force_tol {
+                return Err(SaddleError::Stalled(format!(
+                    "trust radius {:e} leaves the band unchanged with max force {:e} above {:e}",
+                    self.radius.radius, here.max_force, band.force_tol
+                )));
+            }
+            return Ok(RtrReport::unmoved(
+                self.radius.radius,
+                &tcg,
+                here.max_force,
+                ci,
+            ));
+        }
+        let held = self.memo.trial.take();
+        let there = match held.filter(|(key, _)| same_bits(key, &trial)) {
+            Some((_, there)) => there,
+            None => band_forces_with_gate(band, surface, trial.view(), ci, self.force_gate)?,
         };
         let grad_there = -&there.force;
         let actual_decrease = -0.5 * dot((&grad + &grad_there).view(), displacement.view());
@@ -781,9 +857,16 @@ impl BandRtr {
         let accepted = self
             .radius
             .update(actual_decrease, model_decrease, eta_norm);
+        let max_force = if accepted {
+            there.max_force
+        } else {
+            here.max_force
+        };
         if accepted {
             positions.assign(&trial);
             self.memo = HvpMemo::default();
+        } else {
+            self.memo.trial = Some((trial, there));
         }
         Ok(RtrReport {
             accepted,
@@ -793,11 +876,7 @@ impl BandRtr {
             cg_iterations: tcg.iterations,
             model_decrease,
             actual_decrease,
-            max_force: if accepted {
-                there.max_force
-            } else {
-                here.max_force
-            },
+            max_force,
             ci,
         })
     }

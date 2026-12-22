@@ -427,10 +427,14 @@ The importable package is =rgsaddle=. =rgsaddle._core= is the nanobind extension
   split into contiguous blocks, the first failing image is reported, and
   zero threads is refused.
 - =tests/band_repeat_evaluations.rs=: no band reaches the surface twice
-  under the trust-region stepper on coupled double wells or under ODE12r
-  on LJ38 through its stall.
-  The trust-region band ends at the root of its equations that Newton's
-  method finds.
+  under the trust-region stepper on a double well and on coupled double
+  wells, or under ODE12r on LJ38 through its stall.
+  The band on the coupled wells ends at the root of its equations that
+  Newton's method finds.
+- =tests/rtr_uneven_band.rs=: the trust-region stepper moves an unevenly
+  spaced band whose redistribution runs against the perpendicular force,
+  spreads a straight band without one, and reports a stall once the
+  radius is under the spacing of the coordinates.
 - =tests/minmode_workspace.rs=: outside the surface,
   a dimer estimate allocates as often at eight rotations as at two,
   and Lanczos as often at eight Krylov products as at two.
