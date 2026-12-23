@@ -282,7 +282,7 @@ const LINKCELL_MAX_CELLS: i64 = 16_777_216;
 
 /// Partner stencil past which a thin cell uses the image walk.
 ///
-/// linkcell 0.4.2 clamps the bin edge to the shortest width, so a thin
+/// linkcell clamps the bin edge to the shortest width, so a thin
 /// axis fills the long axes with bins of that width and every bin keeps
 /// a partner for each image inside the cutoff. The partner count over
 /// all bins is past the budget, so the search uses the image walk.
@@ -295,7 +295,7 @@ struct LinkcellStencil {
     partners: i64,
 }
 
-/// Bin edge of linkcell 0.4.2: `cutoff / k` with `k` in 1..=6 from the
+/// Bin edge of linkcell 0.8: `cutoff / k` with `k` in 1..=6 from the
 /// ideal-gas occupancy, then the shortest cell width.
 fn linkcell_bin_edge(widths: [f64; 3], n: usize, cutoff: f64) -> f64 {
     const VISIT_COST: f64 = 8.0;
