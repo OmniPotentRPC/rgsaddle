@@ -232,7 +232,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_dimer_trial_angle=. Purpose: Trial rotation angle 0.5*atan2(0.5*norm, abs(C)), ABI minor 75. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_dimer_modified_newton_step=. Purpose: One force-Fourier dimer angle in the caller L-BFGS plane, ABI minor 75. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_descriptor_band_create=. Purpose: Create a descriptor-space NEB handle from a typed descriptor specification (`SOAP`, `ACE`, `MorsePair`, or `InvDist`). Parameters: the declaration. Units: the caller's.
-- =rgsaddle_descriptor_band_create_from_capnp=. Purpose: Create a descriptor-space NEB handle from a framed binary Cap'n Proto `DescriptorPlanConfig` (`rgdesc.capnp`). Parameters: the declaration. Units: the caller's.
+- =rgsaddle_descriptor_band_create_from_capnp=. Purpose: Create a descriptor-space NEB handle from a framed binary Cap'n Proto `RgDescConfig` message (`descriptor.capnp` of rgconf). Parameters: the declaration. Units: the caller's.
 - =rgsaddle_descriptor_band_step=. Purpose: Take one Riemannian descriptor-space NEB step. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_descriptor_band_positions=. Purpose: Copy current band positions (`n_images * 3 * n_atoms`) out of `band`. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_descriptor_band_energies=. Purpose: Copy most recent band energies (`n_images`) out of `band`. Parameters: the declaration. Units: the caller's.

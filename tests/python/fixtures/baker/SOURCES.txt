@@ -1,0 +1,11 @@
+Endpoints of two reactions of the Baker set. Each file holds two XYZ frames,
+the reactant and then the product.
+
+23_hcn_h2.xyz    HNC + H2 to H2CNH, five atoms
+17_claisen.xyz   Claisen rearrangement of allyl vinyl ether, fourteen atoms
+
+The set is from J. Baker and F. Chan, J. Comput. Chem. 17, 888 (1996),
+doi:10.1002/(SICI)1096-987X(199605)17:7<888::AID-JCC12>3.0.CO;2-7.
+The files are copies of
+eonRuns/resources/icFSM/baker/{23_hcn_h2,17_claisen}/initial.xyz
+in https://github.com/HaoZeke/nebmmf_repro.

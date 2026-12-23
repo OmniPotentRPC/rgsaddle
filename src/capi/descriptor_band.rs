@@ -63,7 +63,7 @@ pub struct RgsaddleDescriptorSpec {
 }
 
 /// Wire configuration for [`rgsaddle_descriptor_band_create`] (and
-/// `rgsaddle_descriptor_band_create_from_ini` under the `descriptor` feature).
+/// `rgsaddle_descriptor_band_create_from_capnp` under the `descriptor` feature).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RgsaddleDescriptorBandConfig {
@@ -415,7 +415,7 @@ pub unsafe extern "C" fn rgsaddle_descriptor_band_create(
 }
 
 /// Create a Riemannian descriptor-space NEB session from a framed binary Cap'n Proto
-/// `DescriptorPlanConfig` message (`rgdesc.capnp`).
+/// `RgDescConfig` message (`descriptor.capnp` of rgconf).
 ///
 /// # Safety
 ///
