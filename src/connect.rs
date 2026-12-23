@@ -39,13 +39,13 @@
 //!
 //! Otherwise the search is the two-image equal-energy walk of
 //! Sommer-Jörgensen and Goedecker, J. Chem. Phys. 160, 064110 (2024),
-//! with the SQNM step of Schaefer, Ghasemi, Roy, and Goedecker,
-//! J. Chem. Phys. 142, 034112 (2015). A split quenches the new nodes
-//! before the next segment, in the sense of OPTIM NEWCONNECT
-//! (Carr, Trygubenko, and Wales, J. Chem. Phys. 122, 234903 (2005),
-//! doi:10.1063/1.1931587)
-//! and pele `DoubleEndedConnect`. That chain's stationary point is
-//! kept only when a counted, rigid-projected Hessian has index 1.
+//! doi:10.1063/5.0186903, with the SQNM step of Schaefer, Ghasemi, Roy,
+//! and Goedecker, J. Chem. Phys. 142, 034112 (2015),
+//! doi:10.1063/1.4905665. A split quenches the new nodes before the next
+//! segment, in the sense of OPTIM NEWCONNECT (Carr, Trygubenko, and
+//! Wales, J. Chem. Phys. 122, 234903 (2005), doi:10.1063/1.1931587) and
+//! pele `DoubleEndedConnect`. That chain's stationary point is kept only
+//! when a counted, rigid-projected Hessian has index 1.
 //!
 //! The callback returns energy and the Cartesian gradient. Finite
 //! differences that decide a step or an index are included in

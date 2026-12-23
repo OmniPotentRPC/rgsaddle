@@ -1,9 +1,10 @@
 //! Projected trust-region relaxation of a band.
 //!
 //! The truncated conjugate-gradient subproblem follows Absil, Baker and
-//! Gallivan, Found. Comput. Math. 7, 303 (2007). Ordinary images move
-//! perpendicular to their chord tangents; the climbing image retains
-//! its reaction-path component.
+//! Gallivan, Found. Comput. Math. 7, 303 (2007),
+//! doi:10.1007/s10208-005-0179-9. Ordinary images move perpendicular to
+//! their chord tangents; the climbing image retains its reaction-path
+//! component.
 //!
 //! A trial combines this increment with equal-arc reparameterization,
 //! on the polyline or on the not-a-knot spline ([`RtrConfig::reparametrization`]).
