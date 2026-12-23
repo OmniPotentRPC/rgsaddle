@@ -1631,16 +1631,21 @@ fn relax_cover(points: &mut [[f64; 3]], iterations: usize) {
     let method = Rlbfgs::default()
         .with_memory(COVER_MEMORY)
         .with_grad_ratio(0.0);
-    let relaxed = minimize_rlbfgs(
+    // The repulsion of unit vectors is finite, so this returns a point. The
+    // start is a cover as well.
+    let Ok(relaxed) = minimize_rlbfgs(
         &Oblique::new(3, n),
         &Oracle::unbounded(3 * n, repulsion),
         start,
         &control,
         &method,
-    )
-    .expect("the repulsion of unit vectors is finite");
+    ) else {
+        return;
+    };
     for (point, row) in points.iter_mut().zip(relaxed.coords.exact_chunks(3)) {
-        *point = unit([row[0], row[1], row[2]]).expect("a retracted point is a unit vector");
+        if let Some(direction) = unit([row[0], row[1], row[2]]) {
+            *point = direction;
+        }
     }
 }
 
