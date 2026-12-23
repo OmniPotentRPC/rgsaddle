@@ -16,7 +16,7 @@ import pytest
 
 import rgsaddle
 
-_GEOMETRIES = Path(__file__).resolve().parents[2] / "bench" / "descriptor-band" / "geometries"
+_GEOMETRIES = Path(__file__).resolve().parent / "fixtures" / "baker"
 _ATOMIC_NUMBERS = {"H": 1, "C": 6, "N": 7, "O": 8}
 _BARRIER = 1.0
 _WALL = 1.0
