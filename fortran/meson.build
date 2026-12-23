@@ -1,8 +1,11 @@
 fortran_moduledir = get_option('includedir') / 'rgsaddle' / 'fortran'
 
+# Each module is an object of its own in the archive. The linker takes the
+# descriptor band, whose C functions need the cargo feature `descriptor`, only
+# into a program that uses it.
 rgsaddle_fortran_lib = static_library(
     'rgsaddle_fortran',
-    files('rgsaddle.f90'),
+    files('rgsaddle.f90', 'rgsaddle_descriptor.f90'),
     include_directories: rgsaddle_inc,
     install: true,
 )
@@ -18,7 +21,7 @@ if not meson.is_subproject()
     py = find_program('python3', 'python')
     rgsaddle_fortran_mod = custom_target(
         'rgsaddle_fortran_mod',
-        output: 'rgsaddle.mod',
+        output: ['rgsaddle.mod', 'rgsaddle_descriptor.mod'],
         depends: rgsaddle_fortran_lib,
         build_by_default: true,
         install: true,
@@ -27,14 +30,15 @@ if not meson.is_subproject()
             py,
             '-c',
             'import os, shutil, sys\n' +
-            'root, dst = sys.argv[1], sys.argv[2]\n' +
-            'for dirpath, _, names in os.walk(root):\n' +
-            '    if "rgsaddle.mod" in names:\n' +
-            '        src = os.path.join(dirpath, "rgsaddle.mod")\n' +
-            '        if os.path.abspath(src) != os.path.abspath(dst):\n' +
+            'for dst in map(os.path.abspath, sys.argv[2:]):\n' +
+            '    name = os.path.basename(dst)\n' +
+            '    for dirpath, _, names in os.walk(sys.argv[1]):\n' +
+            '        src = os.path.abspath(os.path.join(dirpath, name))\n' +
+            '        if name in names and src != dst:\n' +
             '            shutil.copyfile(src, dst)\n' +
-            '        sys.exit(0)\n' +
-            'sys.exit("rgsaddle.mod not found under " + root)\n',
+            '            break\n' +
+            '    else:\n' +
+            '        sys.exit(name + " not found under " + sys.argv[1])\n',
             meson.current_build_dir(),
             '@OUTPUT@',
         ],
