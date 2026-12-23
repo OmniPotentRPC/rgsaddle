@@ -1437,6 +1437,13 @@ impl GrowingStringSession {
 
     /// Loop [`GrowingStringSession::step`] until the fragments join and
     /// the resulting [`StringSession`] converges, or until `max_steps`.
+    ///
+    /// `max_steps` counts the steps of earlier calls too.
+    ///
+    /// # Errors
+    ///
+    /// [`SaddleError::Invalid`] when `max_steps` is zero or not above the
+    /// steps already taken, and any error of [`GrowingStringSession::step`].
     pub fn run<S: BandSurface>(
         &mut self,
         surface: &S,
@@ -1534,5 +1541,29 @@ mod tests {
             report.nodes_added > 0,
             "automatic cap must force growth when tolerance is never met"
         );
+    }
+
+    #[test]
+    fn run_refuses_a_step_budget_that_is_used_up() {
+        let config = GrowingStringConfig::default()
+            .with_n_images(9)
+            .with_remove_translation(false);
+        let mut session =
+            GrowingStringSession::new(config, array![-1.0, 0.0, 0.0], array![1.0, 0.0, 0.0])
+                .expect("session");
+        assert!(matches!(
+            session.run(&ConstantPush, 0),
+            Err(SaddleError::Invalid(_))
+        ));
+        let report = session.run(&ConstantPush, 2).expect("two steps");
+        assert_eq!(report.iteration, 2);
+        // The budget counts the steps of earlier calls.
+        assert!(matches!(
+            session.run(&ConstantPush, 2),
+            Err(SaddleError::Invalid(_))
+        ));
+        assert_eq!(session.iteration(), 2, "a refused run takes no step");
+        let report = session.run(&ConstantPush, 3).expect("one more step");
+        assert_eq!(report.iteration, 3);
     }
 }

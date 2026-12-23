@@ -22,6 +22,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - `StrainResponse::barrier` no longer trusts a strain or a barrier that is not finite. A NaN or infinite strain is `SearchReason::Radius`, and a barrier that overflows to plus infinity or NaN is `SearchReason::Quadratic` with an infinite error estimate. Both were `Trust::Linear`.
 - `StrainResponse::rate_hz` returns `SaddleError::NonFinite` when the Arrhenius rate overflows.
 - `StrainResponse::refine` caches the explicit barrier under the unrotated image, which is the saddle it deforms, and refuses a response without that image. It cached the barrier under the lowest image of the strain before.
+- `GrowingStringSession::run` returns `SaddleError::Invalid` when `max_steps` is zero or not above the steps already taken. It took one step past the limit before.
+- A negative `fmax` or `scale_fmax` of `DynamicNeb` is refused with `SaddleError::Invalid`. A negative `fmax` froze no image, and a negative `scale_fmax` lowered the threshold of the images far from the highest one.
 
 ## [2.0.0] - 2026-12-20
 
