@@ -22,7 +22,7 @@ bound as two atoms meet and keeps them apart.
 the linear synchronous transit (Halgren and Lipscomb, Chem. Phys. Lett. 49, 225
 (1977), doi:10.1016/0009-2614(77)80574-5
 @@rst::cite:`halgrenSynchronoustransitMethodDetermining1977`@@).  That weight
-stays constant while an image relaxes.
+stays constant while an image relaxes, and =connect= starts from it.
 
 TRICS refines a seed path.  =TricsSeed::Linear= is the default.
 =TricsSeed::Idpp= first creates an IDPP path and then applies the TRICS
