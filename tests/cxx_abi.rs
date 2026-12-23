@@ -137,7 +137,7 @@ fn cxx_descriptor_band_wrapper_steps_the_hcn_model() {
     std::fs::remove_file(program).expect("remove the C++ program");
 }
 
-/// The constructor from a framed `DescriptorPlanConfig` needs the feature
+/// The constructor from a framed `RgDescConfig` message needs the feature
 /// `descriptor`, which compiles the Cap'n Proto schema.
 #[cfg(feature = "descriptor")]
 #[test]

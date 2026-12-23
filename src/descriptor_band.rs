@@ -2242,7 +2242,8 @@ impl DescriptorSpaceOptimizer {
         })
     }
 
-    /// Construct from a framed binary Cap'n Proto `DescriptorPlanConfig` (`rgdesc.capnp`).
+    /// Construct from a framed binary Cap'n Proto `RgDescConfig` message
+    /// (`descriptor.capnp` of rgconf).
     ///
     /// # Errors
     ///

@@ -1021,7 +1021,7 @@ public:
                                               atomic_numbers, cell, fixed_atoms, &handle_));
     }
 
-    // `capnp_bytes` is a framed `DescriptorPlanConfig`. The symbol is present
+    // `capnp_bytes` is a framed `RgDescConfig` message. The symbol is present
     // when the library is built with the `descriptor` feature.
     DescriptorBand(rgsaddle_descriptor_band_config_t const& config, std::uint8_t const* capnp_bytes,
                    std::size_t capnp_len, std::int64_t n_images, std::int64_t n_atoms,

@@ -2925,7 +2925,8 @@ rgsaddle_status_t rgsaddle_dimer_modified_newton_step(
     double *image_energy_out, double *image_gradient_out,
     int32_t *converged, int32_t *evaluated);
 
-/* ---- Riemannian Descriptor-Space NEB (ABI minor 76, feature `descriptor`) ---- */
+/* ---- Riemannian Descriptor-Space NEB (ABI minor 76, feature `descriptor-core`;
+ * the constructor from a Cap'n Proto message needs `descriptor`) ---- */
 
 /** Wire configuration for `rgsaddle_descriptor_band_create_from_capnp`. */
 typedef struct rgsaddle_descriptor_band_config_t {
@@ -2993,7 +2994,7 @@ rgsaddle_status_t rgsaddle_descriptor_band_create(
     const double *cell, const uint8_t *fixed_atoms,
     rgsaddle_descriptor_band_t **out_band);
 
-/** Create a descriptor-space NEB handle from a framed binary Cap'n Proto `DescriptorPlanConfig` (`rgdesc.capnp`). */
+/** Create a descriptor-space NEB handle from a framed binary Cap'n Proto `RgDescConfig` message (`descriptor.capnp` of rgconf). */
 rgsaddle_status_t rgsaddle_descriptor_band_create_from_capnp(
     const rgsaddle_descriptor_band_config_t *cfg, const uint8_t *capnp_bytes,
     size_t capnp_len, int64_t n_images, int64_t n_atoms,

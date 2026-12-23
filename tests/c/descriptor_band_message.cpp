@@ -1,4 +1,4 @@
-/* rgsaddle::DescriptorBand from a framed DescriptorPlanConfig. The argument
+/* rgsaddle::DescriptorBand from a framed RgDescConfig message. The argument
  * names a file with the plan of rgsaddle::descriptor_spec(), written by
  * tests/cxx_abi.rs. Both constructors have to give the same band. */
 #include "hcn_model.hpp"
