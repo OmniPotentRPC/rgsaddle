@@ -388,6 +388,54 @@ fn copper_fixture_needs_a_search_past_the_fold() {
 }
 
 #[test]
+fn a_strain_or_a_barrier_that_is_not_finite_needs_a_search() {
+    let mut saddle = [[0.0; 3]; 3];
+    saddle[0][1] = 12.85;
+    saddle[1][0] = 12.85;
+    let response = StrainResponse::new(
+        0.5,
+        ElasticDipole::from_tensor([[0.0; 3]; 3]).unwrap(),
+        ElasticDipole::from_tensor(saddle).unwrap(),
+    )
+    .unwrap();
+    for gamma in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        match response.barrier(&Strain::shear_yx(gamma)).trust {
+            Trust::NeedsSearch(reason @ SearchReason::Radius { norm, radius }) => {
+                assert!(!norm.is_finite(), "norm {norm} at {gamma}");
+                assert_eq!(radius, f64::INFINITY);
+                assert_eq!(
+                    reason.to_string(),
+                    format!("strain norm {norm} is not finite")
+                );
+            }
+            other => panic!("strain {gamma}: {other:?}"),
+        }
+    }
+    let falling = response.barrier(&Strain::shear_yx(f64::MAX));
+    assert_eq!(falling.barrier, f64::NEG_INFINITY);
+    assert!(
+        matches!(
+            falling.trust,
+            Trust::NeedsSearch(SearchReason::BelowFloor { .. })
+        ),
+        "{:?}",
+        falling.trust
+    );
+    let rising = response.barrier(&Strain::shear_yx(-f64::MAX));
+    assert_eq!(rising.barrier, f64::INFINITY);
+    match rising.trust {
+        Trust::NeedsSearch(SearchReason::Quadratic {
+            estimated_error,
+            tolerance,
+        }) => {
+            assert_eq!(estimated_error, f64::INFINITY);
+            assert_eq!(tolerance, LINEAR_FOLD_EV);
+        }
+        other => panic!("rising line: {other:?}"),
+    }
+}
+
+#[test]
 fn json_round_trip_keeps_the_hop_and_the_bound() {
     let response = StrainResponse::new(
         0.4,

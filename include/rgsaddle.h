@@ -2204,7 +2204,9 @@ typedef struct {
 /**
  * Create an index-k session. position holds 3 * n_atoms doubles.
  * modes is row-major (3 * n_atoms) by k, or NULL for the coordinate seed.
- * Returns NULL on an unknown major, nonzero reserved flags, a non-positive k, or a bad shape.
+ * Returns NULL on an unknown major, nonzero reserved flags, a non-positive k, a bad shape,
+ * a dr or max_move that is not finite and positive, or a rotation_tol, force_tol or
+ * residual_tol that is negative or not finite.
  */
 RgsaddleIndexK *rgsaddle_indexk_create(const rgsaddle_indexk_config_t *config,
                                        int64_t n_atoms, const double *position,

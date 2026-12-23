@@ -1,9 +1,9 @@
 {
-  "note": "sha256 of the index1_probe trace and the %.17g bench checksums. The fixture is rational. The bytes match at dev opt-level 0 and opt-level 3.",
+  "note": "sha256 of the index1_probe trace and the %.17g bench checksums. The fixture is rational. The bytes match at dev opt-level 0 and opt-level 3. Pinned with rgsafemath-core 0.10.1. Against the trace of 2.0.0 (rgsafemath-core 0.6.0) every integer field is equal, the Hessians differ by at most 2.8e-13 (9.3e-14 of the largest entry), the reported force and curvature by at most 7.0e-14 and the positions by at most 3.8e-15.",
   "cases": 128,
   "steps": 768,
   "trace_bytes": 9280512,
-  "trace_sha256": "2e408fa3f461c16627db1b7de3be4df29035f5e8c9594b27c5a6dbfab8aa20f8",
+  "trace_sha256": "da2611d0ec260ea1fcc79f24044a39db7d0e3c3a824eb0816feee09fa581fea7",
   "bench": [
     {
       "dimension": 3,
@@ -33,7 +33,7 @@
       "dimension": 300,
       "repeats": 1,
       "calls": 4,
-      "checksum": "-6.0141132700416975"
+      "checksum": "-6.0141132700416993"
     }
   ]
 }

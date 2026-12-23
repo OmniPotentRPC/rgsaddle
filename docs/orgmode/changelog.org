@@ -3,7 +3,12 @@
 
 # towncrier release notes start
 
-* 2.1.0 (2026-12-20)
+* 2.1.0 (2026-12-22)
+
+** Documentation
+
+- The descriptor band how-to documents =descriptor_ocineb=, the off-path climbing image in descriptor space.
+  It gives the defaults and domains of =DescriptorOcinebConfig=, the hand-off and hand-back thresholds of =DescriptorOcinebSession=, the fields of =DescriptorOcinebReport=, and the errors.
 
 ** Changed
 
@@ -12,6 +17,14 @@
 ** Fixed
 
 - Return ~SaddleError::NonFinite~ on overflowing Sella internal projections and NPT barostat couplings, preserve ~report.saddle_index~ on higher-index saddle escape steps, and refresh bit-exact trajectory pins for ~rgsafemath-core~ 0.10.1.
+- =rgsaddle_indexk_create= returns NULL when =dr= or =max_move= is not finite and positive, or when =rotation_tol=, =force_tol= or =residual_tol= is negative or not finite.
+  It accepted such values before.
+- =StrainResponse::barrier= no longer trusts a strain or a barrier that is not finite.
+  A NaN or infinite strain is =SearchReason::Radius=, and a barrier that overflows to plus infinity or NaN is =SearchReason::Quadratic= with an infinite error estimate.
+  Both were =Trust::Linear=.
+- =StrainResponse::rate_hz= returns =SaddleError::NonFinite= when the Arrhenius rate overflows.
+- =StrainResponse::refine= caches the explicit barrier under the unrotated image, which is the saddle it deforms, and refuses a response without that image.
+  It cached the barrier under the lowest image of the strain before.
 
 * 2.0.0 (2026-12-20)
 
