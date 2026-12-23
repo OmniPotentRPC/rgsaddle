@@ -388,16 +388,18 @@ with_setters!(CurvatureBound {
 /// Why [`StrainResponse::barrier`] refused the dipole line.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SearchReason {
-    /// `|ε|` is past the supplied radius.
+    /// `|ε|` is past the supplied radius, or the strain is not finite.
     Radius {
-        /// Frobenius norm of the strain.
+        /// Frobenius norm of the strain. NaN or infinite for a strain that is
+        /// not finite.
         norm: f64,
-        /// The supplied radius.
+        /// The supplied radius, or infinity when the policy has none.
         radius: f64,
     },
-    /// The quadratic error estimate is past the tolerance.
+    /// The quadratic error estimate is past the tolerance, or the dipole line
+    /// overflows and predicts no finite barrier.
     Quadratic {
-        /// `quadratic * |ε|²`, in eV.
+        /// `quadratic * |ε|²`, in eV. Infinite when the barrier is not finite.
         estimated_error: f64,
         /// The policy tolerance, in eV.
         tolerance: f64,
@@ -416,13 +418,14 @@ pub enum SearchReason {
         /// The policy floor, in eV.
         floor: f64,
     },
-    /// Strain or the predicted barrier is not finite.
-    NonFinite,
 }
 
 impl fmt::Display for SearchReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Radius { norm, .. } if !norm.is_finite() => {
+                write!(f, "strain norm {norm} is not finite")
+            }
             Self::Radius { norm, radius } => {
                 write!(f, "strain norm {norm} is past the radius {radius}")
             }
@@ -442,7 +445,6 @@ impl fmt::Display for SearchReason {
                     "barrier {barrier} eV is at or below the floor {floor} eV"
                 )
             }
-            Self::NonFinite => write!(f, "strain or barrier is not finite"),
         }
     }
 }
@@ -993,8 +995,12 @@ impl StrainResponse {
     }
 
     fn trust_of(&self, eps: &Strain, variant: &HopVariant, barrier: f64) -> Trust {
-        if !finite_m3(eps.tensor()) || !barrier.is_finite() {
-            return Trust::NeedsSearch(SearchReason::NonFinite);
+        let norm = eps.norm();
+        if !finite_m3(eps.tensor()) {
+            return Trust::NeedsSearch(SearchReason::Radius {
+                norm,
+                radius: self.policy.radius.unwrap_or(f64::INFINITY),
+            });
         }
         if barrier <= self.policy.floor {
             return Trust::NeedsSearch(SearchReason::BelowFloor {
@@ -1002,7 +1008,12 @@ impl StrainResponse {
                 floor: self.policy.floor,
             });
         }
-        let norm = eps.norm();
+        if !barrier.is_finite() {
+            return Trust::NeedsSearch(SearchReason::Quadratic {
+                estimated_error: f64::INFINITY,
+                tolerance: self.policy.error_tolerance,
+            });
+        }
         if let Some(radius) = self.policy.radius
             && norm > radius
         {
