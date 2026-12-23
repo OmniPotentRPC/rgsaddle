@@ -1,0 +1,3 @@
+=force_match= fits the nonlinear parameters of its pair terms with the L-BFGS-B of rgmin, at the memory and stops Sella passes to SciPy.
+The projected L-BFGS it had before could end above the minimum: of 640 random fits it left 68 at a larger residual than SciPy does, one of them at 33.1 instead of 21.0, and the new fit leaves 30.
+The fitted parameters and the seed Hessian change in those cases.
