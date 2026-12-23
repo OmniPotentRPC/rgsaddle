@@ -1,7 +1,7 @@
 #+TITLE: Use the Fortran bindings
 #+OPTIONS: toc:nil num:nil author:nil
 
-The optional Fortran layer builds a Fortran 2008 module, =rgsaddle=, over =include/rgsaddle.h= (ABI major 2, minor 78) using =iso_c_binding=. See @@rst::doc:`the reference page <../reference>`@@ for the full symbol table of the module.
+The optional Fortran layer builds two Fortran 2008 modules over =include/rgsaddle.h= (ABI major 2, minor 78) using =iso_c_binding=: =rgsaddle=, and =rgsaddle_descriptor= for the band in descriptor space. See @@rst::doc:`the reference page <../reference>`@@ for the full symbol table of the modules.
 
 * Build and link
 The feature is off by default in the top-level =meson.build=. Build the Rust C ABI library first, then configure and install the Fortran wrapper with meson:
@@ -16,13 +16,16 @@ meson install -C build
 The install layout under =--prefix= contains:
 
 - =<libdir>/librgsaddle_fortran.a=, the compiled Fortran wrapper archive
-- =<includedir>/rgsaddle/fortran/rgsaddle.mod=, the Fortran module file
+- =<includedir>/rgsaddle/fortran/rgsaddle.mod= and =rgsaddle_descriptor.mod=, the Fortran module files
 - =<libdir>/pkgconfig/rgsaddle-fortran.pc=, pkg-config metadata naming =-lrgsaddle_fortran= and =-lrgsaddle=
 - =<libdir>/cmake/rgsaddleFortran/rgsaddleFortranConfig.cmake= and its version file, defining the =rgsaddle::fortran= imported target
 
-Fortran =.mod= files are specific to the compiler vendor and major version. Configure meson with the same Fortran compiler (~FC=...~) that builds the consumer, or compile =fortran/rgsaddle.f90= directly alongside the consumer sources (as =ci/fortran_abi.sh= does for =flang-20= and =ifx=).
+Fortran =.mod= files are specific to the compiler vendor and major version. Configure meson with the same Fortran compiler (~FC=...~) that builds the consumer, or compile =fortran/rgsaddle.f90=, and =fortran/rgsaddle_descriptor.f90= after it when the program uses that module, directly alongside the consumer sources (as =ci/fortran_abi.sh= does for =flang-20= and =ifx=).
 
-=librgsaddle= is built by cargo (=cargo build --features capi= or =cargo cinstall=), not by meson. All three build-system integrations reference it:
+=librgsaddle= is built by cargo (=cargo build --features capi= or =cargo cinstall=), not by meson.
+A program with =use rgsaddle_descriptor= needs a library built with =--features capi,descriptor=, and that build runs the =capnp= program.
+The object file of that module is separate in the archive, so every other program links against a library with =capi= alone.
+All three build-system integrations reference the library:
 
 - *pkg-config*: pass =-L= (and =-Wl,-rpath,= for a shared build) for the directory holding =librgsaddle= before =$(pkg-config --libs rgsaddle-fortran)=. When an installed prefix is moved to a new directory on Linux, pass =--define-prefix= to =pkg-config= so =${prefix}= is recomputed from the =.pc= file path (Windows enables =--define-prefix= by default).
 - *CMake*: call =find_package(rgsaddleFortran REQUIRED)= and link =rgsaddle::fortran=. All paths in =rgsaddleFortranConfig.cmake= are computed relative to the config file, so the installed prefix is relocatable. Pass ~-DrgsaddleFortran_CAPI_LIBRARY="$PWD/target/debug/librgsaddle.so"~ when =librgsaddle= is not in =<libdir>= or the default library search path:
@@ -45,6 +48,10 @@ target_link_libraries(app PRIVATE rgsaddle::fortran)
 - =pafi_handle=: =create=, =set_config=, =run=, =run_c=, =result=, =profile=, =move_from=, =release=
 - =ohtst_handle=: =create=, =set_config=, =run=, =run_c=, =result=, =curve=, =move_from=, =release=
 
+=rgsaddle_descriptor= binds one more:
+
+- =descriptor_band_handle=: =create=, =create_from_capnp=, =step=, =step_c=, =positions=, =energies=, =move_from=, =release=
+
 =pafi_handle= and =ohtst_handle= run in rgflux, which the first call loads at run time. =RGFLUX_LIBRARY= names the library. Without it, =create= returns =RGSADDLE_INVALID_PARAMETER=, and =RGSADDLE_RGFLUX_REPORT=1= prints which file was tried and why it was refused. See @@rst::doc:`the C and C++ how-to <c-abi>`@@.
 
 Entry points outside this subset (=set_positions=, =restart=, =reset=, =evaluation=, =estimate=, =connect=, =index1=, =indexk=, =sella_*=, =irc=, =solid_*=, =stencil=, and standalone =saddle_index=) remain on the C header; see @@rst::doc:`the C and C++ how-to <c-abi>`@@.
@@ -56,17 +63,19 @@ Configuration initializers stamp =config%version= via =abi_stamp=:
 - =init_band_config(config)= sets improved tangent, uniform spring ~k = 5~, NEB projection, FIRE, ~ci_trigger_factor = 0.5~, ~force_tol = sqrt(epsilon(1.0_c_double))~, ~max_move = 0.1~, and L-BFGS ~memory = 10~.
 - =init_minmode_config(config[, kind])= fills the Rust =MinModeConfig= defaults (=RGSADDLE_MINMODE_DIMER= when =kind= is omitted, FIRE, ~dr = 0.001~, ~rotation_tol = 0.0001~, ~max_rotations = 20~, ~krylov_dim = 12~, ~force_tol = 0.001~, ~max_move = 0.2~, and the five-degree =rotation_angle_tol=).
 - =init_pafi_config(config)= fills the PAFI sampling defaults. =init_ohtst_config(config)= fills the Rust =LangevinConfig= and =TransmissionConfig= defaults: sample step 0.05, burn-in 500, 2000 records, 20 blocks, retain 16, shooting friction 0, 256 shots, shooting seed 1, and first-crossing counts. Their =seed=, =sample_seed=, and =shooting_seed= fields hold the 64-bit pattern of C =uint64_t= in =integer(c_int64_t)=; values above \(2^{63} - 1\) appear negative in signed 64-bit arithmetic and can be constructed from two 32-bit halves with =uint64_bits(high, low)=.
+- =init_descriptor_band_config(config)= fills the Rust =DescriptorMetricConfig= defaults, with which the climbing image climbs from the first step on. =init_descriptor_spec(spec)= fills the Morse pair specification that the Python class =DescriptorBand= starts from. A specification has no version to stamp.
 
 On =create=, the wrapper checks the ABI major and dimensions before or alongside the C constructor so that a major version other than =RGSADDLE_ABI_MAJOR= returns =RGSADDLE_ABI_MISMATCH=, non-positive or overflowing dimensions return =RGSADDLE_SHAPE=, and invalid configuration values (such as negative temperature or non-monotonic =arcs=) return =RGSADDLE_INVALID_PARAMETER=.
+The two constructors of =descriptor_band_handle= return =RGSADDLE_SHAPE= also for fewer than three images and for an optional array of the wrong length.
 
 =pafi_handle%profile= and =ohtst_handle%curve= take assumed-shape 1D slices and pass the minimum slice length as =capacity=. When any slice is shorter than the stored series, the call returns =RGSADDLE_INVALID_PARAMETER= and sets the optional =written= output to the required length.
 
 * Handle ownership and finalization
 Each handle owns one opaque C session pointer and has a =final= subroutine:
 
-- Assignment (~b = a~) is overloaded on all four handle types and terminates with =error stop RGSADDLE_HANDLE_NOT_ASSIGNABLE= (exit code 17), preventing two handles from aliasing and double-freeing the same C session.
+- Assignment (~b = a~) is overloaded on every handle type and terminates with =error stop RGSADDLE_HANDLE_NOT_ASSIGNABLE= (exit code 17), preventing two handles from aliasing and double-freeing the same C session.
 - =call b%move_from(a)= frees any session currently held by =b=, transfers ownership from =a= to =b=, and leaves =a= empty. Self-move (=call a%move_from(a)=) is a no-op. Calling =create= on an already-live handle frees the old session first.
-- Calling a query or step method on an empty handle returns =RGSADDLE_NULL_BAND= for =band_handle= and =RGSADDLE_NULL_SESSION= for =minmode_handle=, =pafi_handle=, and =ohtst_handle=.
+- Calling a query or step method on an empty handle returns =RGSADDLE_NULL_BAND= for =band_handle=, =RGSADDLE_NULL_SESSION= for =minmode_handle=, =pafi_handle=, and =ohtst_handle=, and =RGSADDLE_INVALID_PARAMETER= for =descriptor_band_handle=.
 - =call a%release()= frees the C session immediately and leaves =a= empty. Under Fortran 2008, local non-=save= variables of subroutines, functions, and =block= constructs run their finalizer on scope exit, whereas variables declared in the main =program= unit or with =save= are not finalized when the program exits; call =release()= explicitly in a main program if deterministic teardown is required.
 
 * Array layout and callbacks
@@ -91,10 +100,10 @@ Note that indices stored in C report and result structs (=rgsaddle_report_t%ci_i
 
 Surface callbacks are supported in two forms:
 
-1. *Native Fortran procedure pointers* (=step= and =run=), typed by the abstract interfaces =surface_proc= (for =band_handle= and =minmode_handle=) and =point_surface_proc= (for =pafi_handle= and =ohtst_handle=). For =surface_proc=, the trampoline passes the number of rows actually present in =positions=, =energies=, and =gradients= as =n_images=: when the C request sets =RGSADDLE_REQ_ONE_IMAGE=, =n_images= is =1= and =image= is the zero-based band index; on a batch evaluation, =image= is =-1=. A request whose buffer extent exceeds =huge(0)= returns =RGSADDLE_SHAPE= without invoking the callback.
-2. *Raw C function pointers* (=step_c= and =run_c=), accepting a =type(c_funptr)= bound with =bind(C)= that matches =rgsaddle_surface_fn= or =rgsaddle_point_surface_fn= from =include/rgsaddle.h=.
+1. *Native Fortran procedure pointers* (=step= and =run=), typed by the abstract interfaces =surface_proc= (for =band_handle= and =minmode_handle=) and =point_surface_proc= (for =pafi_handle= and =ohtst_handle=). For =surface_proc=, the trampoline passes the number of rows actually present in =positions=, =energies=, and =gradients= as =n_images=: when the C request sets =RGSADDLE_REQ_ONE_IMAGE=, =n_images= is =1= and =image= is the zero-based band index; on a batch evaluation, =image= is =-1=. A request whose buffer extent exceeds =huge(0)= returns =RGSADDLE_SHAPE= without invoking the callback. The interface =descriptor_surface_proc= of =descriptor_band_handle= has no =image=, because each call covers all images; a null procedure pointer returns =RGSADDLE_SURFACE_FAILED=.
+2. *Raw C function pointers* (=step_c= and =run_c=), accepting a =type(c_funptr)= bound with =bind(C)= that matches =rgsaddle_surface_fn=, =rgsaddle_point_surface_fn=, or =rgsaddle_descriptor_surface_fn= from =include/rgsaddle.h=.
 
-On all eight =step=, =step_c=, =run=, and =run_c= methods, the =user= (=type(c_ptr)=) argument is optional; omitting =user= forwards =c_null_ptr=. On =step= and =step_c=, the =out= (=type(rgsaddle_report_t)=) argument is also optional.
+On every =step=, =step_c=, =run=, and =run_c= method, the =user= (=type(c_ptr)=) argument is optional; omitting =user= forwards =c_null_ptr=. On =step= and =step_c=, the =out= argument is also optional; its type is =rgsaddle_report_t=, or =rgsaddle_descriptor_band_report_t= on =descriptor_band_handle=.
 
 The Fortran trampolines pack the procedure pointer and caller =user= pointer into a stack-allocated box passed through the C =user= context of that call. No module-level state is used:
 
@@ -344,4 +353,90 @@ PKG_CONFIG_PATH="$PWD/dist/lib/pkgconfig:$PWD/dist/share/pkgconfig" \
 RGFLUX_LIBRARY=/path/to/librgflux.so ./pafi_ohtst_demo.x
 #+end_src
 
-=ci/fortran_abi.sh= runs both documented programs and the full =tests/fortran/= suite (NEB, per-image requests, dimer, Lanczos, PAFI 1D and 2D widening profiles, OH-TST aligned and tilted planes under BAOAB and GHMC, handle move/release/non-assignability, optional and forwarded =user= pointers on =step=, =step_c=, =run=, and =run_c=, and nested outer band, min-mode, PAFI, and OH-TST re-entrancy).
+* Runnable descriptor band example
+The band of =rgsaddle_descriptor= takes a =descriptor_surface_proc= callback.
+Below, two atoms have a double well in their bond length, with minima at 1 and 3 and a barrier of 1 at 2.
+Save the following program as =descriptor_band_demo.f90=:
+
+#+begin_src fortran
+module bond_surface
+  use, intrinsic :: iso_c_binding
+  use rgsaddle, only: RGSADDLE_OK, RGSADDLE_INVALID_PARAMETER
+  implicit none
+contains
+  recursive integer(c_int) function bond_double_well(user, n_images, n_atoms, &
+      positions, energies, gradients) result(status)
+    type(c_ptr), value :: user
+    integer(c_int64_t), value :: n_images
+    integer(c_int64_t), value :: n_atoms
+    real(c_double), intent(in) :: positions(*)
+    real(c_double), intent(inout) :: energies(*)
+    real(c_double), intent(inout) :: gradients(*)
+    real(c_double) :: bond(3), r, s
+    integer(c_int64_t) :: image, first
+    if (c_associated(user) .or. n_atoms /= 2_c_int64_t) then
+      status = RGSADDLE_INVALID_PARAMETER
+      return
+    end if
+    do image = 1_c_int64_t, n_images
+      first = 6_c_int64_t * (image - 1_c_int64_t)
+      bond = positions(first + 4:first + 6) - positions(first + 1:first + 3)
+      r = norm2(bond)
+      s = r - 2.0_c_double
+      energies(image) = (s * s - 1.0_c_double) ** 2
+      gradients(first + 4:first + 6) = 4.0_c_double * s * (s * s - 1.0_c_double) * bond / r
+      gradients(first + 1:first + 3) = -gradients(first + 4:first + 6)
+    end do
+    status = RGSADDLE_OK
+  end function bond_double_well
+end module bond_surface
+
+program descriptor_band_demo
+  use, intrinsic :: iso_c_binding
+  use rgsaddle
+  use rgsaddle_descriptor
+  use bond_surface
+  implicit none
+
+  integer, parameter :: n_images = 6, n_atoms = 2, max_steps = 400
+  type(descriptor_band_handle) :: band
+  type(rgsaddle_descriptor_band_config_t) :: config
+  type(rgsaddle_descriptor_spec_t) :: spec
+  type(rgsaddle_descriptor_band_report_t) :: report
+  real(c_double) :: path(3, n_atoms, n_images), energies(n_images)
+  integer(c_int) :: status
+  integer :: i, ci
+  procedure(descriptor_surface_proc), pointer :: cb
+
+  path = 0.0_c_double
+  do i = 1, n_images
+    path(1, 2, i) = 1.0_c_double + 2.0_c_double * real(i - 1, c_double) / real(n_images - 1, c_double)
+  end do
+
+  call init_descriptor_band_config(config)
+  call init_descriptor_spec(spec)
+  status = band%create(config, spec, int(n_images, c_int64_t), int(n_atoms, c_int64_t), path)
+  if (status /= RGSADDLE_OK) stop 1
+  cb => bond_double_well
+  do i = 1, max_steps
+    status = band%step(cb, out=report)
+    if (status /= RGSADDLE_OK) stop 2
+    if (report%converged /= 0_c_int8_t) exit
+  end do
+  if (report%converged == 0_c_int8_t) stop 3
+  status = band%positions(path)
+  if (status /= RGSADDLE_OK) stop 4
+  status = band%energies(energies)
+  if (status /= RGSADDLE_OK) stop 5
+
+  ci = int(report%climbing_index) + 1
+  write(*, '(a,1x,f7.5,1x,a,1x,f7.5)') &
+    'barrier=', energies(ci), 'bond=', norm2(path(:, 2, ci) - path(:, 1, ci))
+  call band%release()
+end program descriptor_band_demo
+#+end_src
+
+Compile it like the program above, with =-L= and =-rpath= for a library built with =--features capi,descriptor=.
+
+* Tests of the bindings
+=ci/fortran_abi.sh= runs the documented programs and the full =tests/fortran/= suite (the layout of every structure against =include/rgsaddle.h=, NEB, the descriptor band, per-image requests, dimer, Lanczos, PAFI 1D and 2D widening profiles, OH-TST aligned and tilted planes under BAOAB and GHMC, handle move/release/non-assignability, optional and forwarded =user= pointers on =step=, =step_c=, =run=, and =run_c=, and nested outer band, min-mode, PAFI, and OH-TST re-entrancy).
