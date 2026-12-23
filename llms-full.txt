@@ -1445,7 +1445,7 @@ assert_eq!(force, vec![[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]]);
 
 ## Double-ended connect and stabilized quasi-Newton (SQNM)
 
-`connect` (`ConnectConfig`, `ConnectReport`, `ConnectProfile`) runs a double-ended saddle search between two endpoint geometries. It first relaxes an IDPP initial path (Smidstrup, Pedersen, Stokbro, and Jónsson, J. Chem. Phys. 140, 214106 (2014), doi:10.1063/1.4878664 [smidstrupImprovedInitialGuess2014]) with the pair weight of the linear synchronous transit, `IdppWeight::Interpolated` (Halgren and Lipscomb, Chem. Phys. Lett. 49, 225 (1977), doi:10.1016/0009-2614(77)80574-5 [halgrenSynchronoustransitMethodDetermining1977]), or builds the path of `ConnectConfig::path_initializer`, and launches a Lanczos minimum-mode climb from the highest interior image along the improved tangent (Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063 [goswamiEnhancedClimbingImage2026]; Olsen, Kroes, Henkelman, Arnaldsson, and Jónsson, J. Chem. Phys. 121, 9776 (2004), doi:10.1063/1.1809574 [olsenComparisonMethodsFinding2004]). When that climb does not settle on an index-1 saddle, `connect` falls back to the COMPASS two-image constrained walk of Sommer-Jörgensen and Goedecker, J. Chem. Phys. 160, 064110 (2024), doi:10.1063/5.0186903 [sommerJorgensenCompass2024], driven by the stabilized quasi-Newton method (SQNM) of Schaefer, Ghasemi, Roy, and Goedecker, J. Chem. Phys. 142, 034112 (2015), doi:10.1063/1.4905665 [schaeferStabilizedQuasiNewton2015], with node quenching after splits as in Carr, Trygubenko, and Wales, J. Chem. Phys. 122, 234903 (2005), doi:10.1063/1.1931587 [carrFindingPathways2005].
+`connect` (`ConnectConfig`, `ConnectReport`, `ConnectProfile`) runs a double-ended saddle search between two endpoint geometries. It first relaxes an IDPP initial path (Smidstrup, Pedersen, Stokbro, and Jónsson, J. Chem. Phys. 140, 214106 (2014), doi:10.1063/1.4878664 [smidstrupImprovedInitialGuess2014]) with the pair weight of the linear synchronous transit, `IdppWeight::Interpolated` (Halgren and Lipscomb, Chem. Phys. Lett. 49, 225 (1977), doi:10.1016/0009-2614(77)80574-5 [halgrenSynchronoustransitMethodDetermining1977]), or builds the path of `ConnectConfig::path_initializer`, and launches a Lanczos minimum-mode climb from the highest interior image along the improved tangent (Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063 [goswamiEnhancedClimbingImage2026]; Olsen, Kroes, Henkelman, Arnaldsson, and Jónsson, J. Chem. Phys. 121, 9776 (2004), doi:10.1063/1.1809574 [olsenComparisonMethodsFinding2004]). When that climb does not settle on an index-1 saddle, `connect` falls back to the COMPASS two-image constrained walk of Sommer-Jörgensen and Goedecker, J. Chem. Phys. 160, 064110 (2024), doi:10.1063/5.0186903 [sommerJorgensenCompass2024], driven by `rgmin::Sqnm`, the stabilized quasi-Newton method (SQNM) of Schaefer, Ghasemi, Roy, and Goedecker, J. Chem. Phys. 142, 034112 (2015), doi:10.1063/1.4905665 [schaeferStabilizedQuasiNewton2015], with node quenching after splits as in Carr, Trygubenko, and Wales, J. Chem. Phys. 122, 234903 (2005), doi:10.1063/1.1931587 [carrFindingPathways2005].
 
 ```rust
 use rgsaddle::{ConnectConfig, connect};
@@ -4780,6 +4780,37 @@ The test first checks that the band forces match within 1e-9 eV/Å. It then asse
 
 The Rust sessions are the source of the mechanics. The Python classes in `rgsaddle.ase` follow the call shape of ASE's nudged elastic band, minimum-mode atoms, and Sella's `run(fmax, steps)`. Where the numbers differ, the difference is the one the tests lock in.
 
+## From 2.1 to 3.0
+Rates and free energies belong to [rgflux](https://github.com/OmniPotentRPC/rgflux), and the copies of them that this crate compiled are gone.
+No `rgsaddle_*` symbol was added or removed (ABI major 2, minor 78), so a host that makes none of the calls below only links the new library.
+The library no longer exports the `minimage_*` names, which none of its headers declared; a host that used them links minimage itself.
+
+| Layer | 2.1 | 3.0 |
+| --- | --- | --- |
+| Rust | `rgsaddle::hyperplane_ti` behind the feature `ohtst` | `rgflux::ohtst`, with the same type names, defaults and results |
+| Rust | `THERMODYNAMIC_DERIVATIVE` and `spline::simpson_rule` behind `ohtst` | the same names without a feature |
+| C, Fortran | `rgsaddle_pafi_*`, `rgsaddle_ohtst_*` and `rgsaddle_hyperplane_*`, `pafi_handle` and `ohtst_handle` | the same names, layouts and results; the first call loads `librgflux` |
+| Python | `hyperplane_thermodynamic_integration` | the same call; it raises `RuntimeError` without `librgflux` |
+
+[The C interface how-to](c-abi.html) says how `librgflux` is found and what the calls return without it.
+
+A crate that hands types of a dependency to this one, or takes them from it, needs the same version of that dependency: rgmin 2, rgdesc-core and rgdesc-conf 0.4, readcon-core 0.27, readcon-db 0.4, rgconf 0.6 to 0.8, rgpot-core 3.8 and rgsafemath-core 0.11.
+
+These settings keep their names and defaults, and now say what they bound:
+
+- `GeodesicConfig` and `rgsaddle_geodesic_config_t`: `grad_tol` is the gradient of the path energy, `max_move` the displacement of one image in a step, and `max_iterations` counts steps that move all interior images.
+- `DirectionCoverConfig::cover_sweeps` counts iterations of the Riemannian L-BFGS.
+
+These results change:
+
+- `geodesic_path` and `geodesic_interpolate` converge, and their images end evenly spaced.
+- `sphere_cover` returns other directions for a seed, of the same quality.
+- `force_match` can return other pair parameters, at a smaller residual.
+- `connect` starts from a converged band of pair distances, and a single search can end at another index-1 saddle.
+- The trust-region band (`RtrConfig`, `RGSADDLE_METHOD_RTR`) gets on where it used to stay at one point, and returns `SaddleError::Stalled` (`RGSADDLE_STALLED`) when its radius is under the spacing of the coordinates.
+- An angle constraint within 1.5e-8 of a straight or a folded bend is refused.
+- `connect` refuses step settings that cannot work with `SaddleError::Invalid` before its first surface call.
+
 ## From 0.8 to 0.9
 In 0.8, fixed-energy tunneling paths, imaginary-time orbits and harmonic quantum rates lived in `rgsaddle` (`lineb`, `line_neb`, `lineb_solve`, `rgsaddle_lineb_*`). In 0.9 those symbols are removed from `rgsaddle` and live in [rginstanton](https://rginstanton.rgoswami.me/guide.html). Saddle searches and minimum-energy paths stay here. Rebuild C and Fortran callers against the 0.9 headers or module (ABI major 2).
 
@@ -6619,7 +6650,7 @@ A new pin changes `PIN` and the header together, and the script refuses a header
 
 Optional features are checked with their dependencies enabled.
 The `faer` feature is part of the default set.
-It is the dense self-adjoint spectrum used by connect and SQNM.
+It is the dense self-adjoint spectrum used by connect.
 The Kani workflow's prove step builds with `--no-default-features --features capi` so that job does not compile `pulp`.
 The `kani-github-action` default command is a bare `cargo-kani`, which would enable `faer`.
 The workflow overrides that command and does not pass `--ignore-global-asm`.
@@ -6631,8 +6662,8 @@ They import optbench and take a checkout plus a long run, so they are not part o
 
 A git dependency names a full 40-character `rev`, never a `tag` or `branch`, with the exact version of the crate at that commit, such as `version = "=0.5.2"`.
 Cargo keys a git source by its reference, so a dependent that pins the same commit another way locks a second copy.
-`ci/consumer` is such a dependent: it takes this checkout by path and pins linkcell, minimage, rgmin, and rgpot-core from crates.io. The rgpot-core pin is the crates.io version `"=3.7.0"`.
-Bump its version pins together with `Cargo.toml`.
+`ci/consumer` is such a dependent: it takes this checkout by path and linkcell, minimage, rgmin, and rgpot-core from crates.io.
+Its requirements change together with those of `Cargo.toml`.
 The CI test job runs the check and compiles the consumer:
 
 ```sh

@@ -1,0 +1,4 @@
+=connect= takes its stabilized quasi-Newton steps from =rgmin::Sqnm= instead of a private copy.
+The two agree to 1e-10 of the step length on 67212 steps, and a quench needs the same number of surface calls.
+On a surface without curvature the copy returned a step that was not a number; =rgmin::Sqnm= lengthens the step there.
+=connect= refuses an =alpha0= that is not positive and finite, an =nhistx= of zero and a negative =minimize_maxrise= before its first surface call.

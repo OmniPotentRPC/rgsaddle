@@ -41,7 +41,7 @@ A new pin changes ~PIN~ and the header together, and the script refuses a header
 
 Optional features are checked with their dependencies enabled.
 The ~faer~ feature is part of the default set.
-It is the dense self-adjoint spectrum used by connect and SQNM.
+It is the dense self-adjoint spectrum used by connect.
 The Kani workflow's prove step builds with ~--no-default-features --features capi~ so that job does not compile ~pulp~.
 The ~kani-github-action~ default command is a bare ~cargo-kani~, which would enable ~faer~.
 The workflow overrides that command and does not pass ~--ignore-global-asm~.
@@ -53,8 +53,8 @@ They import optbench and take a checkout plus a long run, so they are not part o
 
 A git dependency names a full 40-character ~rev~, never a ~tag~ or ~branch~, with the exact version of the crate at that commit, such as ~version = "=0.5.2"~.
 Cargo keys a git source by its reference, so a dependent that pins the same commit another way locks a second copy.
-~ci/consumer~ is such a dependent: it takes this checkout by path and pins linkcell, minimage, rgmin, and rgpot-core from crates.io. The rgpot-core pin is the crates.io version ~"=3.7.0"~.
-Bump its version pins together with ~Cargo.toml~.
+~ci/consumer~ is such a dependent: it takes this checkout by path and linkcell, minimage, rgmin, and rgpot-core from crates.io.
+Its requirements change together with those of ~Cargo.toml~.
 The CI test job runs the check and compiles the consumer:
 
 #+begin_src sh
