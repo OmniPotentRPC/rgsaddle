@@ -81,6 +81,8 @@ inline bool abi_compatible() noexcept { return abi_at_least(15); }
 inline constexpr std::uint32_t growing_string_abi_minor = 44;
 /// Minor that introduced `rgsaddle_landscape_create` and the other landscape symbols.
 inline constexpr std::uint32_t landscape_abi_minor = 69;
+/// Minor that introduced `rgsaddle_descriptor_band_create` and the other descriptor-band symbols.
+inline constexpr std::uint32_t descriptor_band_abi_minor = 76;
 
 inline constexpr bool abi_has_landscape_for(rgsaddle_version_t const& stamp) noexcept {
     return stamp.major == RGSADDLE_ABI_MAJOR && stamp.minor >= landscape_abi_minor;
@@ -948,6 +950,170 @@ private:
     }
 
     RgsaddleLandscape* handle_ = nullptr;
+    std::int64_t n_atoms_ = 0;
+};
+
+// Fills `DescriptorMetricConfig::default` from `src/descriptor_band.rs`:
+// damping 0, spring 5, k in [1, 10], trust radius 0.25, max move 0.15,
+// force tolerance 1e-3, step 0.05, and an infinite climbing trigger so the
+// climb arms on the first finite force. Flags stay 0, which is the only
+// value ABI minor 76 accepts.
+inline rgsaddle_descriptor_band_config_t descriptor_band_config() {
+    rgsaddle_descriptor_band_config_t config{};
+    config.version.major = RGSADDLE_ABI_MAJOR;
+    config.version.minor = RGSADDLE_ABI_MINOR;
+    config.spring_k = 5.0;
+    config.k_min = 1.0;
+    config.k_max = 10.0;
+    config.ci_trigger_force = std::numeric_limits<double>::infinity();
+    config.trust_radius = 0.25;
+    config.max_move = 0.15;
+    config.force_tol = 1e-3;
+    config.step_size = 0.05;
+    config.manifold_tangent_projection = 1;
+    config.energy_weighted_springs = 1;
+    config.climbing_image = 1;
+    config.remove_translation = 1;
+    return config;
+}
+
+// Morse pair with the Python `DescriptorBand` defaults in `bind/ext.cpp`:
+// alpha 1.5, history 10, and the SOAP fields that constructor also fills.
+inline rgsaddle_descriptor_spec_t descriptor_spec() {
+    rgsaddle_descriptor_spec_t spec{};
+    spec.kind = RGSADDLE_DESC_MORSE_PAIR;
+    spec.max_radial = 4;
+    spec.max_angular = 3;
+    spec.lbfgs_history = 10;
+    spec.cutoff = 5.0;
+    spec.gaussian_width = 0.35;
+    spec.morse_alpha = 1.5;
+    spec.scale_normalized_damping = 1;
+    return spec;
+}
+
+struct DescriptorBandReport {
+    std::int64_t steps = 0;
+    double max_force = 0.0;
+    std::int64_t climbing_index = -1;
+    bool converged = false;
+
+    static DescriptorBandReport from_c(rgsaddle_descriptor_band_report_t const& report) {
+        DescriptorBandReport out;
+        out.steps = report.steps;
+        out.max_force = report.max_force;
+        out.climbing_index = report.climbing_index;
+        out.converged = report.converged != 0;
+        return out;
+    }
+};
+
+class DescriptorBand {
+public:
+    DescriptorBand(rgsaddle_descriptor_band_config_t const& config,
+                   rgsaddle_descriptor_spec_t const& spec, std::int64_t n_images,
+                   std::int64_t n_atoms, double const* positions,
+                   std::uint32_t const* atomic_numbers = nullptr, double const* cell = nullptr,
+                   std::uint8_t const* fixed_atoms = nullptr)
+        : n_images_(n_images), n_atoms_(n_atoms) {
+        require_abi();
+        adopt(rgsaddle_descriptor_band_create(&config, &spec, n_images, n_atoms, positions,
+                                              atomic_numbers, cell, fixed_atoms, &handle_));
+    }
+
+    // `capnp_bytes` is a framed `DescriptorPlanConfig`. The symbol is present
+    // when the library is built with the `descriptor` feature.
+    DescriptorBand(rgsaddle_descriptor_band_config_t const& config, std::uint8_t const* capnp_bytes,
+                   std::size_t capnp_len, std::int64_t n_images, std::int64_t n_atoms,
+                   double const* positions, std::uint32_t const* atomic_numbers = nullptr,
+                   double const* cell = nullptr)
+        : n_images_(n_images), n_atoms_(n_atoms) {
+        require_abi();
+        adopt(rgsaddle_descriptor_band_create_from_capnp(&config, capnp_bytes, capnp_len, n_images,
+                                                        n_atoms, positions, atomic_numbers, cell,
+                                                        &handle_));
+    }
+
+    DescriptorBand(DescriptorBand const&) = delete;
+    DescriptorBand& operator=(DescriptorBand const&) = delete;
+
+    DescriptorBand(DescriptorBand&& other) noexcept
+        : handle_(other.handle_), n_images_(other.n_images_), n_atoms_(other.n_atoms_) {
+        other.handle_ = nullptr;
+    }
+
+    DescriptorBand& operator=(DescriptorBand&& other) noexcept {
+        if (this != &other) {
+            reset_handle();
+            handle_ = other.handle_;
+            n_images_ = other.n_images_;
+            n_atoms_ = other.n_atoms_;
+            other.handle_ = nullptr;
+        }
+        return *this;
+    }
+
+    ~DescriptorBand() { reset_handle(); }
+
+    DescriptorBandReport step(rgsaddle_descriptor_surface_fn surface, void* user) {
+        rgsaddle_descriptor_band_report_t out{};
+        check(rgsaddle_descriptor_band_step(handle_, surface, user, &out));
+        return DescriptorBandReport::from_c(out);
+    }
+
+    void positions(double* out) const {
+        check(rgsaddle_descriptor_band_positions(handle_, out, checked_count(n_images_, 3, n_atoms_)));
+    }
+
+    [[nodiscard]] std::vector<double> positions() const {
+        std::vector<double> out(checked_count(n_images_, 3, n_atoms_));
+        positions(out.data());
+        return out;
+    }
+
+    void energies(double* out) const {
+        check(rgsaddle_descriptor_band_energies(handle_, out, checked_count(n_images_)));
+    }
+
+    [[nodiscard]] std::vector<double> energies() const {
+        std::vector<double> out(checked_count(n_images_));
+        energies(out.data());
+        return out;
+    }
+
+    [[nodiscard]] std::int64_t n_images() const noexcept { return n_images_; }
+    [[nodiscard]] std::int64_t n_atoms() const noexcept { return n_atoms_; }
+    [[nodiscard]] rgsaddle_descriptor_band_t* native() const noexcept { return handle_; }
+
+private:
+    void require_abi() const {
+        if (!abi_at_least(descriptor_band_abi_minor)) {
+            throw std::runtime_error("rgsaddle ABI 2.76 or later is required");
+        }
+    }
+
+    // The C call writes `handle_` before returning. A failing status leaves
+    // it null; a success with a null handle is still a failed create.
+    void adopt(int status) {
+        if (handle_ != nullptr && status != RGSADDLE_OK) {
+            rgsaddle_descriptor_band_free(handle_);
+            handle_ = nullptr;
+        }
+        check(status);
+        if (handle_ == nullptr) {
+            throw std::runtime_error("descriptor band create failed");
+        }
+    }
+
+    void reset_handle() {
+        if (handle_ != nullptr) {
+            rgsaddle_descriptor_band_free(handle_);
+            handle_ = nullptr;
+        }
+    }
+
+    rgsaddle_descriptor_band_t* handle_ = nullptr;
+    std::int64_t n_images_ = 0;
     std::int64_t n_atoms_ = 0;
 };
 

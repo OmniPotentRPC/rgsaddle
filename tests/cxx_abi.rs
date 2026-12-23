@@ -115,3 +115,19 @@ fn cxx_landscape_guard_matches_the_symbol_minor() {
     let _ = std::fs::remove_file(mock_so);
     std::fs::remove_file(program).expect("remove the C++ program");
 }
+
+/// The `descriptor` feature compiles the entry points of the descriptor band,
+/// so this test links a library of its own.
+#[test]
+fn cxx_descriptor_band_wrapper_steps_the_hcn_model() {
+    let mut features = active_features();
+    features.push("descriptor");
+    let libdir = build_fresh_cdylib(&features, Some("with-descriptor"));
+    let program = compile_cxx("descriptor_band_wrap", &libdir);
+    run_cxx(
+        &mut Command::new(&program),
+        &libdir,
+        "RGSADDLE_DESCRIPTOR_BAND_WRAP_OK",
+    );
+    std::fs::remove_file(program).expect("remove the C++ program");
+}
