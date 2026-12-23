@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Zip};
-use rgmin::{Accept, Control, Method, Solver};
+use rgmin::{Accept, Conjugacy, ConjugacyContext, Control, Method, Solver};
 
 use crate::error::SaddleError;
 use crate::force::ForceGate;
@@ -3211,9 +3211,11 @@ impl MinModeSession {
     /// Polak-Ribiere, the same conjugacy Kästner and Sherwood, J. Chem.
     /// Phys. 128, 014106 (2008), doi:10.1063/1.2815812, use for the
     /// dimer rotation, with the Barzilai-Borwein length when the last
-    /// perpendicular secant is positive and `1/|λ|` otherwise. The atom
-    /// cap is the trust radius. A step that raises the energy is halved,
-    /// up to four times.
+    /// perpendicular secant is positive and `1/|λ|` otherwise. The
+    /// coefficient is `rgmin::Conjugacy::PolakRibierePlus`; the step
+    /// stays here, because the reflected force has no energy a line
+    /// search of rgmin could test. The atom cap is the trust radius. A
+    /// step that raises the energy is halved, up to four times.
     fn translate_cg<S: PointSurface>(
         &mut self,
         counted: &Counted<'_, S>,
@@ -3227,12 +3229,12 @@ impl MinModeSession {
         perp_in_place(&mut g_perp, mode);
         let mut direction = -&g_perp;
         if let (Some(prev), Some(dir)) = (&self.cg_prev_perp, &self.cg_dir) {
-            let delta = &g_perp - prev;
-            let denom = prev.dot(prev);
-            if denom > 1e-24 {
-                let beta = (g_perp.dot(&delta) / denom).max(0.0);
-                direction = &direction + &(dir * beta);
-            }
+            let beta = Conjugacy::PolakRibierePlus.beta(&ConjugacyContext {
+                current_gradient: g_perp.view(),
+                previous_gradient: prev.view(),
+                previous_direction: dir.view(),
+            });
+            direction.scaled_add(beta, dir);
         }
         perp_in_place(&mut direction, mode);
         let alpha = self
