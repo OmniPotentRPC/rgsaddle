@@ -7,6 +7,8 @@ The Rust sessions are the source of the mechanics. The Python classes in ~rgsadd
 Rates and free energies belong to [[https://github.com/OmniPotentRPC/rgflux][rgflux]], and the copies of them that this crate compiled are gone.
 No ~rgsaddle_*~ symbol was added or removed (ABI major 2, minor 78), so a host that makes none of the calls below only links the new library.
 The library no longer exports the ~minimage_*~ names, which none of its headers declared; a host that used them links minimage itself.
+~cargo cinstall~ installs the shared library as ~librgsaddle.so.3~, because cargo-c names it after the major version of the crate.
+A program linked with ~librgsaddle.so.2~ only has to be linked again.
 
 | Layer | 2.1 | 3.0 |
 |-------+-----+-----|
