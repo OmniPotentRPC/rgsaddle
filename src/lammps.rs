@@ -14,11 +14,10 @@ use libloading::Library;
 use ndarray::{Array1, Array2, ArrayView1};
 use rgpot_core::profile::{ProfileRequest, encode_force_input, library_candidates};
 
-use crate::hyperplane_ti::THERMODYNAMIC_DERIVATIVE;
 use crate::json::{parse_json, required_f64, required_str};
 use crate::{
     Hyperplane, HyperplaneCoordinates, HyperplaneEnsemble, HyperplaneObservation,
-    HyperplaneSampleBudget, HyperplaneSampler, SaddleError,
+    HyperplaneSampleBudget, HyperplaneSampler, SaddleError, THERMODYNAMIC_DERIVATIVE,
 };
 
 const LAMMPC_ABI_VERSION: c_int = 0;

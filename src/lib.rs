@@ -55,14 +55,6 @@
 #[macro_use]
 mod config;
 
-// `src/capi/pafi_ohtst.rs` calls `crate::pafi` and `crate::ohtst`.
-// `ohtst` calls `crate::bennett`. These modules are not re-exported.
-#[cfg(feature = "capi")]
-mod bennett;
-#[cfg(feature = "capi")]
-mod ohtst;
-#[cfg(feature = "capi")]
-mod pafi;
 mod vec3;
 
 pub mod arc_path;
@@ -71,10 +63,8 @@ pub mod autoneb;
 pub mod band;
 #[cfg(feature = "capi")]
 pub mod capi;
-#[cfg(all(feature = "capi", feature = "ohtst"))]
+#[cfg(feature = "capi")]
 pub mod capi_hyperplane;
-#[cfg(all(feature = "capi", not(feature = "ohtst")))]
-mod capi_hyperplane_stub;
 #[cfg(feature = "conf")]
 pub mod conf;
 pub mod connect;
@@ -86,8 +76,6 @@ pub mod direction_cover;
 pub mod elastic_dipole;
 pub mod error;
 pub mod geodesic;
-#[cfg(feature = "ohtst")]
-pub mod hyperplane_ti;
 pub mod idpp;
 pub mod indexk;
 pub mod json;
@@ -170,15 +158,10 @@ pub use geodesic::{
     GeodesicChart, GeodesicConfig, GeodesicLengths, GeodesicReport, MORSE_ALPHA, MORSE_BETA,
     MorsePairChart, geodesic_interpolate, geodesic_lengths, geodesic_path,
 };
-#[cfg(feature = "ohtst")]
-pub use hyperplane_ti::{
-    THERMODYNAMIC_DERIVATIVE, ThermodynamicIntegrationConfig, ThermodynamicIntegrationEstimate,
-    ThermodynamicIntegrationNode, restricted_thermodynamic_integration, thermodynamic_integration,
-};
 pub use idpp::{
-    IdppConfig, PathInitializer, SidppAlternatingConfig, SidppConfig, TricsSeed, TricsStartConfig,
-    idpp_path, idpp_path_fixed, idpp_path_fixed_image, initialize_path, linear_path,
-    linear_path_image, sidpp_alternating_inverse_distance_path,
+    IdppConfig, IdppWeight, PathInitializer, SidppAlternatingConfig, SidppConfig, TricsSeed,
+    TricsStartConfig, idpp_path, idpp_path_fixed, idpp_path_fixed_image, initialize_path,
+    linear_path, linear_path_image, sidpp_alternating_inverse_distance_path,
     sidpp_alternating_inverse_distance_path_image, sidpp_alternating_path,
     sidpp_alternating_path_image, sidpp_path,
 };
@@ -216,7 +199,7 @@ pub use projector::flux_mass;
 pub use projector::{
     Hyperplane, HyperplaneCoordinates, HyperplaneEnsemble, HyperplaneModes, HyperplaneObservation,
     HyperplaneSampleBudget, HyperplaneSampler, ManifoldTangent, ProjectedConstraint,
-    TangentProjector, UnitNormal,
+    THERMODYNAMIC_DERIVATIVE, TangentProjector, UnitNormal,
 };
 pub use region::{
     AffineSymmetry, BoundaryViolation, CrystalSymmetryConfig, CrystalSymmetryOperation,

@@ -31,22 +31,15 @@ jobs:
       # builds the library for the test harness only, so build it first.
       - name: Build the C ABI library
         run: cargo build --features capi --verbose
+      - uses: ./.github/actions/rgflux
       - name: Test
         run: cargo test --features capi --verbose
       - name: Clippy
-        run: cargo clippy --features capi -- -D warnings
-      - name: Build the C ABI library (capi,ohtst)
-        run: cargo build --features capi,ohtst --verbose
-      - name: Test (capi,ohtst)
-        run: cargo test --features capi,ohtst --verbose
-      - name: Clippy (capi,ohtst)
-        run: cargo clippy --all-targets --features capi,ohtst -- -D warnings
+        run: cargo clippy --all-targets --features capi -- -D warnings
       - name: Format
         run: cargo fmt --check
       - name: Public items are documented
         run: cargo rustdoc --features capi -- -D missing_docs
-      - name: Public items are documented (capi,ohtst)
-        run: cargo rustdoc --features capi,ohtst -- -D missing_docs
       # Every CI feature set, then private items, with every rustdoc
       # warning denied: broken, private and redundant links, bare URLs
       # and unclosed HTML.
@@ -207,9 +200,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
       - name: Clippy (capi)
-        run: cargo clippy --locked --features capi -- -D warnings
-      - name: Clippy (capi,ohtst)
-        run: cargo clippy --locked --all-targets --features capi,ohtst -- -D warnings
+        run: cargo clippy --locked --all-targets --features capi -- -D warnings
       - name: Clippy (readcon)
         run: cargo clippy --locked --all-targets --features readcon -- -D warnings
       - name: Clippy (readcon,readcon-db)
@@ -218,5 +209,6 @@ jobs:
         run: cargo clippy --locked --all-targets --features capi,verify -- -D warnings
       - name: Build the C ABI library
         run: cargo build --locked --features capi
+      - uses: ./.github/actions/rgflux
       - name: Test
         run: cargo test --locked --features capi

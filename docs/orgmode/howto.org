@@ -42,7 +42,7 @@ trigger factor is 0.
 =BandConfig::with_string(StringConfig::default())= opts out of springs and tangent projection for the simplified string method of E, Ren, and Vanden-Eijnden (2007), evolving interior images under the full potential force and reparametrizing to equal arc length on the not-a-knot cubic spline or the polyline; see @@rst::doc:`the band how-to <howto/band>`@@.
 
 * Interpolate a geodesic initial path
-=howto/geodesic= minimizes the redundant coordinate length of Zhu, Thompson, and Martinez, J. Chem. Phys. 150, 164103 (2019), doi:10.1063/1.5090303. The chart is caller supplied. =MorsePairChart= is their Eq. (7). The endpoints stay fixed. This is an initial path, not a band step: it does not evaluate a potential.
+=howto/geodesic= minimizes the redundant coordinate length of Zhu, Thompson, and Martinez, J. Chem. Phys. 150, 164103 (2019), doi:10.1063/1.5090303. The chart is caller supplied. =MorsePairChart= is their Eq. (7). The endpoints stay fixed and the images end evenly spaced. This is an initial path, not a band step: it does not evaluate a potential.
 
 * Descriptor-space NEB
 Enable the optional =descriptor= feature for =DescriptorChart= and =DescriptorSpaceOptimizer=, backed by =rgdesc= and configured over the C ABI (minor 76) from single-source =rgconf= Cap'n Proto =RgDescConfig= bytes via =rgsaddle_descriptor_band_create_from_capnp=. See @@rst::doc:`the descriptor-space NEB how-to <howto/descriptor-band>`@@.
@@ -68,7 +68,7 @@ Enable the optional =descriptor= feature for =DescriptorChart= and =DescriptorSp
 * Rates and free energies
 Fixed-energy tunneling paths and harmonic quantum rates from 0.8 live in [[https://rginstanton.rgoswami.me/guide.html][rginstanton]]. @@rst::doc:`Move a search from ASE or eOn <howto/migrate>`@@ maps the retired ~lineb~ APIs.
 
-PAFI, OH-TST, Bennett-Chandler shooting and the defect-pair rate catalogue live in rgflux, which drives the =PointSurface=, =Hyperplane= and =HyperplaneSampler= types of this crate. Their guides are in the rgflux documentation, https://github.com/OmniPotentRPC/rgflux.
+PAFI, OH-TST, Bennett-Chandler shooting and the defect-pair rate catalogue live in rgflux, which drives the =PointSurface=, =Hyperplane= and =HyperplaneSampler= types of this crate. Their guides are in the rgflux documentation, https://github.com/OmniPotentRPC/rgflux. The C, Fortran and Python calls of this library for PAFI, OH-TST and lambda integration load rgflux at run time; @@rst::doc:`the C interface how-to <howto/c-abi>`@@ says how the library is found.
 
 The guides that moved there from this documentation:
 

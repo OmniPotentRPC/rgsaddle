@@ -138,6 +138,10 @@ impl HyperplaneSampleBudget {
     }
 }
 
+/// Name of the observable `V_full - V_harmonic`, the derivative of
+/// `V_harmonic + lambda (V_full - V_harmonic)` by `lambda`.
+pub const THERMODYNAMIC_DERIVATIVE: &str = "potential.full_minus_harmonic";
+
 /// One engine record on a constrained hyperplane.
 #[non_exhaustive]
 #[derive(Clone, Debug, Default)]
@@ -162,7 +166,7 @@ pub struct HyperplaneObservation {
     /// Estimator-selected scalar observables, keyed by a stable public name.
     ///
     /// Thermodynamic integration uses this for quantities such as
-    /// `potential.full_minus_harmonic` without exposing an engine type.
+    /// [`THERMODYNAMIC_DERIVATIVE`] without exposing an engine type.
     pub observables: BTreeMap<String, f64>,
 }
 

@@ -1542,19 +1542,13 @@ fn angle(
 ) -> Result<f64, SaddleError> {
     let u = sub(atom(positions, left)?, atom(positions, center)?);
     let v = sub(atom(positions, right)?, atom(positions, center)?);
-    let denominator = finite_scalar(norm(u) * norm(v), "TRIC angle leg product")?;
-    if denominator <= VECTOR_TOLERANCE {
+    let leg_product = finite_scalar(norm(u) * norm(v), "TRIC angle leg product")?;
+    if leg_product <= VECTOR_TOLERANCE {
         return Err(SaddleError::Invalid(
             "TRIC angle has a zero length leg".into(),
         ));
     }
-    let raw_cosine = finite_scalar(dot(u, v) / denominator, "TRIC angle cosine")?;
-    let cosine = if (-1.0..=1.0).contains(&raw_cosine) {
-        raw_cosine
-    } else {
-        raw_cosine.signum()
-    };
-    finite_scalar(cosine.acos(), "TRIC angle")
+    finite_scalar(rgsafemath_core::angle_rad(&u, &v), "TRIC angle")
 }
 
 fn angle_derivative(
@@ -1569,14 +1563,11 @@ fn angle_derivative(
         finite_scalar(norm(u), "TRIC angle derivative left length")?,
         finite_scalar(norm(v), "TRIC angle derivative right length")?,
     );
-    let cosine = finite_scalar(
-        dot(u, v) / finite_scalar(nu * nv, "TRIC angle derivative leg product")?,
-        "TRIC angle derivative cosine",
-    )?;
-    let sine = finite_scalar(
-        (1.0 - cosine * cosine).max(0.0).sqrt(),
-        "TRIC angle derivative sine",
-    )?;
+    let (sine, cosine) = finite_scalar(
+        rgsafemath_core::angle_rad(&u, &v),
+        "TRIC angle derivative angle",
+    )?
+    .sin_cos();
     if nu <= VECTOR_TOLERANCE || nv <= VECTOR_TOLERANCE || sine <= VECTOR_TOLERANCE {
         return Err(SaddleError::Invalid(
             "TRIC angle derivative is singular".into(),
@@ -2302,6 +2293,57 @@ mod tests {
                 let numerical =
                     primitive.difference(plus.view(), minus.view()).unwrap() / (2.0 * TEST_STEP);
                 assert_abs_diff_eq!(derivative[slot], numerical, epsilon = TEST_TOLERANCE);
+            }
+        }
+    }
+
+    /// Arms of 1.3 and 0.7, `delta` away from a folded bend (`side` 1) or
+    /// from a straight one (`side` -1).  The arccosine of the scaled dot
+    /// product is flat there: it loses the digits of the angle over the
+    /// square of `delta`.
+    #[test]
+    fn an_angle_keeps_its_digits_near_a_straight_bend() {
+        for delta in [1e-3_f64, 1e-5, 1e-7] {
+            for side in [1.0, -1.0] {
+                let positions = array![
+                    1.3,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.7 * side * delta.cos(),
+                    0.7 * delta.sin(),
+                    0.0
+                ];
+                let bend = TricPrimitive::Angle(0, 1, 2);
+                let exact = if side > 0.0 {
+                    delta
+                } else {
+                    std::f64::consts::PI - delta
+                };
+                let value = bend.value(positions.view()).unwrap();
+                assert!(
+                    (value - exact).abs() <= 4.0 * f64::EPSILON * exact,
+                    "{delta:e} from {side}: {value:e}"
+                );
+                // The two terms of the derivative cancel down to the sine
+                // of the angle, each with at most five roundings of
+                // `EPSILON / 2`.
+                let derivative = bend.derivative(positions.view()).unwrap();
+                let first = [0.0, -1.0 / 1.3, 0.0];
+                let last = [-delta.sin() / 0.7, side * delta.cos() / 0.7, 0.0];
+                let bound = 5.0 * f64::EPSILON / (0.7 * delta.sin());
+                for k in 0..3 {
+                    let exact = [first[k], -first[k] - last[k], last[k]];
+                    for (atom, exact) in exact.into_iter().enumerate() {
+                        let error = (derivative[3 * atom + k] - exact).abs();
+                        assert!(
+                            error <= 2.0 * bound,
+                            "{delta:e} from {side}, atom {atom}, axis {k}: {error:e} over {bound:e}"
+                        );
+                    }
+                }
             }
         }
     }

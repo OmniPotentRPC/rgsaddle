@@ -2,12 +2,15 @@
 //!
 //! Linear coefficients are least-squares against the Cartesian force.
 //! Nonlinear `rho` / `r0` follow Sella: joint `brute` (`Ns=10` when
-//! `nnonlin < 5`) then projected L-BFGS with `dFnonlin`. The hot path is the
-//! pair force / Hessian kernels (`lj` / `buck` / `morse` / `bond`);
-//! there is no Python optimizer. Reductions go through
-//! [`rgmin::vecops`] so `par` applies. A host that needs the increment
-//! on a set calls [`force_match_on`] (`project` / `retract` /
-//! `transport`).
+//! `nnonlin < 5`) then L-BFGS-B with `dFnonlin`, which is
+//! [`rgmin::Lbfgs::minimize_box`] (Byrd, Lu, Nocedal and Zhu, SIAM J. Sci.
+//! Comput. 16, 1190 (1995), doi:10.1137/0916069, with the subspace
+//! projection of Morales and Nocedal, ACM Trans. Math. Softw. 38, 1
+//! (2011), doi:10.1145/2049662.2049669). The hot path is the pair force /
+//! Hessian kernels (`lj` / `buck` / `morse` / `bond`); there is no Python
+//! optimizer. Reductions go through [`rgmin::vecops`] so `par` applies. A
+//! host that needs the increment on a set calls [`force_match_on`]
+//! (`project` / `retract` / `transport`).
 //!
 //! Units: positions and lattice translations in Angstrom, the gradient in
 //! eV/Angstrom, the seed Hessian in eV/Angstrom^2. Frames are flat `3N`
@@ -22,7 +25,7 @@
 
 use ndarray::{Array1, Array2, Array3, ArrayView1};
 use rgmin::vecops::{axpy, dot, nrm2};
-use rgmin::{LbfgsH0, LbfgsPairs, Manifold};
+use rgmin::{GradNorm, Lbfgs, Manifold};
 
 use crate::eigensolve::solve_dense;
 use crate::error::SaddleError;
@@ -692,7 +695,7 @@ fn nonlin_bounds(set: &PairSet) -> (Array1<f64>, Array1<f64>, Array1<f64>) {
     }
     for _ in &set.morse {
         x0[k] = DEFAULT_RHO;
-        // rho -> 0 collapses both Morse columns. Same floor as L-BFGS.
+        // rho -> 0 collapses both Morse columns.
         lo[k] = 1.0;
         hi[k] = 10.0;
         k += 1;
@@ -704,29 +707,6 @@ fn nonlin_bounds(set: &PairSet) -> (Array1<f64>, Array1<f64>, Array1<f64>) {
         k += 1;
     }
     (x0, lo, hi)
-}
-
-fn lbfgs_bounds(set: &PairSet) -> (Array1<f64>, Array1<f64>) {
-    let n = set.nnonlin();
-    let mut lo = Array1::zeros(n);
-    let mut hi = Array1::zeros(n);
-    let mut k = 0;
-    for _ in &set.buck {
-        lo[k] = 0.1;
-        hi[k] = 10.0;
-        k += 1;
-    }
-    for _ in &set.morse {
-        lo[k] = 1.0;
-        hi[k] = 10.0;
-        k += 1;
-    }
-    for inter in &set.bond {
-        lo[k] = 0.5 * inter.r0;
-        hi[k] = 2.0 * inter.r0;
-        k += 1;
-    }
-    (lo, hi)
 }
 
 fn refine_nonlin(
@@ -746,8 +726,31 @@ fn refine_nonlin(
     } else {
         guess
     };
-    let (blo, bhi) = lbfgs_bounds(set);
-    lbfgs_b(set, ndof, ftrue, x0, &blo, &bhi)
+    // Sella's call: ten pairs, 1e-10 on the largest component of the
+    // projected gradient, 1e-8 on the relative decrease of one step.
+    let mut solver = Lbfgs::builder()
+        .memory(10)
+        .tolerance(1e-10)
+        .norm(GradNorm::Infinity)
+        .ftol(1e-8)
+        .build();
+    // An infinite value makes the search shorten the trial, so only the
+    // start has to be finite.
+    let mut refused = None;
+    let fit = |pars: ArrayView1<f64>| {
+        Some(
+            objective_grad(set, ndof, ftrue, pars).unwrap_or_else(|error| {
+                refused.get_or_insert(error);
+                (f64::INFINITY, Array1::zeros(n))
+            }),
+        )
+    };
+    let (chi, x, _) = solver.minimize_box(x0.view(), lo.view(), hi.view(), 200, fit);
+    if chi.is_finite() {
+        Ok(x)
+    } else {
+        Err(refused.unwrap_or(SaddleError::NonFinite("force_match nonlinear fit")))
+    }
 }
 
 fn brute_nonlin(
@@ -803,102 +806,6 @@ fn brute_nonlin(
     Ok(best_x)
 }
 
-fn lbfgs_b(
-    set: &PairSet,
-    ndof: usize,
-    ftrue: &Array1<f64>,
-    mut x: Array1<f64>,
-    lo: &Array1<f64>,
-    hi: &Array1<f64>,
-) -> Result<Array1<f64>, SaddleError> {
-    const M: usize = 6;
-    const MAXITER: usize = 200;
-    const GTOL: f64 = 1e-10;
-    const FTOL: f64 = 1e-8;
-    clip_box(&mut x, lo, hi);
-    let n = x.len();
-    let (mut f, mut g) = objective_grad(set, ndof, ftrue, x.view())?;
-    let mut pairs: Option<LbfgsPairs> = None;
-    // `H0 = gamma I`, from the newest stored pair. The identity until then.
-    let mut gamma = 1.0;
-    for _ in 0..MAXITER {
-        let pg = projected_grad(x.view(), g.view(), lo, hi);
-        if !pg.iter().all(|v| v.is_finite()) || nrm2(pg.view()) < GTOL {
-            break;
-        }
-        // `-H g` from the projected gradient. Fall back to steepest descent
-        // when the curvature direction is not downhill.
-        let mut dir = pairs
-            .as_ref()
-            .and_then(|pairs| pairs.direction(pg.view(), LbfgsH0::Scale(gamma)).ok())
-            .unwrap_or_else(|| -&pg);
-        for i in 0..n {
-            if x[i] <= lo[i] && dir[i] < 0.0 {
-                dir[i] = 0.0;
-            }
-            if x[i] >= hi[i] && dir[i] > 0.0 {
-                dir[i] = 0.0;
-            }
-        }
-        let slope = dot(g.view(), dir.view());
-        if !slope.is_finite() || slope >= 0.0 {
-            dir = -&pg;
-        }
-        let dn = nrm2(dir.view());
-        if dn < 1e-18 {
-            break;
-        }
-        let mut alpha = 1.0;
-        let mut accepted = false;
-        let mut x_new = x.clone();
-        let mut f_new = f;
-        let mut g_new = g.clone();
-        for _ in 0..30 {
-            x_new = &x + &(alpha * &dir);
-            clip_box(&mut x_new, lo, hi);
-            let (fnv, gnv) = objective_grad(set, ndof, ftrue, x_new.view())?;
-            let dx = &x_new - &x;
-            let armijo = f + 1e-4 * dot(g.view(), dx.view());
-            if fnv.is_finite() && fnv <= armijo {
-                f_new = fnv;
-                g_new = gnv;
-                accepted = true;
-                break;
-            }
-            alpha *= 0.5;
-        }
-        if !accepted {
-            break;
-        }
-        if (f - f_new).abs() <= FTOL * (1.0 + f.abs()) {
-            x = x_new;
-            break;
-        }
-        let s = &x_new - &x;
-        let y = &g_new - &g;
-        let sy = dot(s.view(), y.view());
-        if sy > 1e-16 {
-            if pairs.is_none() {
-                pairs = LbfgsPairs::new(n, M).ok();
-            }
-            // rgmin also declines a pair with `sy <= 1e-8 |s| |y|`; the
-            // scaling then stays with the last stored pair.
-            if let Some(pairs) = &mut pairs
-                && pairs
-                    .push_rho(s.view(), y.view(), 1.0 / sy)
-                    .unwrap_or(false)
-            {
-                let yy = dot(y.view(), y.view());
-                gamma = if yy > 1e-18 { sy / yy } else { 1.0 };
-            }
-        }
-        x = x_new;
-        f = f_new;
-        g = g_new;
-    }
-    Ok(x)
-}
-
 fn clip_box(x: &mut Array1<f64>, lo: &Array1<f64>, hi: &Array1<f64>) {
     for i in 0..x.len() {
         if x[i] < lo[i] {
@@ -907,23 +814,6 @@ fn clip_box(x: &mut Array1<f64>, lo: &Array1<f64>, hi: &Array1<f64>) {
             x[i] = hi[i];
         }
     }
-}
-
-fn projected_grad(
-    x: ArrayView1<f64>,
-    g: ArrayView1<f64>,
-    lo: &Array1<f64>,
-    hi: &Array1<f64>,
-) -> Array1<f64> {
-    let mut pg = g.to_owned();
-    for i in 0..x.len() {
-        if x[i] <= lo[i] {
-            pg[i] = pg[i].min(0.0);
-        } else if x[i] >= hi[i] {
-            pg[i] = pg[i].max(0.0);
-        }
-    }
-    pg
 }
 
 fn chisq(
@@ -1720,6 +1610,57 @@ mod derivative_tests {
                     );
                 }
             }
+        }
+    }
+
+    /// L-BFGS-B of SciPy with Sella's settings, on an independent copy of
+    /// the objective and from the same start, ends at the residuals given
+    /// here. Both solvers stop once a step gains less than 1e-8 of the
+    /// value; the bound leaves ten such steps.
+    #[test]
+    fn a_fit_ends_at_the_minimum_an_independent_solver_finds() {
+        let cases = [
+            (
+                vec![PairKind::Bond],
+                vec![8u8, 1, 6, 1, 7, 7, 1],
+                vec![
+                    0.0, 0.0, 0.0, 0.259, -0.053, 0.857, 0.414, -1.14, 0.269, -0.314, -1.378,
+                    0.972, -0.215, -0.582, -1.016, 0.228, -2.617, -0.639, 0.688, -1.567, -0.53,
+                ],
+                vec![
+                    0.926, -3.936, -2.383, 0.151, 4.785, 1.236, -0.285, 3.416, -2.375, -1.646,
+                    -2.886, 4.02, -1.849, 7.268, 0.078, -0.155, -7.76, -2.477, 2.856, -1.02, 2.05,
+                ],
+                21.00980365,
+            ),
+            (
+                vec![PairKind::Buckingham, PairKind::Bond],
+                vec![1u8, 8, 8, 8, 8, 1, 8, 1],
+                vec![
+                    0.0, 0.0, 0.0, -0.504, 0.068, 0.829, -2.035, 0.489, 0.779, -0.028, 0.091,
+                    -1.204, -0.762, -0.686, -0.641, 0.19, 1.075, -0.576, -2.928, 1.472, -0.165,
+                    -1.756, -0.078, 1.601,
+                ],
+                vec![
+                    2.227, -1.265, 3.824, 3.555, -0.148, 5.056, -3.711, 1.016, 2.449, -2.118,
+                    -2.496, -3.853, 0.837, -3.584, -6.324, 2.036, 6.59, -1.695, -2.634, 3.063,
+                    -1.715, -1.909, -0.656, 4.432,
+                ],
+                4.822899886,
+            ),
+        ];
+        for (kinds, z, x, g, reference) in cases {
+            let (x, g) = (Array1::from(x), Array1::from(g));
+            let opts = ForceMatchOpts::default().with_kinds(kinds);
+            let report = force_match(x.view(), g.view(), &z, &opts).unwrap();
+            let set = collect_pairs(x.view(), &z, &opts).unwrap();
+            let target = force_target(g.view());
+            let (residual, _) =
+                objective_grad(&set, x.len(), &target, report.nonlinpars.view()).unwrap();
+            assert!(
+                (residual / reference - 1.0).abs() < 1e-7,
+                "{residual} against {reference}"
+            );
         }
     }
 

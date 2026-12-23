@@ -1,0 +1,4 @@
+=connect= without a =path_initializer= starts from =idpp_path= with =IdppWeight::Interpolated=.
+The private steepest descent it had before took at most 80 steps of a fixed length and left the images away from the minimum of their pair objective.
+Over 1530 searches between perturbed 38-atom Lennard-Jones minima the surface calls fall from 503 ± 6 to 464 ± 6 and the mean saddle energy stays the same within its error.
+A single search can end at another index-1 saddle.

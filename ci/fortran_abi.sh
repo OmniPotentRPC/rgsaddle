@@ -17,6 +17,13 @@ cd "$root"
 rustup toolchain install stable --profile minimal
 cargo +stable build --locked --features capi
 
+# The PAFI and OH-TST programs run in the rgflux that third_party/rgflux
+# pins, unless the caller names another one.
+if [[ -z "${RGFLUX_LIBRARY:-}" ]]; then
+  RGFLUX_LIBRARY="$(ci/build_rgflux.sh)"
+fi
+export RGFLUX_LIBRARY
+
 export FFLAGS="${FFLAGS:--std=f2008 -Wall -Wextra -fcheck=all}"
 meson setup "$build_dir" -Dfortran=enabled --werror --prefix="$prefix_dir" --libdir=lib
 meson compile -C "$build_dir"

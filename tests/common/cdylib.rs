@@ -4,7 +4,7 @@
 /// `cargo test` compiles integration tests against the `rlib` without
 /// uplifting `librgsaddle.so` into `target/<profile>`, so a prior
 /// `cargo build --features capi` would leave a stale `capi` only shared
-/// library behind when `cargo test --features capi,ohtst` runs. Invoking
+/// library behind when `cargo test --features capi,verify` runs. Invoking
 /// `cargo build --lib` with the active feature set refreshes
 /// `librgsaddle.so` before the C compiler links against it.
 ///
@@ -28,9 +28,6 @@ fn active_features() -> Vec<&'static str> {
     }
     if cfg!(feature = "highs") {
         features.push("highs");
-    }
-    if cfg!(feature = "ohtst") {
-        features.push("ohtst");
     }
     if cfg!(feature = "lammps") {
         features.push("lammps");

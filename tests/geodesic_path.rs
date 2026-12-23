@@ -9,8 +9,8 @@
 
 use ndarray::{Array1, Array2, ArrayView1};
 use rgsaddle::{
-    GeodesicChart, GeodesicConfig, MORSE_ALPHA, MORSE_BETA, MorsePairChart, SaddleError,
-    geodesic_interpolate, geodesic_lengths, geodesic_path,
+    GeodesicChart, GeodesicConfig, GeodesicReport, MORSE_ALPHA, MORSE_BETA, MorsePairChart,
+    SaddleError, geodesic_interpolate, geodesic_lengths, geodesic_path,
 };
 
 /// Eq. (7) length from r = 2 to r = 6 with r_e = 2, alpha 1.7, beta 0.01.
@@ -871,58 +871,288 @@ fn c_abi_returns_not_converged_with_the_last_iterate() {
     assert!(morse_out.iter().all(|v| v.is_finite() && *v != -1.0));
 }
 
-#[test]
-fn ten_seeded_noisy_starts_give_the_same_geodesic_length() {
-    // Atom 1 slides along the chain from atom 0's side toward atom 2 and off the axis.
-    let chart = MorsePairChart::new(Array1::from_vec(vec![0.7, 0.7, 0.7])).unwrap();
-    let a = Array1::from_vec(vec![0.0, 0.0, 0.0, 1.4, 0.0, 0.0, 4.2, 0.0, 0.0]);
-    let b = Array1::from_vec(vec![0.0, 0.0, 0.0, 2.8, 0.3, 0.0, 4.2, 0.0, 0.0]);
-    let n_images = 5;
-    let mut straight = Array2::zeros((n_images, 9));
-    for i in 0..n_images {
-        let t = i as f64 / (n_images - 1) as f64;
-        for k in 0..9 {
-            straight[(i, k)] = (1.0 - t) * a[k] + t * b[k];
+/// Half chords of Eq. (17): from each image to the midpoint of its segment.
+fn half_chords<C: GeodesicChart>(path: &Array2<f64>, chart: &C) -> Vec<f64> {
+    let coordinates = |x: ArrayView1<f64>| {
+        let mut q = Array1::zeros(chart.n_coords());
+        let mut b = Array2::zeros((chart.n_coords(), x.len()));
+        chart.eval(x, &mut q, &mut b).unwrap();
+        q
+    };
+    let mut chords = Vec::new();
+    for i in 0..path.nrows() - 1 {
+        let middle = coordinates(segment_midpoint(path.row(i), path.row(i + 1)).view());
+        for end in [i, i + 1] {
+            let half = &middle - &coordinates(path.row(end));
+            chords.push(half.dot(&half).sqrt());
         }
     }
+    chords
+}
+
+/// Path energy `N sum h_k^2` of `N` segments.
+fn path_energy<C: GeodesicChart>(path: &Array2<f64>, chart: &C) -> f64 {
+    let squares: f64 = half_chords(path, chart).iter().map(|h| h * h).sum();
+    (path.nrows() - 1) as f64 * squares
+}
+
+/// Farthest an image of a converged flat path sits from its even place.
+///
+/// On the flat chart the energy of `N` segments is `(|B - A|^2 + |y|^2) / 2` in
+/// the staging variables `y`, so its gradient is `y`. Displacements `u_i` of the
+/// images from their even places obey
+/// `|y|^2 = N sum |u_{i+1} - u_i|^2 >= 4 max |u_i|^2`, because the ends are fixed.
+fn flat_displacement_bound(grad_tol: f64) -> f64 {
+    0.5 * grad_tol
+}
+
+fn assert_evenly_spaced_on_the_line(path: &Array2<f64>, grad_tol: f64) {
+    let segments = path.nrows() - 1;
+    let bound = flat_displacement_bound(grad_tol);
+    for (i, row) in path.rows().into_iter().enumerate() {
+        let t = i as f64 / segments as f64;
+        let miss = (row[0] - 3.0 * t).hypot(row[1] - 4.0 * t);
+        assert!(miss <= bound, "image {i} is {miss} off, bound {bound}");
+    }
+}
+
+/// `images` rows from (0, 0) over (1, 3) to (3, 4), each a third of the path,
+/// the copies of Algorithm 3.
+fn copies_on_thirds(images: usize) -> Array2<f64> {
+    let corners = [[0.0, 0.0], [1.0, 3.0], [3.0, 4.0]];
+    Array2::from_shape_fn((images, 2), |(i, k)| corners[3 * i / images][k])
+}
+
+#[test]
+fn a_flat_path_ends_with_evenly_spaced_images() {
+    let config = GeodesicConfig::default();
+    for images in [3usize, 5, 9] {
+        let start = copies_on_thirds(images);
+        let (path, report) = geodesic_path(start.view(), &Flat, &config).unwrap();
+        assert!(report.converged, "{images} images");
+        assert_eq!(report.images, images);
+        assert_evenly_spaced_on_the_line(&path, config.grad_tol);
+    }
+}
+
+/// Eight atoms on a cube of edge 1.5. The top face turns by 40 degrees about
+/// its center and rises by 0.3.
+fn turning_face() -> (MorsePairChart, Array1<f64>, Array1<f64>) {
+    let (sin, cos) = 40.0_f64.to_radians().sin_cos();
+    let mut a = Vec::new();
+    let mut b = Vec::new();
+    for corner in 0..8 {
+        let [x, y, z] = [4, 2, 1].map(|bit| if corner & bit == 0 { -0.75 } else { 0.75 });
+        a.extend([x, y, z]);
+        if z > 0.0 {
+            b.extend([cos * x - sin * y, sin * x + cos * y, z + 0.3]);
+        } else {
+            b.extend([x, y, z]);
+        }
+    }
+    (
+        MorsePairChart::new(Array1::from_vec(vec![0.7; 8])).unwrap(),
+        Array1::from_vec(a),
+        Array1::from_vec(b),
+    )
+}
+
+#[test]
+fn the_default_settings_converge_a_path_of_32_images() {
+    let config = GeodesicConfig::default();
+    let (path, report) = geodesic_path(copies_on_thirds(32).view(), &Flat, &config).unwrap();
+    assert!(report.converged, "{} passes", report.sweeps);
+    assert_evenly_spaced_on_the_line(&path, config.grad_tol);
+
+    let (chart, a, b) = turning_face();
+    let (path, report) = geodesic_interpolate(a.view(), b.view(), 32, &chart, &config).unwrap();
+    assert!(report.converged, "{} passes", report.sweeps);
+    // The images spread from their copies on the thirds of the path. What is
+    // left of the unevenness comes from the finite segments.
+    let chords = half_chords(&path, &chart);
+    let mean = chords.iter().sum::<f64>() / chords.len() as f64;
+    for h in &chords {
+        assert!(
+            (h - mean).abs() < 0.01 * mean,
+            "{h} beside a mean of {mean}"
+        );
+    }
+}
+
+#[test]
+fn the_path_energy_falls_from_step_to_step_and_bounds_the_length() {
+    let (chart, a, b) = sliding_atom();
+    // Two copies of a point off the chain, and one image on the product.
+    let mut middle = segment_midpoint(a.view(), b.view());
+    middle[4] += 0.8;
+    middle[2] -= 0.3;
+    let mut path = Array2::zeros((5, 9));
+    for (i, row) in [&a, &middle, &middle, &b, &b].into_iter().enumerate() {
+        path.row_mut(i).assign(row);
+    }
+    let one_step = GeodesicConfig::default()
+        .with_max_iterations(1)
+        .with_max_images(5);
+    let mut before = path_energy(&path, &chart);
+    for steps in 1..=25 {
+        let config = one_step.clone().with_max_sweeps(steps);
+        let (moved, report) = geodesic_path(path.view(), &chart, &config).unwrap();
+        let energy = path_energy(&moved, &chart);
+        // The search compares energies to a few units of rounding.
+        assert!(
+            energy <= before * (1.0 + 16.0 * f64::EPSILON),
+            "step {steps}: {energy} after {before}"
+        );
+        assert!(report.length <= (2.0 * energy).sqrt() * (1.0 + 16.0 * f64::EPSILON));
+        before = energy;
+    }
+}
+
+/// Coordinates `2 x` on one side of the line `4 x = 3 y`, with a margin of 0.02.
+struct HalfPlane {
+    refused: std::sync::atomic::AtomicUsize,
+}
+
+impl GeodesicChart for HalfPlane {
+    fn n_coords(&self) -> usize {
+        2
+    }
+
+    fn eval(
+        &self,
+        x: ArrayView1<f64>,
+        q: &mut Array1<f64>,
+        b: &mut Array2<f64>,
+    ) -> Result<(), SaddleError> {
+        if (4.0 * x[0] - 3.0 * x[1]) / 5.0 < -0.02 {
+            self.refused
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Err(SaddleError::Invalid("outside the half plane".into()));
+        }
+        Flat.eval(x, q, b)?;
+        *q *= 2.0;
+        *b *= 2.0;
+        Ok(())
+    }
+}
+
+#[test]
+fn a_refused_trial_shortens_the_step() {
+    // Images 1 and 3 are 0.02 off the line. The curvature of the energy is 4 in
+    // every staging variable, so a first trial of one gradient carries them from
+    // 0.02 to -0.06, past the margin.
+    let start = Array2::from_shape_fn((5, 2), |(i, k)| {
+        let off = if i % 2 == 1 { 0.02 } else { 0.0 };
+        i as f64 / 4.0 * [3.0, 4.0][k] + off * [0.8, -0.6][k]
+    });
+    let chart = HalfPlane {
+        refused: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let config = GeodesicConfig::default();
+    let (path, report) = geodesic_path(start.view(), &chart, &config).unwrap();
+    assert!(chart.refused.into_inner() > 0, "no trial was refused");
+    assert!(report.converged);
+    // The gradient is four times that of the flat chart.
+    assert_evenly_spaced_on_the_line(&path, config.grad_tol / 4.0);
+}
+
+#[test]
+fn a_loop_shrinks_to_its_end_point() {
+    let start = Array2::from_shape_vec((4, 2), vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    let config = GeodesicConfig::default();
+    let (path, report) = geodesic_path(start.unwrap().view(), &Flat, &config).unwrap();
+    assert!(report.converged);
+    let bound = flat_displacement_bound(config.grad_tol);
+    assert!(path.iter().all(|v| v.abs() <= bound), "{path}");
+}
+
+/// Atom 1 slides along the chain from atom 0's side toward atom 2 and off the axis.
+fn sliding_atom() -> (MorsePairChart, Array1<f64>, Array1<f64>) {
+    (
+        MorsePairChart::new(Array1::from_vec(vec![0.7, 0.7, 0.7])).unwrap(),
+        Array1::from_vec(vec![0.0, 0.0, 0.0, 1.4, 0.0, 0.0, 4.2, 0.0, 0.0]),
+        Array1::from_vec(vec![0.0, 0.0, 0.0, 2.8, 0.3, 0.0, 4.2, 0.0, 0.0]),
+    )
+}
+
+/// Reports of the default relaxation of five images from ten seeds.
+fn ten_seeds(chart: &MorsePairChart, a: &Array1<f64>, b: &Array1<f64>) -> Vec<GeodesicReport> {
+    let n_images = 5;
+    (0..10u64)
+        .map(|seed| {
+            let config = GeodesicConfig::default().with_seed(seed);
+            let (path, report) =
+                geodesic_interpolate(a.view(), b.view(), n_images, chart, &config).unwrap();
+            assert_eq!(path.row(0), a.view());
+            assert_eq!(path.row(n_images - 1), b.view());
+            assert!(path.iter().all(|v| v.is_finite()), "seed {seed}");
+            assert!(report.converged, "seed {seed}: {} passes", report.sweeps);
+            assert!(report.lower <= report.length + 1e-9, "seed {seed}");
+            report
+        })
+        .collect()
+}
+
+/// Images on a geodesic bound its length from below by their chords (Eq. B5),
+/// and the Cartesian segments through them bound it from above (Eq. B18), so
+/// the brackets of all converged paths share a point.
+fn assert_brackets_overlap(reports: &[GeodesicReport]) {
+    let lower = reports.iter().map(|r| r.lower).fold(0.0, f64::max);
+    let upper = reports
+        .iter()
+        .map(|r| r.upper)
+        .fold(f64::INFINITY, f64::min);
+    assert!(
+        lower <= upper,
+        "one path is at least {lower} long and another at most {upper}: {reports:?}"
+    );
+}
+
+#[test]
+fn ten_seeded_noisy_starts_give_the_same_geodesic_length() {
+    let (chart, a, b) = turning_face();
+    let reports = ten_seeds(&chart, &a, &b);
+    assert_brackets_overlap(&reports);
+    // Translating one image costs nothing. In every other direction the curvature
+    // in the staging variables is at least 4.2e-3 at this minimum, so a gradient
+    // under 1e-6 leaves them within 2.4e-4 of it. The length has the slope 1.5e-3
+    // there, so two runs differ by at most 2 * 1.5e-3 * 2.4e-4 = 7e-7.
+    let lengths = || reports.iter().map(|r| r.length);
+    let shortest = lengths().fold(f64::INFINITY, f64::min);
+    let longest = lengths().fold(0.0, f64::max);
+    assert!(
+        longest - shortest < 1e-6,
+        "lengths across seeds run from {shortest} to {longest}"
+    );
+
+    let config = GeodesicConfig::default().with_seed(2);
+    let first = geodesic_interpolate(a.view(), b.view(), 5, &chart, &config).unwrap();
+    let second = geodesic_interpolate(a.view(), b.view(), 5, &chart, &config).unwrap();
+    assert_eq!(first.0, second.0, "the same seed repeats the path");
+}
+
+#[test]
+fn seeds_of_a_collinear_molecule_agree_within_their_length_bounds() {
+    // The reactant is collinear, and a turn of one image against the next costs
+    // so little there that the seeds end on two stationary paths. Their lengths
+    // differ by less than five images can tell.
+    let (chart, a, b) = sliding_atom();
+    let reports = ten_seeds(&chart, &a, &b);
+    assert_brackets_overlap(&reports);
+    let straight = Array2::from_shape_fn((5, 9), |(i, k)| {
+        let t = i as f64 / 4.0;
+        (1.0 - t) * a[k] + t * b[k]
+    });
     let cartesian = geodesic_lengths(straight.view(), &chart, 10)
         .unwrap()
         .length;
-
-    let config = GeodesicConfig::default()
-        .with_step_tol(1e-3)
-        .with_max_sweeps(10);
-    let mut lengths = Vec::new();
-    for seed in 0..10u64 {
-        let seeded = config.clone().with_seed(seed);
-        let (path, report) =
-            geodesic_interpolate(a.view(), b.view(), n_images, &chart, &seeded).unwrap();
-        assert_eq!(path.row(0), a.view());
-        assert_eq!(path.row(n_images - 1), b.view());
-        assert!(path.iter().all(|v| v.is_finite()), "seed {seed}");
-        assert!(
-            report.converged || report.sweeps >= config.max_sweeps,
-            "seed {seed} stopped early without converging"
-        );
-        assert!(report.lower <= report.length + 1e-9, "seed {seed}");
+    for (seed, report) in reports.iter().enumerate() {
         assert!(
             report.length < cartesian - 0.05,
             "seed {seed}: {} against the straight Cartesian path {cartesian}",
             report.length
         );
-        lengths.push(report.length);
     }
-    let shortest = lengths.iter().cloned().fold(f64::INFINITY, f64::min);
-    let longest = lengths.iter().cloned().fold(0.0, f64::max);
-    assert!(
-        longest - shortest < 1e-3,
-        "lengths across seeds run from {shortest} to {longest}"
-    );
-
-    let again = config.clone().with_seed(2);
-    let first = geodesic_interpolate(a.view(), b.view(), n_images, &chart, &again).unwrap();
-    let second = geodesic_interpolate(a.view(), b.view(), n_images, &chart, &again).unwrap();
-    assert_eq!(first.0, second.0, "the same seed repeats the path");
 }
 
 #[test]

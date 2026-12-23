@@ -257,8 +257,10 @@ fn write_report(out: *mut RgsaddleStencilReport, report: &StencilReport) -> i32 
     RGSADDLE_OK
 }
 
+/// Diagnostic of the stencil calls and of the calls that rgflux supplies.
+///
 /// # Safety
-/// The returned pointer is valid until the next stencil call on this thread.
+/// The returned pointer is valid until the next such call on this thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn rgsaddle_last_error() -> *const c_char {
     LAST_ERROR.with(|slot| slot.borrow().as_ptr())

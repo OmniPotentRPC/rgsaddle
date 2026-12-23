@@ -13,9 +13,12 @@
 //! IDPP band. Goswami, Gunde, and Jónsson, Front. Chem. 14 (2026),
 //! doi:10.3389/fchem.2026.1807063, climb the highest image; Goswami,
 //! MethodsX 16, 103899 (2026), doi:10.1016/j.mex.2026.103899, is the
-//! energy-weighted band this search is measured against. The initial path is the image-dependent pair potential of
-//! Smidstrup, Pedersen, Stokbro, and Jónsson, J. Chem. Phys. 140, 214106
-//! (2014), doi:10.1063/1.4878664. The climb is Lanczos min-mode following
+//! energy-weighted band this search is measured against. The images of
+//! the initial path relax on interpolated pair distances as in Smidstrup,
+//! Pedersen, Stokbro, and Jónsson, J. Chem. Phys. 140, 214106 (2014),
+//! doi:10.1063/1.4878664, with the pair weight of the linear synchronous
+//! transit of Halgren and Lipscomb, Chem. Phys. Lett. 49, 225 (1977),
+//! doi:10.1016/0009-2614(77)80574-5. The climb is Lanczos min-mode following
 //! (Malek and Mousseau, Phys. Rev. E 62, 7723 (2000),
 //! doi:10.1103/PhysRevE.62.7723; Olsen, Kroes, Henkelman, Arnaldsson,
 //! and Jónsson, J. Chem. Phys. 121, 9776 (2004), doi:10.1063/1.1809574)
@@ -57,7 +60,7 @@ use rgmin::{LbfgsH0, LbfgsPairs, Method};
 
 use crate::error::SaddleError;
 use crate::force::ForceGate;
-use crate::idpp::{PathInitializer, initialize_path};
+use crate::idpp::{IdppConfig, IdppWeight, PathInitializer, initialize_path};
 use crate::kabsch::kabsch_rotation;
 use crate::minmode::{
     MinModeConfig, MinModeKind, MinModeSession, MinModeStatus, PointSurface, translated_gradient,
@@ -116,10 +119,11 @@ pub struct ConnectConfig {
     /// Interior images on the IDPP band that seeds the min-mode climb.
     pub band_images: usize,
     /// Optional initial path builder for the band that seeds the min-mode
-    /// climb. `None` uses `connect`'s built-in steepest-descent IDPP band;
+    /// climb. `None` is [`PathInitializer::Idpp`] with the default
+    /// [`IdppConfig`] and [`IdppWeight::Interpolated`];
     /// `Some(initializer)` passes the caller's [`PathInitializer`] (and any
-    /// embedded [`crate::idpp::IdppConfig`] or [`crate::idpp::TricsStartConfig`])
-    /// directly to [`crate::idpp::initialize_path`].
+    /// embedded [`IdppConfig`] or [`crate::idpp::TricsStartConfig`])
+    /// directly to [`initialize_path`].
     pub path_initializer: Option<PathInitializer>,
     /// Relative change of the lowest Lanczos Ritz value that ends an
     /// estimate. 0.05 is the improved Lanczos tolerance (quit early
@@ -631,12 +635,15 @@ impl Eval<'_> {
 /// Smidstrup, Pedersen, Stokbro, and Jónsson, J. Chem. Phys. 140,
 /// 214106 (2014): the surrogate keeps interpolated pair distances, so
 /// the guess does not stack atoms. Its relaxation is not a surface
-/// call. The highest image is the climb of Henkelman, Uberuaga, and
-/// Jónsson, J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672,
-/// and of Goswami, Gunde, and Jónsson, Front. Chem. 14 (2026). The
-/// seed is the improved tangent. A miss tries the linear midpoint,
-/// which is the displacement used by the Lanczos saddle search, and
-/// then the COMPASS chain.
+/// call. The built-in band weighs a pair with the interpolated
+/// distance: over 1530 searches between 38-atom Lennard-Jones minima the
+/// saddles lie 0.10 ± 0.02 lower in the mean than from the band of
+/// [`IdppWeight::Current`], after as many calls. The highest image is
+/// the climb of Henkelman, Uberuaga, and Jónsson, J. Chem. Phys. 113,
+/// 9901 (2000), doi:10.1063/1.1329672, and of Goswami, Gunde, and
+/// Jónsson, Front. Chem. 14 (2026). The seed is the improved tangent. A
+/// miss tries the linear midpoint, which is the displacement used by
+/// the Lanczos saddle search, and then the COMPASS chain.
 fn climb_idpp_band(
     energy_force: &mut SurfaceFn<'_>,
     left: &[f64],
@@ -647,29 +654,18 @@ fn climb_idpp_band(
         return Ok(None);
     }
     let interiors = settings.band_images.clamp(1, 32);
-    let path = match &settings.path_initializer {
-        None => {
-            let mut path = Vec::with_capacity(interiors + 2);
-            path.push(left.to_vec());
-            for image in 1..=interiors {
-                let fraction = image as f64 / (interiors as f64 + 1.0);
-                let linear = linear_mix(left, right, fraction);
-                let target =
-                    mix_distances(&upper_distances(left), &upper_distances(right), fraction);
-                path.push(relax_idpp(&linear, &target));
-            }
-            path.push(right.to_vec());
-            path
-        }
-        Some(initializer) => {
-            let left = ArrayView1::from(left);
-            let right = ArrayView1::from(right);
-            initialize_path(left, right, interiors + 2, None, initializer)?
-                .outer_iter()
-                .map(|row| row.to_vec())
-                .collect()
-        }
-    };
+    let built_in =
+        PathInitializer::Idpp(IdppConfig::default().with_weight(IdppWeight::Interpolated));
+    let path: Vec<Vec<f64>> = initialize_path(
+        ArrayView1::from(left),
+        ArrayView1::from(right),
+        interiors + 2,
+        None,
+        settings.path_initializer.as_ref().unwrap_or(&built_in),
+    )?
+    .outer_iter()
+    .map(|row| row.to_vec())
+    .collect();
 
     // The endpoints are already known. Only the interior images are
     // candidates, so their energies are the ones that pick the climb.
@@ -1123,99 +1119,6 @@ fn linear_mix(left: &[f64], right: &[f64], fraction: f64) -> Vec<f64> {
         .zip(right)
         .map(|(start, end)| start + fraction * (end - start))
         .collect()
-}
-
-fn mix_distances(left: &[f64], right: &[f64], fraction: f64) -> Vec<f64> {
-    left.iter()
-        .zip(right)
-        .map(|(start, end)| (1.0 - fraction) * start + fraction * end)
-        .collect()
-}
-
-fn upper_distances(pos: &[f64]) -> Vec<f64> {
-    let n = pos.len() / 3;
-    let mut distances = Vec::with_capacity(n.saturating_sub(1) * n / 2);
-    for i in 0..n {
-        for j in (i + 1)..n {
-            let mut acc = 0.0;
-            for k in 0..3 {
-                let delta = pos[3 * i + k] - pos[3 * j + k];
-                acc += delta * delta;
-            }
-            distances.push(acc.sqrt());
-        }
-    }
-    distances
-}
-
-/// Smidstrup, Pedersen, Stokbro, and Jónsson, J. Chem. Phys. 140,
-/// 214106 (2014): `S = sum_{i<j} d_ij^{-4} (r_ij - d_ij)^2`.
-fn idpp_gradient(pos: &[f64], target: &[f64]) -> (f64, Vec<f64>) {
-    let n = pos.len() / 3;
-    let mut energy = 0.0;
-    let mut gradient = vec![0.0; pos.len()];
-    let mut pair = 0usize;
-    for i in 0..n {
-        for j in (i + 1)..n {
-            let desired = target.get(pair).copied().unwrap_or(1.0).max(1e-8);
-            pair += 1;
-            let mut delta = [0.0; 3];
-            let mut r2 = 0.0;
-            for k in 0..3 {
-                delta[k] = pos[3 * i + k] - pos[3 * j + k];
-                r2 += delta[k] * delta[k];
-            }
-            // Coincident atoms have no distance direction. A deterministic
-            // axis and a tiny stand-in length keep the repulsion finite
-            // and independent of a random draw.
-            let (distance, unit) = if r2 <= 1e-16 {
-                let mut unit = [0.0; 3];
-                unit[(i + j) % 3] = 1.0;
-                (1.0e-8, unit)
-            } else {
-                let distance = r2.sqrt();
-                (distance, delta.map(|value| value / distance))
-            };
-            let weight = desired.powi(-4);
-            let gap = distance - desired;
-            energy += weight * gap * gap;
-            let radial = 2.0 * weight * gap;
-            for k in 0..3 {
-                let component = radial * unit[k];
-                gradient[3 * i + k] += component;
-                gradient[3 * j + k] -= component;
-            }
-        }
-    }
-    (energy, gradient)
-}
-
-/// Steepest descent on the IDPP surrogate. Stops at a max atom force of
-/// 0.001 or 80 steps. The cap per atom is 0.1. None of these calls is a
-/// surface evaluation.
-fn relax_idpp(start: &[f64], target: &[f64]) -> Vec<f64> {
-    if target.is_empty() {
-        return start.to_vec();
-    }
-    let mut position = start.to_vec();
-    for _ in 0..80 {
-        let (_energy, gradient) = idpp_gradient(&position, target);
-        let mut largest = 0.0_f64;
-        for atom in gradient.chunks(3) {
-            largest = largest.max(norm(atom));
-        }
-        if largest < 1.0e-3 {
-            break;
-        }
-        for (atom, step) in position.chunks_mut(3).zip(gradient.chunks(3)) {
-            let scale = norm(step);
-            let cap = if scale > 0.1 { 0.1 / scale } else { 1.0 };
-            for k in 0..3 {
-                atom[k] -= cap * step[k];
-            }
-        }
-    }
-    position
 }
 
 fn search_pair(
@@ -2316,18 +2219,37 @@ mod tests {
         }
     }
 
+    /// The interior image of a band with one of them: the first point a
+    /// connect evaluates.
+    fn band_image(left: &[f64], right: &[f64], config: ConnectConfig) -> Vec<f64> {
+        let mut seen = None;
+        let stopped = connect(
+            |pos| {
+                seen = Some(pos.to_vec());
+                Err(SaddleError::Surface("stop".into()))
+            },
+            left,
+            right,
+            &config.with_band_images(1),
+        );
+        assert!(stopped.is_err());
+        seen.expect("connect must evaluate the interior band image")
+    }
+
     #[test]
-    fn idpp_separates_a_crossed_pair() {
+    fn the_built_in_band_separates_a_crossed_pair() {
         // The endpoints are 2 apart. The linear midpoint stacks both
-        // atoms. The interpolated distance is still 2.
+        // atoms. The interpolated distance is still 2. The relaxation
+        // stops once the gradient norm sqrt(2) |r - 2| / 2^4 is under
+        // 1e-3.
         let left = [0.0, 0.0, 0.0, 2.0, 0.0, 0.0];
         let right = [2.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-        let linear = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-        let target = upper_distances(&left);
-        let relaxed = relax_idpp(&linear, &target);
-        let distance = upper_distances(&relaxed)[0];
-        assert!((distance - 2.0).abs() < 0.05, "relaxed distance {distance}");
-        let _ = right;
+        let image = band_image(&left, &right, ConnectConfig::optbench(1));
+        let separation = norm(&sub(&image[..3], &image[3..]));
+        assert!(
+            (separation - 2.0).abs() < 1e-3 * 16.0 / 2.0_f64.sqrt(),
+            "separation {separation}"
+        );
     }
 
     #[test]
@@ -2362,8 +2284,7 @@ mod tests {
 
     #[test]
     fn connect_honors_custom_idpp_config() {
-        use crate::idpp::{IdppConfig, PathInitializer, idpp_path};
-        use ndarray::ArrayView1;
+        use crate::idpp::idpp_path;
 
         let left = [0.0, 0.0, 0.0, 2.0, 0.02, 0.0];
         let right = [2.0, 1.0, 0.0, 0.0, 1.02, 0.0];
@@ -2372,21 +2293,10 @@ mod tests {
             .with_max_move(0.01);
         let default = IdppConfig::default();
 
-        let capture_interior = |idpp: &IdppConfig| -> Vec<f64> {
-            let mut seen: Option<Vec<f64>> = None;
-            let cfg = super::ConnectConfig::optbench(1)
-                .with_band_images(1)
-                .with_path_initializer(PathInitializer::Idpp(idpp.clone()));
-            let _ = super::connect(
-                |pos| {
-                    seen = Some(pos.to_vec());
-                    Err(super::SaddleError::Surface("stop".into()))
-                },
-                &left,
-                &right,
-                &cfg,
-            );
-            seen.expect("connect must evaluate the interior band image")
+        let capture_interior = |idpp: &IdppConfig| {
+            let initializer = PathInitializer::Idpp(idpp.clone());
+            let config = ConnectConfig::optbench(1).with_path_initializer(initializer);
+            band_image(&left, &right, config)
         };
 
         let custom_img = capture_interior(&custom);
@@ -2442,7 +2352,7 @@ mod tests {
 
     #[test]
     fn connect_rejects_invalid_idpp_config_before_surface_calls() {
-        use crate::idpp::{IdppConfig, PathInitializer, TricsSeed, TricsStartConfig};
+        use crate::idpp::{TricsSeed, TricsStartConfig};
 
         let left = [0.0, 0.0, 0.0, 2.0, 0.02, 0.0];
         let right = [2.0, 1.0, 0.0, 0.0, 1.02, 0.0];

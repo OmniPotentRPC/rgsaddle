@@ -1,0 +1,3 @@
+=sphere_cover= and the cover of =DirectionCover= relax with the Riemannian L-BFGS of rgmin instead of Gauss-Seidel sweeps.
+The directions that belong to a seed change; the closest pair and the covering radius of a set stay the same within the spread between seeds, and a set of 64 points needs a tenth of the pair evaluations.
+=cover_sweeps= keeps its name and counts iterations.

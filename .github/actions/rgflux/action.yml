@@ -1,0 +1,13 @@
+name: rgflux runtime
+description: >-
+  Build the rgflux library that rgsaddle loads at run time, at the commit
+  third_party/rgflux/PIN names, and export its path as RGFLUX_LIBRARY.
+  RGSADDLE_REQUIRE_RGFLUX=1 fails the tests that skip without a library.
+runs:
+  using: composite
+  steps:
+    - name: Build rgflux at the pinned commit
+      shell: bash
+      run: |
+        ci/build_rgflux.sh
+        echo "RGSADDLE_REQUIRE_RGFLUX=1" >> "$GITHUB_ENV"

@@ -7,8 +7,6 @@
 //! null component of size ~1e-17 by far less than that ulp; a pure relative
 //! gate on it would demand agreement near 1e-26.
 
-#![cfg(feature = "ohtst")]
-
 use std::collections::BTreeMap;
 
 use ndarray::{Array1, ArrayView1, array};

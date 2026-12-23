@@ -27,11 +27,12 @@
 //! \(\sum_{i\neq j} 1/\gamma_{ij}\) on the geodesic
 //! \(\gamma_{ij}=\arccos(\mathbf{u}_i\cdot\mathbf{u}_j)\) of Plasencia
 //! Gutiérrez, Argáez and Jónsson (*J. Chem. Theory Comput.* **2017**,
-//! *13*, 125, <https://doi.org/10.1021/acs.jctc.5b01216>), relaxed
-//! Gauss-Seidel from a seeded start, and ordered farthest point first. An
-//! arm is one (centre, cover point) pair. Its seed is the cover vector on
-//! the centre and, optionally, independent Gaussian components on every
-//! atom within [`DirectionCoverConfig::kick_radius`] of the centre.
+//! *13*, 125, <https://doi.org/10.1021/acs.jctc.5b01216>), relaxed from
+//! a seeded start by the Riemannian L-BFGS of `rgmin`, and ordered
+//! farthest point first. An arm is one (centre, cover point) pair. Its
+//! seed is the cover vector on the centre and, optionally, independent
+//! Gaussian components on every atom within
+//! [`DirectionCoverConfig::kick_radius`] of the centre.
 //!
 //! The ridge walk the seed starts is the one in the cited literature:
 //! the gradient-only uphill tracing of Quapp (*Chem. Phys. Lett.*
@@ -95,6 +96,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1};
 use rayon::prelude::*;
+use rgmin::{Control, Oblique, Oracle, Rlbfgs, minimize_rlbfgs};
 
 use crate::art::{ArtConfig, ArtOutcome, ArtSeed, ArtSession, ArtStatus};
 use crate::band::Cell;
@@ -102,14 +104,10 @@ use crate::error::SaddleError;
 use crate::minmode::PointSurface;
 use crate::vec3::{cross3 as cross, dot3};
 
-/// Relative energy change that ends the cover relaxation.
+/// Relative energy change of one step that ends the cover relaxation.
 const COVER_ETOL: f64 = 1e-9;
-/// Smallest step of the cover relaxation.
-const COVER_STEP_MIN: f64 = 1e-14;
-/// Largest step of the cover relaxation.
-const COVER_STEP_MAX: f64 = 0.2;
-/// Shrink factor of a rejected cover step.
-const COVER_STEP_SHRINK: f64 = 2.5;
+/// Curvature pairs the cover relaxation stores.
+const COVER_MEMORY: usize = 8;
 /// Tried directions whose products count toward a gap's boundary.
 const BOUNDARY_NEIGHBOURS: usize = 3;
 /// Diagonal of the barrier kernel matrix added per unit variance.
@@ -141,7 +139,7 @@ pub struct DirectionCoverConfig {
     /// Signed cover points on each centre's sphere. 64 by default; at
     /// least 4.
     pub cover_points: usize,
-    /// Gauss-Seidel sweeps of the cover relaxation. 400 by default.
+    /// Most iterations of the cover relaxation. 400 by default.
     pub cover_sweeps: usize,
     /// Atoms within this distance of a centre get a Gaussian kick. Zero,
     /// the default, kicks no neighbour.
@@ -1560,15 +1558,17 @@ pub fn covering_radius_s2(points: &[[f64; 3]]) -> f64 {
 /// `n` signed unit vectors on \(S^2\), Thomson-spread from a seeded
 /// start and in farthest-point order.
 ///
-/// The relaxation is the Gauss-Seidel sweep of SoftSaddle
-/// `triangulation_hight_v2` with exponent one: each point in turn steps
-/// down the tangent gradient of its repulsion and keeps the step only if
-/// its energy does not rise, halving by 2.5 otherwise. The order starts
-/// at the Euclidean diameter pair and adds the point with the largest
-/// summed distance to those already placed, SoftSaddle
-/// `sort_initial_disp`.
+/// The repulsion is the one of SoftSaddle `triangulation_hight_v2` with
+/// exponent one, the sum of \(1/\gamma_{ij}\) over the pairs. At most
+/// `iterations` steps of the limited-memory Riemannian BFGS of Huang,
+/// Absil and Gallivan (*SIAM J. Optim.* **2018**, *28*, 470,
+/// <https://doi.org/10.1137/17M1127582>) take it to a local minimum on
+/// the product of the `n` unit spheres; zero returns the seeded start in
+/// its order. The order starts at the Euclidean diameter pair and adds
+/// the point with the largest summed distance to those already placed,
+/// SoftSaddle `sort_initial_disp`.
 #[must_use]
-pub fn sphere_cover(n: usize, sweeps: usize, seed: u64) -> Vec<[f64; 3]> {
+pub fn sphere_cover(n: usize, iterations: usize, seed: u64) -> Vec<[f64; 3]> {
     if n == 0 {
         return Vec::new();
     }
@@ -1583,82 +1583,64 @@ pub fn sphere_cover(n: usize, sweeps: usize, seed: u64) -> Vec<[f64; 3]> {
         })
         .collect();
     if n > 1 {
-        relax_cover(&mut points, sweeps);
+        relax_cover(&mut points, iterations);
     }
     let order = farthest_order(&points);
     order.into_iter().map(|i| points[i]).collect()
 }
 
-fn pair_energy(a: [f64; 3], b: [f64; 3]) -> f64 {
-    1.0 / (angle(a, b) + f64::EPSILON)
+/// Sum of \(1/\gamma_{ij}\) over the pairs of unit vectors in `x` and
+/// its gradient along the spheres.
+fn repulsion(x: ArrayView1<f64>) -> (f64, Array1<f64>) {
+    let points: Vec<[f64; 3]> = x
+        .exact_chunks(3)
+        .into_iter()
+        .map(|p| [p[0], p[1], p[2]])
+        .collect();
+    let mut energy = 0.0;
+    let mut gradient = Array1::zeros(x.len());
+    for (i, &a) in points.iter().enumerate() {
+        for (j, &b) in points.iter().enumerate().skip(i + 1) {
+            let gap = angle(a, b);
+            let inverse = 1.0 / (gap + f64::EPSILON);
+            energy += inverse;
+            let weight = inverse * inverse / (gap.sin() + f64::EPSILON);
+            let cosine = dot3(a, b);
+            for k in 0..3 {
+                gradient[3 * i + k] += weight * (b[k] - cosine * a[k]);
+                gradient[3 * j + k] += weight * (a[k] - cosine * b[k]);
+            }
+        }
+    }
+    (energy, gradient)
 }
 
-fn relax_cover(points: &mut [[f64; 3]], sweeps: usize) {
+/// Takes `points` to a local minimum of [`repulsion`].
+///
+/// The only test is the relative energy change of an accepted step. The
+/// angle has a kink where two points are antipodal, so the gradient stays
+/// finite at a minimum that holds such a pair, the octahedron for one,
+/// and a gradient test would never pass there.
+fn relax_cover(points: &mut [[f64; 3]], iterations: usize) {
     let n = points.len();
-    let mut step = vec![1.0_f64; n];
-    let total = |points: &[[f64; 3]]| {
-        let mut sum = 0.0;
-        for i in 0..points.len() {
-            for j in (i + 1)..points.len() {
-                sum += pair_energy(points[i], points[j]);
-            }
-        }
-        sum
-    };
-    let mut energy = total(points);
-    for sweep in 0..sweeps {
-        for j in 0..n {
-            let mut grad = [0.0; 3];
-            for i in 0..n {
-                if i == j {
-                    continue;
-                }
-                let g = angle(points[i], points[j]);
-                let tangent = g.sin();
-                let w = 1.0 / ((tangent + f64::EPSILON) * (g * g + f64::EPSILON));
-                for (component, &point) in grad.iter_mut().zip(&points[i]) {
-                    *component += w * point;
-                }
-            }
-            let radial = dot3(grad, points[j]);
-            for (component, &point) in grad.iter_mut().zip(&points[j]) {
-                *component -= radial * point;
-            }
-            let own = |p: [f64; 3], points: &[[f64; 3]]| {
-                (0..n)
-                    .filter(|&i| i != j)
-                    .map(|i| pair_energy(p, points[i]))
-                    .sum::<f64>()
-            };
-            let before = own(points[j], points);
-            loop {
-                let trial = unit([
-                    points[j][0] - step[j] * grad[0],
-                    points[j][1] - step[j] * grad[1],
-                    points[j][2] - step[j] * grad[2],
-                ]);
-                if let Some(trial) = trial
-                    && own(trial, points) <= before
-                {
-                    points[j] = trial;
-                    step[j] = step[j].min(COVER_STEP_MAX);
-                    break;
-                }
-                if step[j] > COVER_STEP_MIN {
-                    step[j] = (step[j] / COVER_STEP_SHRINK).max(COVER_STEP_MIN);
-                } else {
-                    break;
-                }
-            }
-        }
-        let now = total(points);
-        if sweep >= 10 && (energy - now).abs() <= COVER_ETOL * now.abs() {
-            break;
-        }
-        energy = now;
-        if (sweep + 1) % 20 == 0 {
-            step.fill(COVER_STEP_MAX);
-        }
+    let start: Array1<f64> = points.iter().flatten().copied().collect();
+    let control = Control::default()
+        .with_maxiter(iterations)
+        .with_gtol(0.0)
+        .with_etol(COVER_ETOL);
+    let method = Rlbfgs::default()
+        .with_memory(COVER_MEMORY)
+        .with_grad_ratio(0.0);
+    let relaxed = minimize_rlbfgs(
+        &Oblique::new(3, n),
+        &Oracle::unbounded(3 * n, repulsion),
+        start,
+        &control,
+        &method,
+    )
+    .expect("the repulsion of unit vectors is finite");
+    for (point, row) in points.iter_mut().zip(relaxed.coords.exact_chunks(3)) {
+        *point = unit([row[0], row[1], row[2]]).expect("a retracted point is a unit vector");
     }
 }
 
@@ -1757,10 +1739,72 @@ mod tests {
                 closest = closest.min(angle(a, b));
             }
         }
-        // Tammes for 64 points is about 0.26 rad; a random set is far below.
-        assert!(closest > 0.2, "closest pair {closest}");
+        // The bound of Fejes Toth on the closest pair of 64 points is
+        // 0.477 rad; a random set is far below.
+        assert!(closest > 0.4, "closest pair {closest}");
         assert_eq!(cover, sphere_cover(64, 400, 7));
         assert_ne!(cover, sphere_cover(64, 400, 8));
+    }
+
+    /// Closed forms: two antipodes, the tetrahedron, the octahedron and
+    /// the icosahedron. No start ends below them and the best of twenty
+    /// reaches them. The next minima, the square for four points and one
+    /// at twelve, lie 1.4e-2 and 4.0e-3 higher.
+    #[test]
+    fn the_relaxation_reaches_the_platonic_covers() {
+        let tetrahedral = (-1.0_f64 / 3.0).acos();
+        let icosahedral = (0.2_f64.sqrt()).acos();
+        let exact = [
+            (2, 1.0 / PI),
+            (4, 6.0 / tetrahedral),
+            (6, 12.0 / (0.5 * PI) + 3.0 / PI),
+            (
+                12,
+                30.0 / icosahedral + 30.0 / (PI - icosahedral) + 6.0 / PI,
+            ),
+        ];
+        for (n, optimum) in exact {
+            let mut best = f64::INFINITY;
+            for seed in 0..20 {
+                let cover = sphere_cover(n, 400, seed);
+                let mut energy = 0.0;
+                for (i, &a) in cover.iter().enumerate() {
+                    for &b in &cover[i + 1..] {
+                        energy += 1.0 / angle(a, b);
+                    }
+                }
+                assert!(
+                    energy > optimum * (1.0 - 1e-12),
+                    "{n} points, seed {seed}: {energy} below {optimum}"
+                );
+                best = best.min(energy);
+            }
+            assert!(
+                best < optimum * (1.0 + 1e-4),
+                "{n} points: {best} above {optimum}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_repulsion_gradient_matches_a_central_difference() {
+        let points = sphere_cover(7, 0, 11);
+        let x: Array1<f64> = points.iter().flatten().copied().collect();
+        let (_, gradient) = repulsion(x.view());
+        // Differences of the energy along the sphere: `angle` does not see
+        // the length of its arguments, so the radial part is zero.
+        let h = 1e-5;
+        for k in 0..x.len() {
+            let (mut plus, mut minus) = (x.clone(), x.clone());
+            plus[k] += h;
+            minus[k] -= h;
+            let slope = (repulsion(plus.view()).0 - repulsion(minus.view()).0) / (2.0 * h);
+            assert!(
+                (gradient[k] - slope).abs() < 1e-7,
+                "component {k}: {} against {slope}",
+                gradient[k]
+            );
+        }
     }
 
     #[test]

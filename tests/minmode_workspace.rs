@@ -2,17 +2,17 @@
 
 //! The dimer rotation and the Lanczos iteration reuse their buffers:
 //! apart from the arrays the surface returns, a longer rotation or a
-//! larger Krylov space allocates nothing more. The estimates and the
-//! searches stay bitwise those of the allocating code, pinned by
-//! hashes taken on it.
+//! larger Krylov space allocates nothing more. A search in buffers that
+//! another search has filled repeats the bits of a search in new ones,
+//! and every search ends at the saddle that Newton's method finds.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use ndarray::{Array1, ArrayView1};
 use rgsaddle::{
-    FiniteDifference, MinModeConfig, MinModeKind, MinModeSession, MinModeStatus, PointSurface,
-    SaddleError,
+    FiniteDifference, MinModeConfig, MinModeKind, MinModeReport, MinModeSession, MinModeStatus,
+    PointSurface, SaddleError,
 };
 
 struct Counting;
@@ -50,6 +50,12 @@ fn library_allocations() -> usize {
 
 const DOF: usize = 9;
 
+/// Largest force component of a converged search.
+const FORCE_TOL: f64 = 1e-8;
+
+/// Mixed second derivative of [`Saddle`] in neighbouring coordinates.
+const COUPLING: f64 = 0.2;
+
 /// A saddle of coupled anharmonic coordinates: a double well along
 /// the first, quartic wells along the rest. Its allocations, the
 /// returned gradient included, are booked to the surface.
@@ -64,9 +70,9 @@ impl PointSurface for Saddle {
         g[0] = -4.0 * x[0] * w;
         for j in 1..x.len() {
             let k = 1.0 + 0.5 * j as f64;
-            e += k * x[j] * x[j] + 0.1 * x[j].powi(4) + 0.2 * x[j] * x[j - 1];
-            g[j] += 2.0 * k * x[j] + 0.4 * x[j].powi(3) + 0.2 * x[j - 1];
-            g[j - 1] += 0.2 * x[j];
+            e += k * x[j] * x[j] + 0.1 * x[j].powi(4) + COUPLING * x[j] * x[j - 1];
+            g[j] += 2.0 * k * x[j] + 0.4 * x[j].powi(3) + COUPLING * x[j - 1];
+            g[j - 1] += COUPLING * x[j];
         }
         SURFACE.with(|n| n.set(n.get() + allocations() - before));
         Ok((e, g))
@@ -133,99 +139,161 @@ fn a_larger_krylov_space_allocates_nothing_more() {
     }
 }
 
-fn fnv1a(hash: &mut u64, value: f64) {
-    for byte in value.to_bits().to_le_bytes() {
-        *hash ^= u64::from(byte);
-        *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
+/// The five searches: a dimer or Lanczos mode, forward or central
+/// differences, FIRE or L-BFGS steps.
+fn searches() -> [(&'static str, MinModeConfig); 5] {
+    use FiniteDifference::{Central, Forward};
+    use MinModeKind::{Dimer, Lanczos};
+    let config = |kind, difference| {
+        MinModeConfig::default()
+            .with_kind(kind)
+            .with_difference(difference)
+            .with_max_move(0.1)
+            .with_force_tol(FORCE_TOL)
+    };
+    let lbfgs = || rgmin::Method::lbfgs_with_memory(5);
+    [
+        ("dimer-forward-fire", config(Dimer, Forward)),
+        ("dimer-central-fire", config(Dimer, Central)),
+        (
+            "dimer-forward-lbfgs",
+            config(Dimer, Forward).with_method(lbfgs()),
+        ),
+        ("lanczos-forward-fire", config(Lanczos, Forward)),
+        (
+            "lanczos-central-lbfgs",
+            config(Lanczos, Central).with_method(lbfgs()),
+        ),
+    ]
 }
 
-/// FNV-1a over every step's position, mode, force and curvature, and
-/// over the Krylov block of a Lanczos session.
-fn search_hash(config: MinModeConfig, steps: usize) -> u64 {
-    let (x, mode) = start();
-    let lanczos = config.kind == MinModeKind::Lanczos;
-    let mut session = MinModeSession::new(config, x, mode).unwrap();
-    // The allocating code ran every Lanczos estimate to its residual.
-    if lanczos {
+fn session(config: &MinModeConfig, x: Array1<f64>, mode: Array1<f64>) -> MinModeSession {
+    let mut session = MinModeSession::new(config.clone(), x, mode).unwrap();
+    // Every Lanczos estimate runs to its residual.
+    if config.kind == MinModeKind::Lanczos {
         session.set_torque_window(Some(false));
     }
-    let mut hash = 0xcbf2_9ce4_8422_2325;
-    for _ in 0..steps {
+    session
+}
+
+/// Search until the session stops running. Returns the last report, and for
+/// each step the bits of its force, curvature, position, mode and Krylov block.
+fn search(session: &mut MinModeSession) -> (MinModeReport, Vec<Vec<u64>>) {
+    let mut trajectory = Vec::new();
+    loop {
         let report = session.step(&Saddle).unwrap();
-        fnv1a(&mut hash, report.max_force);
-        fnv1a(&mut hash, report.curvature);
-        session.position().iter().for_each(|&v| fnv1a(&mut hash, v));
-        session.mode().iter().for_each(|&v| fnv1a(&mut hash, v));
+        let mut numbers = vec![report.max_force, report.curvature];
+        numbers.extend(session.position());
+        numbers.extend(session.mode());
         for (q, hq) in session.krylov_block() {
-            q.iter().chain(hq.iter()).for_each(|&v| fnv1a(&mut hash, v));
+            numbers.extend(q.iter().chain(hq));
         }
+        trajectory.push(numbers.into_iter().map(f64::to_bits).collect());
         if report.status != MinModeStatus::Running {
-            break;
+            return (report, trajectory);
         }
+        assert!(trajectory.len() < 1000, "the search does not end");
     }
-    hash
 }
 
 #[test]
-fn searches_match_the_allocating_code_bitwise() {
-    let lbfgs = rgmin::Method::lbfgs_with_memory(5);
-    let cases = [
-        (
-            "dimer-forward-fire",
-            MinModeKind::Dimer,
-            FiniteDifference::Forward,
-            None,
-            0xd12d_fa3d_b7e3_48ac,
-        ),
-        (
-            "dimer-central-fire",
-            MinModeKind::Dimer,
-            FiniteDifference::Central,
-            None,
-            0xe116_e8f1_b618_5098,
-        ),
-        (
-            "dimer-forward-lbfgs",
-            MinModeKind::Dimer,
-            FiniteDifference::Forward,
-            Some(&lbfgs),
-            0xff6c_1165_a2ac_fb08,
-        ),
-        (
-            "lanczos-forward-fire",
-            MinModeKind::Lanczos,
-            FiniteDifference::Forward,
-            None,
-            0x0fb6_a252_cc22_8f04,
-        ),
-        (
-            "lanczos-central-lbfgs",
-            MinModeKind::Lanczos,
-            FiniteDifference::Central,
-            Some(&lbfgs),
-            0x609b_973b_7107_80d9,
-        ),
-    ];
-    let got: Vec<(&str, u64)> = cases
-        .iter()
-        .map(|&(label, kind, difference, method, _)| {
-            let config = MinModeConfig::default()
-                .with_kind(kind)
-                .with_difference(difference)
-                .with_max_move(0.1)
-                .with_force_tol(1e-8);
-            let config = match method {
-                Some(method) => config.with_method(method.clone()),
-                None => config,
-            };
-            (label, search_hash(config, 200))
-        })
-        .collect();
-    let expected: Vec<(&str, u64)> = cases.iter().map(|&(l, _, _, _, h)| (l, h)).collect();
-    let shown: Vec<String> = got
-        .iter()
-        .map(|(l, h)| format!("(\"{l}\", 0x{h:016x})"))
-        .collect();
-    assert_eq!(got, expected, "{}", shown.join(",\n"));
+fn a_search_in_used_buffers_repeats_the_bits_of_a_fresh_one() {
+    for (label, config) in searches() {
+        let (x, mode) = start();
+        let (_, fresh) = search(&mut session(&config, x.clone(), mode.clone()));
+
+        let elsewhere = Array1::from_shape_fn(DOF, |j| -0.4 + 0.07 * j as f64);
+        let zigzag = Array1::from_shape_fn(DOF, |j| if j % 2 == 0 { 1.0 } else { -0.5 });
+        let mut used = session(&config, elsewhere, zigzag);
+        search(&mut used);
+        used.set_position(x, None).unwrap();
+        used.set_mode(mode).unwrap();
+        used.reset();
+        let (_, again) = search(&mut used);
+
+        let differs = fresh.iter().zip(&again).position(|(a, b)| a != b);
+        assert_eq!(differs, None, "{label}: the first step that differs");
+        assert_eq!(again.len(), fresh.len(), "{label}: steps");
+    }
+}
+
+/// Diagonal of the Hessian of [`Saddle`]. [`COUPLING`] stands beside it.
+fn hessian_diagonal(x: &Array1<f64>) -> Array1<f64> {
+    Array1::from_shape_fn(DOF, |j| match j {
+        0 => 4.0 - 12.0 * x[0] * x[0],
+        _ => 2.0 + j as f64 + 1.2 * x[j] * x[j],
+    })
+}
+
+/// The stationary point near `x`, by Newton's method.
+fn newton(mut x: Array1<f64>) -> Array1<f64> {
+    for _ in 0..20 {
+        let mut pivot = hessian_diagonal(&x);
+        let mut step = Saddle.eval(x.view()).unwrap().1;
+        // No pivoting: the diagonal dominates.
+        for j in 1..DOF {
+            let ratio = COUPLING / pivot[j - 1];
+            pivot[j] -= ratio * COUPLING;
+            step[j] -= ratio * step[j - 1];
+        }
+        step[DOF - 1] /= pivot[DOF - 1];
+        for j in (0..DOF - 1).rev() {
+            step[j] = (step[j] - COUPLING * step[j + 1]) / pivot[j];
+        }
+        x -= &step;
+    }
+    x
+}
+
+#[test]
+fn every_search_ends_at_the_saddle_of_newtons_method() {
+    let mut uncoupled = Array1::zeros(DOF);
+    uncoupled[0] = 1.0;
+    let saddle = newton(uncoupled);
+    let (height, _) = Saddle.eval(saddle.view()).unwrap();
+    // Gershgorin: the eigenvalues of the Hessian near the saddle lie within
+    // 0.4 of its diagonal, -8 and 3 to 10, so none is under 2.6 in magnitude.
+    // The nine force components are under the tolerance, their norm under
+    // three times that.
+    let distance = 3.0 * FORCE_TOL / 2.6;
+    // Half the largest eigenvalue times the distance squared, and the rounding
+    // of energies whose terms are under 0.02.
+    let rise = 5.2 * distance * distance + 1e-17;
+    for (label, config) in searches() {
+        let (x, mode) = start();
+        let mut session = session(&config, x, mode);
+        let (report, _) = search(&mut session);
+        assert_eq!(report.status, MinModeStatus::Converged, "{label}");
+
+        let x = session.position().to_owned();
+        let miss = &x - &saddle;
+        let miss = miss.dot(&miss).sqrt();
+        assert!(miss <= distance, "{label}: {miss} from the saddle");
+        let energy = Saddle.eval(x.view()).unwrap().0;
+        assert!(
+            (energy - height).abs() <= rise,
+            "{label}: energy {energy} at a saddle of {height}"
+        );
+
+        // Along a unit vector the third derivative is at most 24 x0 and the
+        // fourth at most 24. A difference over `dr` is off by `dr / 2` times
+        // the third, unless it is central, and by `dr^2 / 6` times the fourth.
+        // A Ritz value collects the errors of orthogonal Krylov vectors, at
+        // most twice that of one.
+        let n = session.mode();
+        let diagonal = hessian_diagonal(&x);
+        let along: f64 = (0..DOF).map(|j| diagonal[j] * n[j] * n[j]).sum();
+        let beside: f64 = (1..DOF).map(|j| 2.0 * COUPLING * n[j] * n[j - 1]).sum();
+        let exact = along + beside;
+        let third = match config.difference {
+            FiniteDifference::Forward => 12.0 * x[0] * config.dr,
+            FiniteDifference::Central => 0.0,
+        };
+        let error = 2.0 * (third + 4.0 * config.dr * config.dr);
+        assert!(
+            exact < 0.0 && (report.curvature - exact).abs() <= error,
+            "{label}: curvature {} along a mode of {exact}",
+            report.curvature
+        );
+    }
 }
