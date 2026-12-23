@@ -823,7 +823,7 @@ fn relax_image(
     fixed: &[bool],
     held: ArrayView1<f64>,
 ) -> Result<(), SaddleError> {
-    use rgmin::{Accept, Control, Method, Solver};
+    use rgmin::{Control, Method, Solver};
 
     let dim = image.len();
     let target = target.to_owned();
@@ -858,7 +858,6 @@ fn relax_image(
         dim,
     );
     solver.set_atom_maxmove(config.max_move);
-    solver.set_accept(Accept::Energy);
     if !fixed.is_empty() {
         restore_fixed(image, held, fixed);
     }
