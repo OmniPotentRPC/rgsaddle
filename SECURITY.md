@@ -27,6 +27,5 @@ callbacks and the loaders of shared libraries.
 
 Out of scope is use of the C interface outside its contract, such as a callback
 that writes past its buffers or a length that does not match its array. Out of
-scope is also the library that the environment names, for example in
-`RGFLUX_LIBRARY`: whoever sets the environment of a process decides which code
-it loads.
+scope is also a library that an environment variable names: whoever sets the
+environment of a process decides which code it loads.
