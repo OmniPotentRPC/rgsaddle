@@ -56,8 +56,9 @@ dlpk = { version = "0.1.5", features = ["ndarray"] }
 readcon-core = { version = "0.27.3", optional = true }
 readcon-db = { version = "0.4.0", optional = true }
 # Its types cross the interface of this crate. Free-end bands retract their
-# terminal image through its LevelSetConstraint, and the dimer rotation
-# memory uses LbfgsPairs::push_positive.
+# terminal image through its LevelSetConstraint, the dimer rotation memory
+# uses LbfgsPairs::push_positive, connect steps with Sqnm, and the conjugate
+# translation of the minimum mode measures its length with bb1_length.
 rgmin = "2"
 eindir-core = "0.6.0"
 ndarray = "0.17"
