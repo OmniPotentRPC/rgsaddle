@@ -116,18 +116,51 @@ fn cxx_landscape_guard_matches_the_symbol_minor() {
     std::fs::remove_file(program).expect("remove the C++ program");
 }
 
-/// The `descriptor` feature compiles the entry points of the descriptor band,
-/// so this test links a library of its own.
+/// The descriptor band needs the feature `descriptor-core`. A test binary
+/// without it links a library of its own.
 #[test]
 fn cxx_descriptor_band_wrapper_steps_the_hcn_model() {
     let mut features = active_features();
-    features.push("descriptor");
-    let libdir = build_fresh_cdylib(&features, Some("with-descriptor"));
+    let own_target = if cfg!(feature = "descriptor-core") {
+        None
+    } else {
+        features.push("descriptor-core");
+        Some("with-descriptor")
+    };
+    let libdir = build_fresh_cdylib(&features, own_target);
     let program = compile_cxx("descriptor_band_wrap", &libdir);
     run_cxx(
         &mut Command::new(&program),
         &libdir,
         "RGSADDLE_DESCRIPTOR_BAND_WRAP_OK",
     );
+    std::fs::remove_file(program).expect("remove the C++ program");
+}
+
+/// The constructor from a framed `DescriptorPlanConfig` needs the feature
+/// `descriptor`, which compiles the Cap'n Proto schema.
+#[cfg(feature = "descriptor")]
+#[test]
+fn cxx_descriptor_band_from_a_plan_steps_like_the_specification() {
+    let plan = rgdesc_conf::ResolvedDescriptorConf {
+        family: rgdesc_conf::DescriptorFamily::MorsePair,
+        morse: rgdesc_core::MorsePairConfig {
+            alpha: 1.5,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let message = rgdesc_conf::to_capnp_bytes(&plan).expect("encode the plan");
+    let plan_file =
+        std::env::temp_dir().join(format!("rgsaddle_descriptor_plan_{}", std::process::id()));
+    std::fs::write(&plan_file, message).expect("write the plan");
+    let libdir = cdylib_dir();
+    let program = compile_cxx("descriptor_band_message", &libdir);
+    run_cxx(
+        Command::new(&program).arg(&plan_file),
+        &libdir,
+        "RGSADDLE_DESCRIPTOR_BAND_MESSAGE_OK",
+    );
+    std::fs::remove_file(plan_file).expect("remove the plan");
     std::fs::remove_file(program).expect("remove the C++ program");
 }
