@@ -169,17 +169,43 @@ jobs:
       - name: Public items are documented
         run: cargo rustdoc --locked --features ${{ matrix.features }} -- -D missing_docs
 
+  # The features that no other job turns on. `descriptor` and `conf`
+  # compile Cap'n Proto schemas.
+  optional-features:
+    runs-on: ubuntu-latest
+    env:
+      FEATURES: capi,descriptor,conf,lammps
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy
+      - name: Install the Cap'n Proto compiler
+        run: sudo apt-get update && sudo apt-get install -y capnproto
+      - name: Build
+        run: cargo build --locked --features "$FEATURES"
+      - uses: ./.github/actions/rgflux
+      - name: Test
+        run: cargo test --locked --features "$FEATURES"
+      - name: Clippy
+        run: cargo clippy --locked --all-targets --features "$FEATURES" -- -D warnings
+      - name: Rustdoc without warnings, public items documented
+        env:
+          RUSTDOCFLAGS: -D warnings -D missing_docs
+        run: cargo doc --locked --no-deps --features "$FEATURES"
+
   # The other jobs build on stable, and clippy's lints change between
   # releases. This job installs the rust-version from Cargo.toml and
-  # repeats the clippy steps of the test and readcon jobs and of the
-  # rust job in verify.yml on it, then builds and tests the C ABI with
-  # the lockfile. A clippy step added there belongs here too.
+  # repeats the clippy steps of the test, readcon and optional-features
+  # jobs and of the rust job in verify.yml on it, then builds and tests
+  # the C ABI with the lockfile. A clippy step added there belongs here
+  # too.
   msrv:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Build tools for the bundled MPFR
-        run: sudo apt-get update && sudo apt-get install -y m4 make
+      - name: Build tools for the bundled MPFR, the Cap'n Proto compiler
+        run: sudo apt-get update && sudo apt-get install -y m4 make capnproto
       - name: Read rust-version from Cargo.toml
         id: msrv
         run: |
@@ -208,6 +234,8 @@ jobs:
         run: cargo clippy --locked --all-targets --features readcon,readcon-db -- -D warnings
       - name: Clippy (capi,verify)
         run: cargo clippy --locked --all-targets --features capi,verify -- -D warnings
+      - name: Clippy (capi,descriptor,conf,lammps)
+        run: cargo clippy --locked --all-targets --features capi,descriptor,conf,lammps -- -D warnings
       - name: Build the C ABI library
         run: cargo build --locked --features capi
       - uses: ./.github/actions/rgflux

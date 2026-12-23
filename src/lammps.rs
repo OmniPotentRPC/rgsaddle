@@ -1083,11 +1083,7 @@ fn nonnegative_usize(value: f64) -> Result<usize, SaddleError> {
     let invalid = || {
         SaddleError::Invalid("effective_degrees_of_freedom must be a nonnegative integer".into())
     };
-    if !(value.is_finite()
-        && value >= 0.0
-        && value < 18446744073709551616.0
-        && value.fract() == 0.0)
-    {
+    if !((0.0..18446744073709551616.0).contains(&value) && value.fract() == 0.0) {
         return Err(invalid());
     }
     usize::try_from(value as u64).map_err(|_| invalid())

@@ -161,10 +161,13 @@ fn center_cloud(pos: ArrayView1<'_, f64>) -> Vec<f64> {
 /// [`rgdesc_core::oas_sample_count`].
 fn frozen_atom_count(frozen_coordinates: &[bool]) -> usize {
     frozen_coordinates
-        .chunks_exact(3)
-        .filter(|chunk| chunk.iter().all(|&frozen| frozen))
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|atom| atom.iter().all(|&frozen| frozen))
         .count()
 }
+
 /// E(3)-invariant Kabsch-aligned chord `R(neighbor -> curr) * neighbor_c - curr_c`
 /// for isolated molecules (`Cell::None` with no frozen coordinates).
 ///

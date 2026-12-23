@@ -63,7 +63,7 @@ pub struct RgsaddleDescriptorSpec {
 }
 
 /// Wire configuration for [`rgsaddle_descriptor_band_create`] (and
-/// `rgsaddle_descriptor_band_create_from_ini` under the `descriptor` feature).
+/// `rgsaddle_descriptor_band_create_from_capnp` under the `descriptor` feature).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RgsaddleDescriptorBandConfig {
