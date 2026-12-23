@@ -159,9 +159,9 @@ pub use geodesic::{
     MorsePairChart, geodesic_interpolate, geodesic_lengths, geodesic_path,
 };
 pub use idpp::{
-    IdppConfig, PathInitializer, SidppAlternatingConfig, SidppConfig, TricsSeed, TricsStartConfig,
-    idpp_path, idpp_path_fixed, idpp_path_fixed_image, initialize_path, linear_path,
-    linear_path_image, sidpp_alternating_inverse_distance_path,
+    IdppConfig, IdppWeight, PathInitializer, SidppAlternatingConfig, SidppConfig, TricsSeed,
+    TricsStartConfig, idpp_path, idpp_path_fixed, idpp_path_fixed_image, initialize_path,
+    linear_path, linear_path_image, sidpp_alternating_inverse_distance_path,
     sidpp_alternating_inverse_distance_path_image, sidpp_alternating_path,
     sidpp_alternating_path_image, sidpp_path,
 };
