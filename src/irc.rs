@@ -832,19 +832,20 @@ impl IrcSession {
                 });
             }
             self.last_step = Some(s.clone());
+            let from = (self.x.clone(), self.d1.clone());
             axpy(1.0, s.view(), &mut self.d1);
             axpy(1.0, s.view(), &mut self.x);
             let ev = surface.eval(self.x.view())?;
             // A quasi-Newton displacement cannot raise the IRC energy beyond the tolerance.
+            // A refused trial restores the stored point: `x + s - s` can
+            // differ from `x` in the last bit, and the energy belongs to `x`.
             if let Err(err) = require_finite(ev.0, &ev.1, self.metric.len()) {
-                axpy(-1.0, s.view(), &mut self.x);
-                axpy(-1.0, s.view(), &mut self.d1);
+                (self.x, self.d1) = from;
                 self.last_step = None;
                 return Err(err);
             }
             if ev.0 > energy + 1.0e-8 {
-                axpy(-1.0, s.view(), &mut self.x);
-                axpy(-1.0, s.view(), &mut self.d1);
+                (self.x, self.d1) = from;
                 self.config.dx = (self.config.dx * 0.5).max(1.0e-4);
                 self.last_step = None;
                 rejected = true;
@@ -1881,6 +1882,26 @@ mod tests {
             assert!(!report.at_minimum);
             assert_eq!(irc.config.dx, expected);
         }
+    }
+
+    #[test]
+    fn a_refused_trial_leaves_the_point_that_has_the_energy() {
+        let mut refused = 0;
+        for hundredths in 5..60 {
+            let dx = f64::from(hundredths) * 0.01;
+            let mut irc = session(dx, Array1::ones(1), Array1::zeros(3));
+            for _ in 0..100 {
+                let radius = irc.config.dx;
+                let report = irc.step(&Well).unwrap();
+                let (energy, _) = Well.eval(irc.position()).unwrap();
+                assert_eq!(report.energy.to_bits(), energy.to_bits(), "radius {dx}");
+                refused += usize::from(irc.config.dx < radius);
+                if report.at_minimum {
+                    break;
+                }
+            }
+        }
+        assert!(refused > 0, "no trial was refused");
     }
 
     #[test]
