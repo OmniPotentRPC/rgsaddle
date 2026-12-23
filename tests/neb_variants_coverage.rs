@@ -204,6 +204,19 @@ fn connect_falls_back_through_compass_and_sqnm_when_idpp_hits_well() {
         ));
         assert_eq!(calls.get(), 0);
     }
+    // With these the fallback would not move at all or keep no curvature.
+    for bad_step in [
+        cfg.clone().with_alpha0(0.0),
+        cfg.clone().with_alpha0(f64::NAN),
+        cfg.clone().with_nhistx(0),
+        cfg.clone().with_minimize_maxrise(-1.0),
+    ] {
+        assert!(matches!(
+            connect(counting, &left, &right, &bad_step),
+            Err(SaddleError::Invalid(_))
+        ));
+        assert_eq!(calls.get(), 0);
+    }
 }
 
 #[test]

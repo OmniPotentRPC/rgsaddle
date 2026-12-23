@@ -36,7 +36,7 @@ verify = ["dep:proptest", "dep:rug"]
 # out of the default graph because the profile schema needs capnp at build
 # time and the full PAFI cases need an external backend such as lammpc.
 pafi-repro = ["dep:capnp", "dep:rgpot-core"]
-# Dense self-adjoint spectra in connect, SQNM, and exact_eigh above
+# Dense self-adjoint spectra in connect and in exact_eigh above
 # dimension 128. On by default.
 # The Kani prove step passes `--no-default-features` so this stays off:
 # faer pulls pulp, and pulp's global assembly does not compile under Kani.

@@ -56,7 +56,7 @@ use std::cell::{Cell, RefCell};
 #[cfg(feature = "faer")]
 use faer::Mat;
 use ndarray::{Array1, Array2, ArrayView1};
-use rgmin::{LbfgsH0, LbfgsPairs, Method};
+use rgmin::{LbfgsH0, LbfgsPairs, Method, Sqnm, SqnmConfig, SqnmPlane};
 
 use crate::error::SaddleError;
 use crate::force::ForceGate;
@@ -65,7 +65,6 @@ use crate::kabsch::kabsch_rotation;
 use crate::minmode::{
     MinModeConfig, MinModeKind, MinModeSession, MinModeStatus, PointSurface, translated_gradient,
 };
-use crate::sqnm::ConstrainedOpt;
 use crate::vec3::{dot_slice as dot, norm_slice as norm};
 
 type SurfaceFn<'a> = dyn FnMut(&[f64]) -> Result<(f64, Vec<f64>), SaddleError> + 'a;
@@ -78,11 +77,11 @@ type SurfaceFn<'a> = dyn FnMut(&[f64]) -> Result<(f64, Vec<f64>), SaddleError> +
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ConnectConfig {
-    /// The alpha0.
+    /// First step length over the gradient of the SQNM steps, positive.
     pub alpha0: f64,
-    /// The nhistx.
+    /// Moves whose curvature the SQNM steps use, at least 1.
     pub nhistx: usize,
-    /// The trustradius.
+    /// Longest move of one atom in one SQNM step.
     pub trustradius: f64,
     /// The forcetol.
     pub forcetol: f64,
@@ -110,7 +109,7 @@ pub struct ConnectConfig {
     pub minimize_fmax: f64,
     /// The minimize nsteps.
     pub minimize_nsteps: usize,
-    /// The minimize maxrise.
+    /// Largest rise of the energy that a quench keeps, not negative.
     pub minimize_maxrise: f64,
     /// The n loops.
     pub n_loops: usize,
@@ -346,9 +345,10 @@ fn tally(update: impl FnOnce(&mut ConnectProfile)) {
 /// [`ConnectConfig::optbench`]`(0)`) is valid and returns `Ok` rather
 /// than an error: COMPASS segments stop before taking an SQNM step
 /// while the initial probe and fallback checks still produce a report.
-/// Non-positive or non-finite [`ConnectConfig::forcetol`], non-finite
-/// endpoint coordinates, and endpoint slices that do not share a
-/// positive multiple-of-3 length are rejected.
+/// Non-positive or non-finite [`ConnectConfig::forcetol`], step settings
+/// that [`Sqnm::new`] refuses, non-finite endpoint coordinates, and
+/// endpoint slices that do not share a positive multiple-of-3 length are
+/// rejected.
 pub fn connect(
     mut energy_gradient: impl FnMut(&[f64]) -> Result<(f64, Vec<f64>), SaddleError>,
     left: &[f64],
@@ -368,6 +368,9 @@ pub fn connect(
             "connect needs a positive finite force tolerance".into(),
         ));
     }
+    // Only the fallback takes these steps, after the climb has been paid.
+    Sqnm::new(left.len(), sqnm_config(settings))
+        .map_err(|error| SaddleError::Invalid(format!("connect: {error}")))?;
     PROFILE.with(|slot| *slot.borrow_mut() = ConnectProfile::default());
     PHASE.with(|slot| slot.set(Phase::Other));
     let mut evaluations = 0usize;
@@ -1342,13 +1345,8 @@ fn optimization_loop(
     tally(|profile| profile.sqnm_segments += 1);
     let _phase = PhaseGuard::enter(Phase::Sqnm);
     let n = pair[0].pos.len();
-    let mut opt = ConstrainedOpt::new(
-        2 * n,
-        settings.alpha0,
-        f64::INFINITY,
-        settings.nhistx,
-        Some(settings.trustradius),
-    );
+    let mut opt = Sqnm::new(2 * n, sqnm_config(settings)).map_err(solver)?;
+    let mut capped = false;
     let mut images = pair;
     let moving_side = if images[1].energy < images[0].energy {
         1
@@ -1374,7 +1372,6 @@ fn optimization_loop(
     let mut dstep = startd * (settings.distance_step_min * settings.distance_step_max).sqrt();
     let mut old = images.clone();
     let mut it = 0usize;
-    let mut ndim = 0usize;
     let (saddle_found, barrier_energy) = loop {
         if it > 0 {
             for &side in &moving_sides.clone() {
@@ -1388,13 +1385,13 @@ fn optimization_loop(
             &mut expecting_equal,
             &mut distance_reached,
             &mut opt,
+            &mut capped,
             it,
             &mut extrema,
             &mut dstep,
-            &mut ndim,
             &mut constant_distance_desired,
             settings,
-        ) {
+        )? {
             StepResult::Stop {
                 saddle,
                 barrier,
@@ -1432,6 +1429,19 @@ fn optimization_loop(
     .inspect(|outcome| tally(|profile| profile.sqnm_steps += outcome.iterations))
 }
 
+/// The step of both the two-image walk and the quenches. The walk follows
+/// a constraint that moves, where the energy may rise.
+fn sqnm_config(settings: &Settings) -> SqnmConfig {
+    SqnmConfig::new(settings.alpha0)
+        .with_history(settings.nhistx)
+        .with_max_rise(settings.minimize_maxrise)
+        .with_max_move(settings.trustradius)
+}
+
+fn solver(error: rgmin::Error) -> SaddleError {
+    SaddleError::Solver(error.to_string())
+}
+
 enum StepResult {
     Stop {
         saddle: bool,
@@ -1449,14 +1459,14 @@ fn optimization_step(
     moving_sides: &mut Vec<usize>,
     expecting_equal: &mut bool,
     distance_reached: &mut bool,
-    opt: &mut ConstrainedOpt,
+    opt: &mut Sqnm,
+    capped: &mut bool,
     it: usize,
     extrema: &mut Vec<[Img; 2]>,
     dstep: &mut f64,
-    ndim: &mut usize,
     constant_distance_desired: &mut f64,
     settings: &Settings,
-) -> StepResult {
+) -> Result<StepResult, SaddleError> {
     let n = images[0].pos.len();
     let energy = [images[0].energy, images[1].energy];
     let pos = [images[0].pos.clone(), images[1].pos.clone()];
@@ -1478,7 +1488,7 @@ fn optimization_step(
         if (energy[moving] >= energy[frozen] || (*expecting_equal && well_defined))
             && !*distance_reached
         {
-            opt.reset_history();
+            opt.reset();
             *moving_sides = vec![0, 1];
             *constant_distance_desired = dist.min(settings.target_distance_saddle);
         }
@@ -1489,7 +1499,7 @@ fn optimization_step(
     }
     if moving_sides.len() > 1 && !well_defined {
         *moving_sides = vec![if energy[1] < energy[0] { 1 } else { 0 }];
-        opt.reset_history();
+        opt.reset();
     }
     let mut violation_energy = 0.0;
     let mut require_projection = false;
@@ -1497,7 +1507,7 @@ fn optimization_step(
         violation_energy = energy[1] - energy[0];
         if violation_energy.abs() > settings.energy_difference_threshold {
             require_projection = true;
-            opt.reset_history();
+            opt.reset();
         }
     } else {
         let frozen = 1 - moving_sides[0];
@@ -1535,9 +1545,7 @@ fn optimization_step(
         extrema.push(images.clone());
     }
     let perp_norm = norm(&perp);
-    if perp_norm < settings.forcetol.min(settings.forcetol_per_distance * dist)
-        && !opt.trustradius_applied
-    {
+    if perp_norm < settings.forcetol.min(settings.forcetol_per_distance * dist) && !*capped {
         *dstep = (*dstep * 1.25).min(settings.distance_step_max * dist);
     } else {
         *dstep = (*dstep / 1.25).max(settings.distance_step_min * dist);
@@ -1551,64 +1559,66 @@ fn optimization_step(
         && energy_max > energy_est + settings.energy_difference_threshold
     {
         *distance_reached = true;
-        return StepResult::Stop {
+        return Ok(StepResult::Stop {
             saddle: false,
             barrier: energy_est,
             past_cap: false,
-        };
+        });
     }
     if moving_sides.len() == 1 && *distance_reached {
-        return StepResult::Stop {
+        return Ok(StepResult::Stop {
             saddle: false,
             barrier: energy_est,
             past_cap: false,
-        };
+        });
     }
     if moving_sides.len() > 1
         && perp_norm < settings.forcetol
         && perp_norm < settings.forcetol_per_distance * dist
         && *distance_reached
     {
-        return StepResult::Stop {
+        return Ok(StepResult::Stop {
             saddle: cosp > settings.saddle_cosp,
             barrier: energy_est,
             past_cap: false,
-        };
+        });
     }
     if it >= settings.nsteps {
         // Python increments `it` before leaving, so the caller sees it > nsteps.
-        return StepResult::Stop {
+        return Ok(StepResult::Stop {
             saddle: false,
             barrier: energy_est,
             past_cap: true,
-        };
+        });
     }
-    let projection_w = energy_cols;
-    let projection_b: Vec<f64> = if projection_w.is_empty() {
-        Vec::new()
-    } else {
-        let packed = cat(&pos[0], &pos[1]);
-        vec![dot(&projection_w[0], &packed) - violation_energy]
-    };
-    let constraint = dist_grad;
     let packed = cat(&pos[0], &pos[1]);
-    let out = opt.step(
-        &packed,
-        energy[0] + energy[1],
-        &moving_force,
-        &projection_w,
-        &projection_b,
-        Some(&constraint),
-        0.0,
-        0.0,
-    );
-    *ndim = out.ndim;
-    let projected = out.position;
+    // To first order the two energies agree on this plane.
+    let planes: Vec<SqnmPlane> = energy_cols
+        .iter()
+        .map(|slope| {
+            SqnmPlane::new(
+                slope.as_slice().into(),
+                dot(slope, &packed) - violation_energy,
+            )
+        })
+        .collect();
+    let out = opt
+        .step_constrained(
+            packed.as_slice().into(),
+            neg(&moving_force).as_slice().into(),
+            &planes,
+            Some(dist_grad.as_slice().into()),
+        )
+        .map_err(solver)?;
+    *capped = out.capped;
+    let projected = out.origin.to_vec();
     let mut r = [projected[..n].to_vec(), projected[n..].to_vec()];
     let mut dstep_applied = false;
-    if !require_projection {
-        let d2 = out.displacement2.expect("constraint step");
-        let v1 = neg(&out.displacement);
+    // The response is there because the call named the distance.
+    if let Some(d2) = out.response.map(|d2| d2.to_vec())
+        && !require_projection
+    {
+        let v1 = out.step.to_vec();
         let v2 = scale(&neg(&d2), 1.0 / norm(&d2));
         let temp = [add(&r[0], &v1[..n]), add(&r[1], &v1[n..])];
         let v2s = [&v2[..n], &v2[n..]];
@@ -1644,7 +1654,7 @@ fn optimization_step(
             }
         } else if scl2_current.abs() > stepx {
             dstep_applied = true;
-            opt.reset_history();
+            opt.reset();
             scl = stepx / scl2_current.abs();
         }
         let mut scl3 = 1.0;
@@ -1666,7 +1676,7 @@ fn optimization_step(
         r[0] = add(&r[0], &step[..n]);
         r[1] = add(&r[1], &step[n..]);
     } else {
-        opt.reset_history();
+        opt.reset();
         dstep_applied = true;
     }
     if !*distance_reached && !dstep_applied {
@@ -1679,7 +1689,7 @@ fn optimization_step(
         .iter()
         .map(|&side| (side, r[side].clone()))
         .collect();
-    StepResult::Moved { positions }
+    Ok(StepResult::Moved { positions })
 }
 
 fn record_extrema(
@@ -1799,13 +1809,7 @@ fn select(segments: &[Segment], nodes: &[Img], threshold: f64) -> (usize, Vec<us
 fn minimize(ev: &mut Eval<'_>, pos: &[f64], settings: &Settings) -> Result<Img, SaddleError> {
     tally(|profile| profile.quenches += 1);
     let _phase = PhaseGuard::enter(Phase::Quench);
-    let mut opt = ConstrainedOpt::new(
-        pos.len(),
-        settings.alpha0,
-        settings.minimize_maxrise,
-        settings.nhistx,
-        Some(settings.trustradius),
-    );
+    let mut opt = Sqnm::new(pos.len(), sqnm_config(settings)).map_err(solver)?;
     let mut x = pos.to_vec();
     let mut it = 0;
     loop {
@@ -1813,8 +1817,9 @@ fn minimize(ev: &mut Eval<'_>, pos: &[f64], settings: &Settings) -> Result<Img, 
         if max_atom(&img.force) < settings.minimize_fmax || it == settings.minimize_nsteps {
             return Ok(img);
         }
-        let step = opt.step(&x, img.energy, &img.force, &[], &[], None, 0.0, 0.0);
-        x = sub(&step.position, &step.displacement);
+        let gradient = neg(&img.force);
+        let step = opt.step(x.as_slice().into(), img.energy, gradient.as_slice().into());
+        x = step.map_err(solver)?.point().to_vec();
         it += 1;
     }
 }
