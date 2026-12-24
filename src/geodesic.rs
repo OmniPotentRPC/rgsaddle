@@ -31,11 +31,16 @@
 //!
 //! `x_i = (x_0 + i x_{i+1}) / (i + 1) + sqrt(i / (N (i + 1))) y_i`.
 //!
-//! On a flat chart `E = |x_N - x_0|^2 / 2 + |y|^2 / 2`, so one step reaches
-//! the straight line for any number of images. In the Cartesian rows the
-//! curvatures of the same energy spread by a factor near `(2N / pi)^2`, and
-//! sweeps over one image at a time (Algorithm 2) shrink its smoothest error
-//! by only `cos^2(pi / N)` per forward pass, 0.99 for 32 images.
+//! On a flat chart `E = |x_N - x_0|^2 / 2 + |y|^2 / 2`, so a step of
+//! steepest descent from `y` ends at `y = 0`, the straight line, for any
+//! number of images. [`GeodesicConfig::max_move`] caps a step at
+//! `|dy| = 2 max_move`, which moves no image farther than `max_move`. One
+//! step reaches the line when `|y|` is at most `2 max_move`, and a longer
+//! way takes `|y| / (2 max_move)` steps, rounded up. In the Cartesian rows
+//! the curvatures of the same energy spread by a factor near
+//! `(2N / pi)^2`, and sweeps over one image at a time (Algorithm 2) shrink
+//! its smoothest error by only `cos^2(pi / N)` per forward pass, 0.99 for
+//! 32 images.
 //!
 //! The run ends with a pass that moves no image by more than `step_tol` and
 //! leaves the norm of `dE/dy` under `grad_tol`. A path whose lower bound is
@@ -1551,6 +1556,39 @@ mod tests {
         let tent = Array1::from_shape_fn(7, |k| 1.0 - (k as f64 - 3.0).abs() / 4.0);
         let dy = staging.variables(tent.view());
         assert!((dy.dot(&dy).sqrt() - 2.0).abs() < 1e-14);
+    }
+
+    #[test]
+    fn a_flat_path_reaches_the_line_in_steps_of_twice_the_move_cap() {
+        // The interior images of 0, 0, 0, 9 belong on 3 and 6. In the staging
+        // variables that is `|y| = 9 sqrt(2) = 12.73` away, all of it in `y_2`.
+        // Each unit of `y_2` moves image 2 by `sqrt(2) / 3` and image 1 by half
+        // of that.
+        let start = Array2::from_shape_vec((4, 1), vec![0.0, 0.0, 0.0, 9.0]).unwrap();
+        let interior = |max_move: f64, steps: usize| {
+            let config = GeodesicConfig::default()
+                .with_max_move(max_move)
+                .with_max_sweeps(1)
+                .with_max_iterations(steps);
+            let (path, _) = geodesic_path(start.view(), &Flat(1), &config).unwrap();
+            [path[(1, 0)], path[(2, 0)]]
+        };
+        let assert_at = |max_move: f64, steps: usize, second: f64| {
+            let got = interior(max_move, steps);
+            assert!(
+                (got[0] - 0.5 * second).abs() < 1e-12 && (got[1] - second).abs() < 1e-12,
+                "{steps} steps with the cap {max_move}: {got:?}, image 2 belongs on {second}"
+            );
+        };
+        // The default cap allows `|dy| = 1`: twelve full steps and the rest.
+        let cap = GeodesicConfig::default().max_move;
+        assert_eq!(cap, 0.5);
+        for steps in [1, 2, 12] {
+            assert_at(cap, steps, steps as f64 * 2.0_f64.sqrt() / 3.0);
+        }
+        assert_at(cap, 13, 6.0);
+        // A cap of `|dy| = 13` covers the whole way.
+        assert_at(6.5, 1, 6.0);
     }
 
     fn periodic_box() -> Cell {

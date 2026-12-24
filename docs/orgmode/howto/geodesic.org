@@ -36,7 +36,9 @@ The minimizer is L-BFGS with a strong Wolfe line search in the staging variables
 
 \[ x_i = \frac{x_0 + i\, x_{i+1}}{i + 1} + \sqrt{\frac{i}{N (i + 1)}}\; y_i . \]
 
-On a flat chart \(E = |x_N - x_0|^2 / 2 + |y|^2 / 2\), so one step reaches the straight line for any number of images.
+On a flat chart \(E = |x_N - x_0|^2 / 2 + |y|^2 / 2\), so a step of steepest descent from \(y\) ends at \(y = 0\), the straight line, for any number of images.
+A ~max_move~ of \(m\) caps a step at \(|\Delta y| = 2 m\), which moves no image farther than \(m\).
+One step reaches the line when \(|y| \le 2 m\), and a longer way takes \(|y| / (2 m)\) steps, rounded up.
 Each accepted step lowers the energy.
 ~grad_tol~ applies to \(|\partial E / \partial y|\). On a flat chart every image is then within half of ~grad_tol~ of its place.
 
