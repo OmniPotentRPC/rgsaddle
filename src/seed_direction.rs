@@ -377,6 +377,80 @@ fn sample_on_sphere(dim: usize, rng: &mut SplitMix64) -> Result<Array1<f64>, Sad
     unit(v)
 }
 
+fn fix_sign(v: &mut Array1<f64>) {
+    let largest = peak(v);
+    let first = v.iter().position(|x| x.abs() == largest).unwrap_or(0);
+    if largest > 0.0 && v[first] < 0.0 {
+        v.mapv_inplace(|x| -x);
+    }
+}
+
+/// Largest absolute component. The vector must be finite, because
+/// `f64::max` ignores a NaN.
+fn peak(v: &Array1<f64>) -> f64 {
+    v.iter().fold(0.0_f64, |worst, x| worst.max(x.abs()))
+}
+
+/// Normalize `v` to unit length.
+///
+/// The vector is divided by its largest component before the norm is
+/// measured, so a squared norm that would overflow or underflow in `f64`
+/// does not matter. A vector that is not finite or has no length has no
+/// direction, and is an error rather than a stand-in axis.
+fn unit(mut v: Array1<f64>) -> Result<Array1<f64>, SaddleError> {
+    if v.iter().any(|x| !x.is_finite()) {
+        return Err(SaddleError::NonFinite("seed direction"));
+    }
+    let largest = peak(&v);
+    if largest == 0.0 {
+        return Err(SaddleError::Invalid(
+            "seed direction has zero length and no direction".into(),
+        ));
+    }
+    v.mapv_inplace(|x| x / largest);
+    let norm = v.dot(&v).sqrt();
+    v.mapv_inplace(|x| x / norm);
+    Ok(v)
+}
+
+#[derive(Clone, Debug)]
+struct SplitMix64 {
+    state: u64,
+    spare: Option<f64>,
+}
+
+impl SplitMix64 {
+    fn new(seed: u64) -> Self {
+        Self {
+            state: seed,
+            spare: None,
+        }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        crate::stats::splitmix64(&mut self.state)
+    }
+
+    fn uniform01(&mut self) -> f64 {
+        let bits = self.next_u64() >> 11;
+        (bits as f64) * (1.0 / ((1u64 << 53) as f64))
+    }
+
+    fn normal(&mut self) -> f64 {
+        if let Some(z) = self.spare.take() {
+            return z;
+        }
+        let u1 = self.uniform01().max(1.0e-16);
+        let u2 = self.uniform01();
+        let r = (-2.0 * u1.ln()).sqrt();
+        let theta = std::f64::consts::TAU * u2;
+        let z0 = r * theta.cos();
+        let z1 = r * theta.sin();
+        self.spare = Some(z1);
+        z0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ndarray::{Array1, Array2, ArrayView1, array};
@@ -751,79 +825,5 @@ mod tests {
     fn spectral_gap_rank_picks_the_dominant_split() {
         let values = array![1.0, 1.1, 1.2, 4.0, 4.5];
         assert_eq!(spectral_gap_rank(values.view()), 3);
-    }
-}
-
-fn fix_sign(v: &mut Array1<f64>) {
-    let largest = peak(v);
-    let first = v.iter().position(|x| x.abs() == largest).unwrap_or(0);
-    if largest > 0.0 && v[first] < 0.0 {
-        v.mapv_inplace(|x| -x);
-    }
-}
-
-/// Largest absolute component. The vector must be finite, because
-/// `f64::max` ignores a NaN.
-fn peak(v: &Array1<f64>) -> f64 {
-    v.iter().fold(0.0_f64, |worst, x| worst.max(x.abs()))
-}
-
-/// Normalize `v` to unit length.
-///
-/// The vector is divided by its largest component before the norm is
-/// measured, so a squared norm that would overflow or underflow in `f64`
-/// does not matter. A vector that is not finite or has no length has no
-/// direction, and is an error rather than a stand-in axis.
-fn unit(mut v: Array1<f64>) -> Result<Array1<f64>, SaddleError> {
-    if v.iter().any(|x| !x.is_finite()) {
-        return Err(SaddleError::NonFinite("seed direction"));
-    }
-    let largest = peak(&v);
-    if largest == 0.0 {
-        return Err(SaddleError::Invalid(
-            "seed direction has zero length and no direction".into(),
-        ));
-    }
-    v.mapv_inplace(|x| x / largest);
-    let norm = v.dot(&v).sqrt();
-    v.mapv_inplace(|x| x / norm);
-    Ok(v)
-}
-
-#[derive(Clone, Debug)]
-struct SplitMix64 {
-    state: u64,
-    spare: Option<f64>,
-}
-
-impl SplitMix64 {
-    fn new(seed: u64) -> Self {
-        Self {
-            state: seed,
-            spare: None,
-        }
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        crate::stats::splitmix64(&mut self.state)
-    }
-
-    fn uniform01(&mut self) -> f64 {
-        let bits = self.next_u64() >> 11;
-        (bits as f64) * (1.0 / ((1u64 << 53) as f64))
-    }
-
-    fn normal(&mut self) -> f64 {
-        if let Some(z) = self.spare.take() {
-            return z;
-        }
-        let u1 = self.uniform01().max(1.0e-16);
-        let u2 = self.uniform01();
-        let r = (-2.0 * u1.ln()).sqrt();
-        let theta = std::f64::consts::TAU * u2;
-        let z0 = r * theta.cos();
-        let z1 = r * theta.sin();
-        self.spare = Some(z1);
-        z0
     }
 }
