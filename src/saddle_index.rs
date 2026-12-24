@@ -39,6 +39,19 @@
 //! values never exceeds its index. A block of two seeds or more carries
 //! a degenerate pair.
 //!
+//! A forward difference of displacement `dr` along a unit vector `v` is
+//! off by `dr / 2 T[v, v]`, with `T` the third derivative: a flat mode
+//! can come out negative and a shallow negative one positive. The
+//! curvatures that decide the count are every negative one and the first
+//! that is not. Where that error could carry one of them across the
+//! threshold, it is measured again with a central difference, which is
+//! off by `dr^2 / 6` times the fourth derivative. This costs two
+//! gradients per curvature, and two for each direction that the space
+//! needs until the pairs meet their residuals again. A negative mode that
+//! the error lifts above the first curvature that is not negative stays
+//! unseen. Central differences throughout, or a surface with its own
+//! action, have no error of first order.
+//!
 //! The escape is the downward search of Yin, Wang, Chen, Zhang, and
 //! Zhang, Phys. Rev. Lett. 124, 090601 (2020),
 //! doi:10.1103/PhysRevLett.124.090601, which leaves an index-k saddle
@@ -74,13 +87,28 @@ pub(crate) fn counts_as_negative(curvature: f64, negative_tol: f64) -> bool {
     curvature < -negative_tol
 }
 
+/// Largest error of a forward difference that a certification allows for,
+/// in units of the larger of [`SaddleIndexCheck::negative_tol`] and
+/// [`SaddleIndexCheck::dr`]: 1 eV/Angstrom^2 at the defaults.
+///
+/// The curvature along a unit vector `u` is off by `dr / 2 T[u, u, u]`, so
+/// the displacement times this factor allows for a third derivative of 2000
+/// eV/Angstrom^3. A triple bond of depth `D = 9.9` eV and Morse parameter
+/// `a = 2.69` per Angstrom has the third derivative `-D a^3` where its
+/// curvature passes zero, `2^{3/2} D a^3 = 545` eV/Angstrom^3 along the
+/// normalized displacement of both atoms. The threshold takes the place of
+/// the displacement in units where a curvature is a large number.
+const FORWARD_DOUBT: f64 = 1000.0;
+
 /// Controls of the saddle-index certification.
 ///
 /// The defaults resolve the four lowest curvatures, and the first
 /// non-negative one past every negative curvature found, to a Ritz
 /// residual of 1e-2 with blocks of two forward-difference actions of
 /// displacement 1e-3, within 100 actions. A curvature under
-/// [`NEGATIVE_CURVATURE_TOL`] counts as negative. Lengths are the host's.
+/// [`NEGATIVE_CURVATURE_TOL`] counts as negative. One that decides the
+/// count is measured again with a central difference where the error of the
+/// forward one could change its side. Lengths are the host's.
 ///
 /// Non-exhaustive: start from [`SaddleIndexCheck::default`] and chain
 /// the `with_*` setters.
@@ -109,12 +137,18 @@ pub struct SaddleIndexCheck {
     /// A curvature under `-negative_tol`, in energy per length squared,
     /// counts as negative.
     pub negative_tol: f64,
-    /// Hessian actions one certification may spend.
+    /// Hessian actions one certification may spend, those that measure a
+    /// curvature again included.
     pub max_actions: usize,
     /// Finite-difference displacement of the actions.
     pub dr: f64,
     /// Forward differences cost one gradient per action with the centre
     /// known, central differences two.
+    ///
+    /// With forward differences, every negative curvature and the first
+    /// that is not negative are measured again with a central difference
+    /// when they lie within 1000 times the larger of `negative_tol` and
+    /// `dr` of the threshold. Each takes two gradients.
     pub difference: FiniteDifference,
     /// Seed of the pseudo-random start vectors.
     pub seed: u64,
@@ -238,9 +272,10 @@ pub struct SaddleIndex {
     /// Residual norms `|H u - θ u|` of those Ritz pairs.
     pub residuals: Vec<f64>,
     /// Every listed pair met the residual tolerance, or the Krylov space
-    /// filled the free space. False when the action budget ran out
-    /// first; the index then still bounds that of the symmetrized
-    /// finite-difference Hessian from below.
+    /// filled the free space, and the error of a forward difference leaves
+    /// no curvature that decides the index in doubt. False when the action
+    /// budget ran out first; the index then still bounds that of the
+    /// symmetrized finite-difference Hessian from below.
     pub converged: bool,
     /// Surface evaluations of this certification.
     pub evaluations: usize,
@@ -360,7 +395,8 @@ fn checked(
 }
 
 /// `H v` at `x`: the surface's own action when it has one, else a
-/// finite difference of gradients that adds to `calls`.
+/// finite difference of gradients that adds to `calls`. The flag is false
+/// for a forward difference, whose error is of first order in `dr`.
 fn action<S: PointSurface>(
     check: &SaddleIndexCheck,
     surface: &S,
@@ -368,24 +404,106 @@ fn action<S: PointSurface>(
     gradient: ArrayView1<f64>,
     v: &Array1<f64>,
     calls: &mut usize,
-) -> Result<Array1<f64>, SaddleError> {
+) -> Result<(Array1<f64>, bool), SaddleError> {
     let n = x.len();
     if let Some(hv) = surface.hessian_vector(x, v.view())? {
-        return checked(hv, n, "surface Hessian action");
+        return Ok((checked(hv, n, "surface Hessian action")?, true));
     }
     let dr = check.dr;
     let plus = &x + &(v * dr);
     *calls += 1;
     let forward = checked(surface.eval(plus.view())?.1, n, "certification gradient")?;
     Ok(match check.difference {
-        FiniteDifference::Forward => (forward - gradient) / dr,
+        FiniteDifference::Forward => ((forward - gradient) / dr, false),
         FiniteDifference::Central => {
             let minus = &x - &(v * dr);
             *calls += 1;
             let backward = checked(surface.eval(minus.view())?.1, n, "certification gradient")?;
-            (forward - backward) / (2.0 * dr)
+            ((forward - backward) / (2.0 * dr), true)
         }
     })
+}
+
+/// Orthonormal directions of the free space, each with the Hessian's image
+/// of it.
+#[derive(Default)]
+struct Krylov {
+    basis: Vec<Array1<f64>>,
+    images: Vec<Array1<f64>>,
+    /// False for the image of a forward difference.
+    second_order: Vec<bool>,
+}
+
+impl Krylov {
+    fn push(&mut self, direction: Array1<f64>, (image, second_order): (Array1<f64>, bool)) {
+        self.basis.push(direction);
+        self.images.push(image);
+        self.second_order.push(second_order);
+    }
+
+    /// The symmetrized operator on the space. Two directions of which one
+    /// has an image of second order take the element of that image, so the
+    /// error of first order stays among the other directions.
+    fn projected(&self) -> Array2<f64> {
+        let m = self.basis.len();
+        let mut t = Array2::zeros((m, m));
+        for i in 0..m {
+            for j in 0..=i {
+                let of_j = self.basis[i].dot(&self.images[j]);
+                let of_i = self.basis[j].dot(&self.images[i]);
+                let value = match (self.second_order[i], self.second_order[j]) {
+                    (true, false) => of_i,
+                    (false, true) => of_j,
+                    _ => 0.5 * (of_j + of_i),
+                };
+                t[(i, j)] = value;
+                t[(j, i)] = value;
+            }
+        }
+        t
+    }
+
+    /// The directions whose image has an error of first order.
+    fn rough(&self) -> impl Iterator<Item = usize> {
+        (0..self.basis.len()).filter(|&k| !self.second_order[k])
+    }
+
+    /// Weight of the rough directions in the unit vector with the
+    /// components `y`. The curvature along it has that part of their error.
+    fn rough_weight(&self, y: ArrayView1<f64>) -> f64 {
+        self.rough().map(|k| y[k] * y[k]).sum()
+    }
+
+    /// Turn the rough directions among themselves, and their images with
+    /// them, until one of them points along the part of `y` that they span.
+    /// Returns its place. That part is not zero.
+    ///
+    /// This is the Householder reflection `1 - h h' / (1 + |f_p|)` with
+    /// `h = f + sign(f_p) e_p`, where `f` is that part at unit length and
+    /// `p` its largest component.
+    fn turn(&mut self, y: ArrayView1<f64>) -> usize {
+        let length = self.rough_weight(y).sqrt();
+        let mut h: Vec<(usize, f64)> = self.rough().map(|k| (k, y[k] / length)).collect();
+        let mut largest = 0;
+        for (i, (_, component)) in h.iter().enumerate() {
+            if component.abs() > h[largest].1.abs() {
+                largest = i;
+            }
+        }
+        let (place, component) = h[largest];
+        h[largest].1 += component.signum();
+        let scale = 1.0 / (1.0 + component.abs());
+        for vectors in [&mut self.basis, &mut self.images] {
+            let mut sum = Array1::zeros(vectors[place].len());
+            for &(k, component) in &h {
+                sum.scaled_add(component, &vectors[k]);
+            }
+            for &(k, component) in &h {
+                vectors[k].scaled_add(-scale * component, &sum);
+            }
+        }
+        place
+    }
 }
 
 /// Spectrum of the symmetric projected matrix, ascending. It is solved
@@ -450,40 +568,41 @@ pub(crate) fn certify<S: PointSurface>(
                 difference: FiniteDifference::Forward,
                 ..*check
             };
-            let a = action(&forward, surface, probe.x, probe.gradient, &v, &mut calls)?;
+            let (a, _) = action(&forward, surface, probe.x, probe.gradient, &v, &mut calls)?;
             for &i in &candidates {
                 held[i] = a[i] == 0.0;
             }
         }
     }
     let space = FreeSpace::new(held, probe.excluded);
+    let doubt = FORWARD_DOUBT * check.negative_tol.max(check.dr);
+    // From the first doubt on, the space grows by one central difference at
+    // a time.
+    let mut check = *check;
+    let mut remeasured = false;
     let mut spent = 0;
-    let mut basis: Vec<Array1<f64>> = Vec::new();
-    let mut images: Vec<Array1<f64>> = Vec::new();
+    let mut krylov = Krylov::default();
     let mut fresh: Vec<Array1<f64>> = probe.hints.into_iter().take(check.block).collect();
     while fresh.len() < check.block {
         fresh.push((0..n).map(|_| 2.0 * rng.uniform() - 1.0).collect());
     }
     loop {
-        let before = basis.len();
+        let before = krylov.basis.len();
         for mut v in fresh.drain(..) {
             if spent >= check.max_actions {
                 break;
             }
             space.project(&mut v);
-            if !orthonormalize(&mut v, &basis) {
+            if !orthonormalize(&mut v, &krylov.basis) {
                 continue;
             }
-            let a = action(check, surface, probe.x, probe.gradient, &v, &mut calls)?;
+            let mut image = action(&check, surface, probe.x, probe.gradient, &v, &mut calls)?;
             spent += 1;
-            basis.push(v);
-            images.push(a);
+            space.project(&mut image.0);
+            krylov.push(v, image);
         }
-        let added = basis.len() - before;
-        for a in &mut images[before..] {
-            space.project(a);
-        }
-        let m = basis.len();
+        let m = krylov.basis.len();
+        let stuck = m == before && !std::mem::take(&mut remeasured);
         if m == 0 {
             return Ok(Certificate {
                 index: SaddleIndex {
@@ -496,15 +615,7 @@ pub(crate) fn certify<S: PointSurface>(
                 vectors: Vec::new(),
             });
         }
-        let mut t = Array2::zeros((m, m));
-        for i in 0..m {
-            for j in 0..=i {
-                let value = 0.5 * (basis[i].dot(&images[j]) + basis[j].dot(&images[i]));
-                t[(i, j)] = value;
-                t[(j, i)] = value;
-            }
-        }
-        let (theta, y) = ritz(&t)?;
+        let (theta, y) = ritz(&krylov.projected())?;
         let negative = theta.iter().filter(|&&v| v < -check.negative_tol).count();
         let target = check.lowest.max(negative + 1);
         let want = m.min(target);
@@ -516,8 +627,8 @@ pub(crate) fn certify<S: PointSurface>(
             let mut u = Array1::zeros(n);
             let mut au = Array1::zeros(n);
             for k in 0..m {
-                u.scaled_add(y[(k, c)], &basis[k]);
-                au.scaled_add(y[(k, c)], &images[k]);
+                u.scaled_add(y[(k, c)], &krylov.basis[k]);
+                au.scaled_add(y[(k, c)], &krylov.images[k]);
             }
             let r = au - &(&u * theta[c]);
             residuals.push(r.dot(&r).sqrt());
@@ -526,7 +637,29 @@ pub(crate) fn certify<S: PointSurface>(
         }
         let met = m >= target && residuals[..want].iter().all(|r| *r <= check.residual_tol);
         let full = m >= space.dimension();
-        if met || full || added == 0 || spent >= check.max_actions {
+        let settled = met || full;
+        // The first of the curvatures that decide the count which the error
+        // of the forward differences could carry across the threshold.
+        let doubtful = (0..want.min(negative + 1)).find(|&c| {
+            let rough = krylov.rough_weight(y.column(c));
+            rough > f64::EPSILON && (theta[c] + check.negative_tol).abs() < rough * doubt
+        });
+        if let Some(c) = doubtful
+            && settled
+            && spent < check.max_actions
+        {
+            check.difference = FiniteDifference::Central;
+            check.block = 1;
+            let k = krylov.turn(y.column(c));
+            let v = &krylov.basis[k];
+            let mut image = action(&check, surface, probe.x, probe.gradient, v, &mut calls)?;
+            spent += 1;
+            space.project(&mut image.0);
+            (krylov.images[k], krylov.second_order[k]) = image;
+            remeasured = true;
+            continue;
+        }
+        if settled || stuck || spent >= check.max_actions {
             vectors.truncate(want);
             residuals.truncate(want);
             return Ok(Certificate {
@@ -534,7 +667,7 @@ pub(crate) fn certify<S: PointSurface>(
                     index: negative,
                     curvatures: theta.iter().take(want).copied().collect(),
                     residuals,
-                    converged: met || full,
+                    converged: settled && doubtful.is_none(),
                     evaluations: calls,
                 },
                 vectors,
@@ -939,6 +1072,225 @@ mod tests {
         assert!((push.start[1].abs() - 0.1).abs() < 1e-4, "{}", push.start);
         assert!(push.start[0].abs() < 1e-4 && push.start[2].abs() < 1e-4);
         assert_eq!(push.evaluations, 2);
+    }
+
+    /// `c (x^3 / 3 - x y^2) + (x^2 + y^2)^2 / 4 - s (x^2 + y^2) / 2 + k z^2 / 2`.
+    ///
+    /// At the origin the Hessian is `diag(-s, -s, k)`, and a forward
+    /// difference of displacement `dr` along a direction of the plane is off
+    /// by the length `c dr`.
+    struct Monkey {
+        cubic: f64,
+        shallow: f64,
+        stiff: f64,
+        own_action: bool,
+        calls: AtomicUsize,
+    }
+
+    impl Monkey {
+        fn new(cubic: f64, shallow: f64) -> Self {
+            Self {
+                cubic,
+                shallow,
+                stiff: 4.0,
+                own_action: false,
+                calls: AtomicUsize::new(0),
+            }
+        }
+
+        /// The certificate at the origin and the gradients it took.
+        fn index(&self, check: &SaddleIndexCheck, mode: Option<&Array1<f64>>) -> SaddleIndex {
+            self.calls.store(0, Ordering::Relaxed);
+            let origin = Array1::zeros(3);
+            let mode = mode.map(|m| m.view());
+            let found = saddle_index(check, self, origin.view(), None, mode, &[]).unwrap();
+            assert_eq!(found.evaluations, self.calls.load(Ordering::Relaxed));
+            found
+        }
+    }
+
+    impl PointSurface for Monkey {
+        fn eval(&self, r: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let (x, y, z) = (r[0], r[1], r[2]);
+            let plane = x * x + y * y;
+            let energy = self.cubic * (x * x * x / 3.0 - x * y * y) + plane * plane / 4.0
+                - self.shallow * plane / 2.0
+                + self.stiff * z * z / 2.0;
+            let gradient = array![
+                self.cubic * (x * x - y * y) + (plane - self.shallow) * x,
+                -2.0 * self.cubic * x * y + (plane - self.shallow) * y,
+                self.stiff * z
+            ];
+            Ok((energy, gradient))
+        }
+
+        fn hessian_vector(
+            &self,
+            r: ArrayView1<f64>,
+            v: ArrayView1<f64>,
+        ) -> Result<Option<Array1<f64>>, SaddleError> {
+            assert!(r.iter().all(|c| *c == 0.0), "the origin is the only point");
+            Ok(self.own_action.then(|| {
+                array![
+                    -self.shallow * v[0],
+                    -self.shallow * v[1],
+                    self.stiff * v[2]
+                ]
+            }))
+        }
+    }
+
+    /// Start vectors in the plane of [`Monkey`], none first.
+    fn plane_modes() -> Vec<Option<Array1<f64>>> {
+        let turned = (0..8).map(|k| {
+            let angle = f64::from(k) * std::f64::consts::FRAC_PI_4;
+            Some(array![angle.cos(), angle.sin(), 0.0])
+        });
+        std::iter::once(None).chain(turned).collect()
+    }
+
+    #[test]
+    fn cubic_terms_at_a_flat_point_make_no_negative_mode() {
+        for cubic in [1.0, 100.0] {
+            let surface = Monkey::new(cubic, 0.0);
+            for seed in 0..8 {
+                let check = SaddleIndexCheck::default().with_seed(seed);
+                for mode in plane_modes() {
+                    let found = surface.index(&check, mode.as_ref());
+                    let case = format!("{cubic} {seed} {mode:?}: {found:?}");
+                    assert_eq!(found.index, 0, "{case}");
+                    assert!(found.converged, "{case}");
+                    // What is left is the quartic term, dr^2.
+                    assert!(found.curvatures[0].abs() < 2e-6, "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cubic_terms_hide_no_shallow_pair_of_negative_modes() {
+        // A forward difference is off by 0.1, twenty times the curvature.
+        let surface = Monkey::new(100.0, 0.005);
+        for seed in 0..8 {
+            let check = SaddleIndexCheck::default().with_seed(seed);
+            for mode in plane_modes() {
+                let found = surface.index(&check, mode.as_ref());
+                let case = format!("{seed} {mode:?}: {found:?}");
+                assert_eq!(found.index, 2, "{case}");
+                assert!(found.converged, "{case}");
+                for curvature in &found.curvatures[..2] {
+                    assert!((curvature + 0.005).abs() < 2e-6, "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_curvature_in_doubt_is_measured_again() {
+        let check = SaddleIndexCheck::default();
+        // The gradient and one forward difference for each of the three
+        // coordinates.
+        let forward = 4;
+        // Both negative curvatures and the third one are far from zero.
+        let steep = Monkey::new(1.0, 5.0).index(&check, None);
+        assert_eq!((steep.index, steep.evaluations), (2, forward));
+        // Each mode of the pair takes two gradients.
+        let shallow = Monkey::new(1.0, 0.5).index(&check, None);
+        assert_eq!((shallow.index, shallow.evaluations), (2, forward + 4));
+        // So does the lowest curvature of a minimum.
+        let bowl = Monkey::new(1.0, -0.5).index(&check, None);
+        assert_eq!((bowl.index, bowl.evaluations), (0, forward + 2));
+        let deep = Monkey::new(1.0, -5.0).index(&check, None);
+        assert_eq!((deep.index, deep.evaluations), (0, forward));
+
+        // An action of the surface and a central difference have no error of
+        // first order.
+        let mut own = Monkey::new(100.0, 0.005);
+        own.own_action = true;
+        let found = own.index(&check, None);
+        assert_eq!((found.index, found.evaluations), (2, 1));
+        let central = check.with_difference(FiniteDifference::Central);
+        let found = Monkey::new(100.0, 0.005).index(&central, None);
+        assert_eq!((found.index, found.evaluations), (2, 7));
+    }
+
+    #[test]
+    fn a_count_that_is_not_confirmed_is_not_converged() {
+        // Three actions fill the space, and none is left for the doubt.
+        let check = SaddleIndexCheck::default().with_max_actions(3);
+        let found = Monkey::new(100.0, 0.0).index(&check, None);
+        assert!(!found.converged, "{found:?}");
+        let steep = Monkey::new(1.0, 5.0).index(&check, None);
+        assert!(steep.converged, "{steep:?}");
+    }
+
+    /// `-s q0^2 / 2 + sum_i k_i q_i^2 / 2 + c q0^2 sum_i q_i / 2` for
+    /// `i = 1..n`, in coordinates `q = x - 2 w (w . x)` with the unit vector
+    /// `w` of equal components.
+    ///
+    /// At the origin `q0` is a mode of curvature `-s`. A forward difference
+    /// along it has the image `dr c / 2` along every other mode, which
+    /// tilts the mode and pushes its curvature down.
+    struct Tilted {
+        shallow: f64,
+        cubic: f64,
+        stiff: Vec<f64>,
+    }
+
+    impl Tilted {
+        fn reflect(v: ArrayView1<f64>) -> Array1<f64> {
+            let shift = 2.0 * v.sum() / v.len() as f64;
+            v.mapv(|c| c - shift)
+        }
+    }
+
+    impl PointSurface for Tilted {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            let q = Self::reflect(x);
+            let soft = 0.5 * q[0] * q[0];
+            let mut slope = Array1::zeros(q.len());
+            slope[0] = -self.shallow * q[0];
+            let mut energy = -self.shallow * soft;
+            for (i, &k) in (1..).zip(&self.stiff) {
+                energy += 0.5 * k * q[i] * q[i] + self.cubic * soft * q[i];
+                slope[0] += self.cubic * q[0] * q[i];
+                slope[i] = k * q[i] + self.cubic * soft;
+            }
+            Ok((energy, Self::reflect(slope.view())))
+        }
+    }
+
+    #[test]
+    fn a_mode_tilted_by_cubic_terms_is_measured_again() {
+        let stiff: Vec<f64> = (0..29).map(|i| 0.5 * 1.18_f64.powi(i)).collect();
+        let origin = Array1::zeros(30);
+        let mut mode = Array1::zeros(30);
+        mode[0] = 1.0;
+        let mode = Tilted::reflect(mode.view());
+        for (shallow, index) in [(0.0, 0), (0.02, 1)] {
+            for cubic in [20.0, 400.0] {
+                let surface = Tilted {
+                    shallow,
+                    cubic,
+                    stiff: stiff.clone(),
+                };
+                for seed in 0..8 {
+                    let check = SaddleIndexCheck::default().with_seed(seed);
+                    for hint in [None, Some(mode.view())] {
+                        let found =
+                            saddle_index(&check, &surface, origin.view(), None, hint, &[]).unwrap();
+                        let case = format!("{cubic} {seed} {found:?}");
+                        assert_eq!(found.index, index, "{case}");
+                        assert!(found.converged, "{case}");
+                        assert!(
+                            (found.curvatures[0] + shallow).abs() < check.negative_tol,
+                            "{case}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

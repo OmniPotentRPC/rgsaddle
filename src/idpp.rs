@@ -126,11 +126,9 @@ pub enum IdppWeight {
     /// two atoms meet and keeps them apart.
     #[default]
     Current,
-    /// The interpolated distance, `1 / d_ab^4`: the pair term of the
-    /// linear synchronous transit of Halgren and Lipscomb, Chem. Phys.
-    /// Lett. 49, 225 (1977), doi:10.1016/0009-2614(77)80574-5. The weight
-    /// does not change while an image relaxes and stays finite where two
-    /// atoms meet.
+    /// The interpolated distance, `1 / d_ab^4`. The weight does not
+    /// change while an image relaxes and stays finite where two atoms
+    /// meet.
     Interpolated,
 }
 

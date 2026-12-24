@@ -185,8 +185,11 @@ pub struct IrcReport {
     /// (by default the largest per-atom force magnitude).
     pub max_force: f64,
     /// Arc length of the path so far in the session metric, in sqrt(amu) Angstrom for
-    /// [`IrcSession::new`]. A sphere step adds `dx` ([`IrcKind::Gs2`]: the
-    /// mass-weighted length of the step); a Morokuma step adds its mass-weighted length.
+    /// [`IrcSession::new`]. A step adds the metric length of the displacement that it
+    /// keeps. That is `dx` for a step of [`IrcKind::SellaSphere`] that ends on its
+    /// sphere, less for one that ends inside it, and nothing for a step whose trials
+    /// were all refused. A [`IrcKind::Morokuma`] step adds its corrector without the
+    /// kick, and one that returns to the point before takes that length off again.
     pub arc: f64,
     /// Number of inner trials this move used: up to [`IrcConfig::max_inner`] for a
     /// sphere kind; 0, 1 or 2 for [`IrcKind::Morokuma`], which stops early at a
@@ -605,6 +608,18 @@ impl IrcSession {
         IrcTrust::new(self.d1.clone(), self.sqrtm.clone(), self.radius())
     }
 
+    /// Add the metric length of the displacement from `start` to the arc.
+    ///
+    /// The sphere of [`IrcKind::SellaSphere`] about `start` is held to 1e-8.
+    /// A step that ends on it adds its `radius`, so equal steps add up to a
+    /// multiple of it.
+    fn extend_arc(&mut self, start: &Array1<f64>, radius: f64) -> Result<(), SaddleError> {
+        let length = nrm2(self.metric.multiply_sqrt((&self.x - start).view())?.view());
+        let on_sphere = self.config.kind == IrcKind::SellaSphere && (length - radius).abs() <= 1e-8;
+        self.arc += if on_sphere { radius } else { length };
+        Ok(())
+    }
+
     /// `x_k` less the [`IrcKind::Gs2`] pivot, `(dx / 2) g / |g|` in the
     /// session metric, as a coordinate displacement.
     fn pivot_offset(&self, g: &Array1<f64>) -> Result<Array1<f64>, SaddleError> {
@@ -752,6 +767,7 @@ impl IrcSession {
 
     fn step_sphere<S: PointSurface>(&mut self, surface: &S) -> Result<IrcReport, SaddleError> {
         let kicked = self.first;
+        let radius = self.config.dx;
         let x_from = self.x.clone();
         let d1_kick = self.d1.clone();
         if self.first {
@@ -823,6 +839,7 @@ impl IrcSession {
             {
                 self.d1.fill(0.0);
                 self.last_step = None;
+                self.extend_arc(&x_from, radius)?;
                 return Ok(IrcReport {
                     energy,
                     max_force,
@@ -872,14 +889,7 @@ impl IrcSession {
         self.last_outer = Some(outer);
         self.d1.fill(0.0);
         self.last_step = None;
-        self.arc += match self.config.kind {
-            IrcKind::Gs2 => nrm2(
-                self.metric
-                    .multiply_sqrt((&self.x - &x_from).view())?
-                    .view(),
-            ),
-            _ => self.config.dx,
-        };
+        self.extend_arc(&x_from, radius)?;
         if !rejected {
             self.config.dx = (2.0 * self.config.dx).min(self.dx_target);
         }
@@ -944,6 +954,7 @@ impl IrcSession {
                 require_finite(energy, &g, self.metric.len())?;
                 let max_force = self.force_scalar(g.view());
                 if !self.adaptive || max_force <= self.config.force_tol {
+                    self.arc -= nrm2(self.metric.multiply_sqrt(prev.view())?.view());
                     self.x = reverted;
                     return Ok(IrcReport {
                         energy,
@@ -1757,6 +1768,59 @@ mod tests {
             arc += nrm2(metric.multiply_sqrt((&x - &last).view()).unwrap().view());
             assert_eq!(report.arc, arc);
             last = x;
+        }
+    }
+
+    /// From the saddle of the double well at 0 to its minimum at 1. An atom
+    /// of mass 4 makes every length of the metric twice that of `x`.
+    #[test]
+    fn the_arc_is_the_length_of_the_path_that_is_kept() {
+        let mut mode = Array1::zeros(3);
+        mode[0] = 1.0;
+        for kind in [IrcKind::SellaSphere, IrcKind::Gs2, IrcKind::Morokuma] {
+            let (mut refused, mut returned) = (0, 0);
+            for hundredths in 5..60 {
+                let dx = 0.02 * f64::from(hundredths);
+                let mut irc = IrcSession::new(
+                    IrcConfig::default()
+                        .with_dx(dx)
+                        .with_force_tol(1e-3)
+                        .with_kind(kind),
+                    Array1::zeros(3),
+                    Array1::from(vec![4.0]),
+                    mode.clone(),
+                    IrcDirection::Forward,
+                )
+                .unwrap();
+                // The kick, which the arc of a Morokuma branch leaves out.
+                let start = if kind == IrcKind::Morokuma { dx } else { 0.0 };
+                let (mut last, mut arc) = (start, 0.0);
+                for step in 1..=100 {
+                    let radius = irc.config.dx;
+                    let report = irc.step(&Well).unwrap();
+                    let here = 2.0 * irc.position()[0];
+                    let moved = (here - last).abs();
+                    // Without a trial only the return to the point before moves.
+                    let back = report.inner_steps == 0 && moved > 0.0;
+                    refused += usize::from(irc.config.dx < radius);
+                    returned += usize::from(back);
+                    let grown = report.arc - arc;
+                    let expected = if back { -moved } else { moved };
+                    assert!(
+                        (grown - expected).abs() <= 1e-8,
+                        "{kind:?} dx {dx} step {step}: arc {grown} for {expected}"
+                    );
+                    (last, arc) = (here, report.arc);
+                    if report.at_minimum {
+                        break;
+                    }
+                }
+            }
+            if kind == IrcKind::Morokuma {
+                assert!(returned > 0, "no step went back");
+            } else {
+                assert!(refused > 0, "{kind:?}: no trial was refused");
+            }
         }
     }
 

@@ -38,7 +38,7 @@ A host builds a band, steps until the projected force is under `force_tol`, and 
 ## 1. Depend on the published crate
 ```toml
 [dependencies]
-rgsaddle = "3.0.0"
+rgsaddle = "3.1.0"
 ndarray = "0.17"
 ```
 
@@ -277,7 +277,7 @@ The table below lists the main types.
 | `ZoomConfig`                   | The nudged elastic band (NEB) zoom, Zoom-NEB, on `BandConfig::zoom`. Non-exhaustive, off unless set. Recommended settings for a band that opts in are the defaults: `alpha` 0.5, `offset` 1, `stability` 5, cubic placement, and `after` 0. An `after` of 0 zooms once the largest per-image force, measured by the session's convergence norm, is below twice `force_tol`. The window always reaches both neighbours of the climbing image. The min-mode refinement waits for the zoom decision. Plain climbing image NEB (CI-NEB) on the 51 benchmark pairs of the 38-atom Lennard-Jones cluster (LJ38) converged 20 pairs with the zoom on and 21 without it. It used more force calls on 10 of the 17 pairs that converged both ways. With the default min-mode refinement on, one LJ38 pair ran to the 250000 call cap. On Müller-Brown at 13 images with FIRE and `max_move` 0.05, plain CI-NEB took 30593 force calls with the zoom and 31308 without it. With L-BFGS of memory 100 and climbing from half the first force, the zoom does not help on Müller-Brown: the band took 6503 force calls with it and 3280 without it. The zoom is an opt-in, not a general default. |
 | `BandSurface`                  | Host potential on a band (energies + gradients per image)                                                          |
 | `BandReport`                   | `status`, `max_force`, `ci_index`, `iteration`, `surface_rows`, `curvature` (refinement steps only), `saddle_index` (converged steps) |
-| `SaddleIndexCheck`             | The saddle-index check of a converged band, min-mode or OCI-NEB search, on `BandConfig::saddle_check` and `MinModeConfig::saddle_check`, on by default. Non-exhaustive. Block 2, lowest 4, residual 1e-2, curvature threshold -1e-3, 100 forward actions of 1e-3. `escape` takes a `SaddleEscape` (push 0.1, two attempts) |
+| `SaddleIndexCheck`             | The saddle-index check of a converged band, min-mode or OCI-NEB search, on `BandConfig::saddle_check` and `MinModeConfig::saddle_check`, on by default. Non-exhaustive. Block 2, lowest 4, residual 1e-2, curvature threshold -1e-3, 100 forward actions of 1e-3, with a central one where the forward error leaves the count in doubt. `escape` takes a `SaddleEscape` (push 0.1, two attempts) |
 | `SaddleIndex`                  | `index`, ascending `curvatures` and their `residuals`, `converged`, `evaluations`. `saddle_index` certifies one point on a `PointSurface` |
 | `MinModeSession`               | Dimer or Lanczos lowest-mode search, same stepping contract; `set_position`, `set_mode`, `estimate_mode` for reuse; `set_torque_window` sets the dimer and Lanczos torque window apart from `rotation_tol`; `set_rotation_stop_length` turns on the curvature-aware rotation stop; `set_artn` enables or disables the ART nouveau protocol |
 | `SoftModeDirectionPlan`        | Soft-mode-subspace-first direction seeding (`soft_mode_then_full_directions`, `spectral_gap_rank`). Recovers a sparse Hessian at a minimum, selects the soft-subspace rank `k` from the largest spectral gap, and emits `2 * phase_count` unit directions |
@@ -352,7 +352,7 @@ Every public module exported by `src/lib.rs`, with its public types, free functi
 | `constraints` | Types: `Constraints`, `Equality`, `InternalCounts` |
 | `covalent` | Functions: `atomic_number`, `covalent_radius`, `element_symbol`. Constants: `CORDERO_2008_PM`, `LAST_CORDERO_Z` |
 | `direction_cover` | Types: `ArmFailure`, `ArmId`, `ArmOutcome`, `ArmPolicy`, `ArmRecord`, `ArmSuggestion`, `ArmTrial`, `AtomCoverage`, `CoverBudget`, `CoverageReport`, `DirectionCover`, `DirectionCoverConfig`, `ProductState`, `SaddleEntry`. Functions: `covering_radius_s2`, `sphere_cover` |
-| `edge` | Types: `ChargedEvaluations`, `EdgeFailure`, `EdgeRecord`, `EdgeRequest`, `EdgeStage`, `EdgeStart`, `EdgeStatus`, `EndRole`, `KnownMinimum`, `ReactionCoordinate`. Functions: `default_same_minimum`, `edge`, `edge_with_quench`. Constants: `DEFAULT_PATH_STEPS`, `EDGE_FORMAT`. See [the edge of a saddle](howto/irc.html) |
+| `edge` | Types: `ChargedEvaluations`, `EdgeFailure`, `EdgeRecord`, `EdgeRequest`, `EdgeStage`, `EdgeStart`, `EdgeStatus`, `EndRole`, `HessianSource`, `KnownMinimum`, `ReactionCoordinate`. Functions: `default_same_minimum`, `edge`, `edge_with_quench`. Constants: `DEFAULT_PATH_STEPS`, `EDGE_FORMAT`. See [the edge of a saddle](howto/irc.html) |
 | `eigensolve` | Types: `EigenDevice`, `ExpandKind`, `RitzDecomposition`. Functions: `dense_logabsdet`, `eigh_on`, `exact_eigh`, `exact_eigvalsh`, `expand`, `faer_eigh`, `lowest_on`, `rayleigh_ritz`, `rayleigh_ritz_iter`, `relative_zero_tolerance`, `solve_dense`, `solve_dense_matrix`, `spd_logdet` |
 | `elastic` | Types: `ElasticMultipole`, `LocalField`, `Octupole`, `Quadrupole`, `StrainGradient`. Functions: `quadrupole_energy` |
 | `elastic_dipole` | Types: `AnisotropicGreen`, `AnisotropicGreenConfig`, `CorrectedEnergy`, `CorrectedRate`, `DefectDipole`, `ElasticConstants`, `ElasticCorrection`, `ElasticPairState`, `ElasticRate`, `GreenSecondDerivative`, `InteractionEstimate`, `PeriodicElastic`, `PeriodicElasticConfig`, `Tensor4` |
@@ -449,7 +449,8 @@ Every public configuration struct, its public fields, and the corresponding chai
 | `CrystalSymmetryOperation` | `centre` (`with_centre`), `permutation` (`with_permutation`), `rotation` (`with_rotation`), `translation` (`with_translation`) |
 | `CurvatureBound` | `fraction` (`with_fraction`), `lambda0` (`with_lambda0`), `slope` (`with_slope`) |
 | `DirectionCoverConfig` | `art` (`with_art`), `art_max_steps` (`with_art_max_steps`), `batch` (`with_batch`), `cell` (`with_cell`), `cover_points` (`with_cover_points`), `cover_sweeps` (`with_cover_sweeps`), `ei_margin` (`with_ei_margin`), `kick_radius` (`with_kick_radius`), `kick_width` (`with_kick_width`), `length_scale` (`with_length_scale`), `minimum_energy_tol` (`with_minimum_energy_tol`), `minimum_rmsd_tol` (`with_minimum_rmsd_tol`), `policy` (`with_policy`), `saddle_energy_tol` (`with_saddle_energy_tol`), `saddle_rmsd_tol` (`with_saddle_rmsd_tol`) |
-| `EdgeRequest` | `connect` (`with_connect`), `frozen` (`with_frozen`), `irc` (`with_irc`), `known` (`with_known`), `masses` (`with_masses`), `path_steps` (`with_path_steps`), `pbc` (`with_pbc`), `quench` (`with_quench`), `saddle_check` (`with_saddle_check`), `start` (`EdgeRequest::saddle`, `EdgeRequest::minima`) |
+| `EdgeRecord` | `saddle_hessian`, `end_hessians` (`with_hessians`) |
+| `EdgeRequest` | `connect` (`with_connect`), `frozen` (`with_frozen`), `irc` (`with_irc`), `known` (`with_known`), `masses` (`with_masses`), `path_steps` (`with_path_steps`), `pbc` (`with_pbc`), `quench` (`with_quench`), `saddle_check` (`with_saddle_check`), `saddle_hessian` (`with_saddle_hessian`), `start` (`EdgeRequest::saddle`, `EdgeRequest::minima`) |
 | `ExpBandPrecon` | `a` (`with_a`), `c_stab` (`with_c_stab`), `mu` (`with_mu`), `r_cut_factor` (`with_r_cut_factor`) |
 | `FmmSolver` | `green` (`with_green`), `leaf` (`with_leaf`), `theta` (`with_theta`) |
 | `ForceMatchOpts` | `bond_scale` (`with_bond_scale`), `kinds` (`with_kinds`), `rcut_factor` (`with_rcut_factor`), `tvecs` (`with_tvecs`) |
@@ -791,7 +792,13 @@ Block Lanczos with full reorthogonalization grows a Krylov space from the search
 The Ritz values bound the eigenvalues of the symmetrized operator from above, one by one, so the count of negative Ritz values never exceeds its index.
 A small residual puts each listed Ritz value within that residual of an eigenvalue; the pseudo-random start makes a missed lower eigenvalue unlikely, not impossible.
 The random vectors matter: a space grown from a symmetric mode alone stays symmetric and never sees the modes that break the symmetry.
-On the 84 free coordinates of the slab in `howto/band`, the certificate of the index-3 point took 58 to 60 actions and that of the index-1 saddle 70, where a central-difference Hessian takes 168 gradients.
+A forward difference of displacement `dr` along a unit vector \(v\) is off by \(\tfrac{1}{2}\,dr\,T[v, v]\), with \(T\) the third derivative, so a flat mode can come out negative and a shallow negative one positive.
+Every negative curvature and the first non-negative one decide the count.
+Each of them is measured again with a central difference, two gradients, when it lies within 1000 times the larger of `negative_tol` and `dr` of the threshold.
+At the defaults that is 1 eV/Å^2, the error that a third derivative of 2000 eV/Å^3 leaves; a triple bond reaches a quarter of it where its curvature passes zero.
+The space then grows by central differences, until the pairs meet their residual again.
+A negative mode that the error lifts above the first non-negative curvature stays unseen; central differences throughout, or a surface with its own Hessian action, have no error of first order.
+On the 84 free coordinates of the slab in `howto/band`, the certificate of the index-3 point takes 62 to 68 gradients with three curvatures measured again, and that of the index-1 saddle 72 to 76 with two, where a central-difference Hessian takes 168.
 The escape follows Yin, Wang, Chen, Zhang, and Zhang, Phys. Rev. Lett. 124, 090601 (2020), doi:10.1103/PhysRevLett.124.090601: from an index-k saddle, a push along unstable directions leads to saddles of lower index, and the restarted search maximizes along the kept mode only, the index-1 case of Yin, Zhang, and Zhang, SIAM J. Sci. Comput. 41, A3576 (2019), doi:10.1137/19M1253356.
 
 ## Steppers
@@ -1274,6 +1281,7 @@ One action costs one gradient, as a dimer rotation with an extrapolated gradient
 The Krylov space starts from `block` (2) vectors, the band tangent or the refinement's mode and pseudo-random ones from `seed`, so a mode that a symmetric band never sees still enters it.
 Each expansion adds the residuals of the lowest Ritz pairs, reorthogonalized in full, until the `lowest` (4) lowest curvatures and the first non-negative one past every negative one meet the Ritz residual `residual_tol` (1e-2), the space fills the free coordinates, or `max_actions` (100) run out.
 The Ritz values are those of the symmetrized finite-difference Hessian on the space, so by Cauchy interlacing the count of those under `-negative_tol` (1e-3) never exceeds that operator's index.
+A curvature that decides the count, every negative one and the first that is not, is measured again with a central difference where the error of the forward one could change its side of the threshold, two evaluations each (`explanation`).
 
 `BandReport::saddle_index` carries the `SaddleIndex` of the converged step: `index`, the `curvatures` in ascending order with their `residuals`, `converged`, and `evaluations`.
 Those evaluations count in the step's `surface_rows` as well, `BandSession::saddle_evaluations` sums them with the escape's over the session, and `BandSession::saddle_index` returns the certificate while the climbing image stays where it was certified.
@@ -1294,11 +1302,11 @@ On the slab of `tests/band_fixed_atoms.rs` the band and its start map onto thems
 At `force_tol` 1e-4 FIRE with and without the refinement, L-BFGS, and FIRE and ODE12r with the exponential metric stop at -50.6503755.
 A central-difference Hessian on the 84 free coordinates there has the eigenvalues -1.3788, -0.1643 and -0.0592, then 0.0379.
 The lowest is even under the mirror and carries the hop; the other two are odd, so the symmetric band never feels them, and 82% and 62% of their weight sits on the top substrate layer.
-At `force_tol` 1e-3 the check reports index 3 for FIRE, L-BFGS, quick-min, ODE12r and the trust-region band in 58 to 60 image evaluations, with the curvatures -1.3798, -0.1640, -0.0590 and 0.0379 for FIRE, which takes 141 force rows with the check and 81 without it.
-With the escape, FIRE at `force_tol` 1e-4 pushes once and converges at -50.6761677129, index 1, curvature -0.9133, the image 0.559 Å off the mirror.
-It takes 264 force rows: the 153 of the run without the escape, 5 for the push, 36 for the climb and 70 for the second certificate.
-ODE12r with the exponential metric reaches -50.6761677247 the same way in 214 rows.
-At `force_tol` 1e-3 the escape reaches the first-order saddle from FIRE, L-BFGS, quick-min, ODE12r, the trust-region band, FIRE with the metric and plain CI-NEB, in 198 to 510 force rows.
+At `force_tol` 1e-3 the check reports index 3 for FIRE, L-BFGS, quick-min, ODE12r and the trust-region band in 64 to 68 image evaluations, with the curvatures -1.3766, -0.1644, -0.0596 and 0.0376 for FIRE, which takes 145 force rows with the check and 77 without it.
+With the escape, FIRE at `force_tol` 1e-4 pushes once and converges at -50.6761677108, index 1, curvature -0.9133, the image 0.559 Å off the mirror.
+It takes 273 force rows: the 158 of the run without the escape, 5 for the push, 36 for the climb and 74 for the second certificate.
+ODE12r with the exponential metric reaches -50.6761677123 the same way in 223 rows.
+At `force_tol` 1e-3 the escape reaches the first-order saddle from FIRE, L-BFGS, quick-min, ODE12r, the trust-region band, FIRE with the metric and plain CI-NEB, in 210 to 517 force rows.
 
 ## Image threads and repeated evaluations
 `BandSession::set_image_threads(threads)` evaluates the band on a pool
@@ -1461,7 +1469,7 @@ assert_eq!(force, vec![[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]]);
 
 ## Double-ended connect and stabilized quasi-Newton (SQNM)
 
-`connect` (`ConnectConfig`, `ConnectReport`, `ConnectProfile`) runs a double-ended saddle search between two endpoint geometries. It first relaxes an IDPP initial path (Smidstrup, Pedersen, Stokbro, and Jónsson, J. Chem. Phys. 140, 214106 (2014), doi:10.1063/1.4878664 [smidstrupImprovedInitialGuess2014]) with the pair weight of the linear synchronous transit, `IdppWeight::Interpolated` (Halgren and Lipscomb, Chem. Phys. Lett. 49, 225 (1977), doi:10.1016/0009-2614(77)80574-5 [halgrenSynchronoustransitMethodDetermining1977]), or builds the path of `ConnectConfig::path_initializer`, and launches a Lanczos minimum-mode climb from the highest interior image along the improved tangent (Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063 [goswamiEnhancedClimbingImage2026]; Olsen, Kroes, Henkelman, Arnaldsson, and Jónsson, J. Chem. Phys. 121, 9776 (2004), doi:10.1063/1.1809574 [olsenComparisonMethodsFinding2004]). When that climb does not settle on an index-1 saddle, `connect` falls back to the COMPASS two-image constrained walk of Sommer-Jörgensen and Goedecker, J. Chem. Phys. 160, 064110 (2024), doi:10.1063/5.0186903 [sommerJorgensenCompass2024], driven by `rgmin::Sqnm`, the stabilized quasi-Newton method (SQNM) of Schaefer, Ghasemi, Roy, and Goedecker, J. Chem. Phys. 142, 034112 (2015), doi:10.1063/1.4905665 [schaeferStabilizedQuasiNewton2015], with node quenching after splits as in Carr, Trygubenko, and Wales, J. Chem. Phys. 122, 234903 (2005), doi:10.1063/1.1931587 [carrFindingPathways2005].
+`connect` (`ConnectConfig`, `ConnectReport`, `ConnectProfile`) runs a double-ended saddle search between two endpoint geometries. It first relaxes an IDPP initial path (Smidstrup, Pedersen, Stokbro, and Jónsson, J. Chem. Phys. 140, 214106 (2014), doi:10.1063/1.4878664 [smidstrupImprovedInitialGuess2014]) that weighs each pair by the inverse fourth power of its interpolated distance (`IdppWeight::Interpolated`), or builds the path of `ConnectConfig::path_initializer`, and launches a Lanczos minimum-mode climb from the highest interior image along the improved tangent (Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063 [goswamiEnhancedClimbingImage2026]; Olsen, Kroes, Henkelman, Arnaldsson, and Jónsson, J. Chem. Phys. 121, 9776 (2004), doi:10.1063/1.1809574 [olsenComparisonMethodsFinding2004]). When that climb does not settle on an index-1 saddle, `connect` falls back to the COMPASS two-image constrained walk of Sommer-Jörgensen and Goedecker, J. Chem. Phys. 160, 064110 (2024), doi:10.1063/5.0186903 [sommerJorgensenCompass2024], driven by `rgmin::Sqnm`, the stabilized quasi-Newton method (SQNM) of Schaefer, Ghasemi, Roy, and Goedecker, J. Chem. Phys. 142, 034112 (2015), doi:10.1063/1.4905665 [schaeferStabilizedQuasiNewton2015], with node quenching after splits as in Carr, Trygubenko, and Wales, J. Chem. Phys. 122, 234903 (2005), doi:10.1063/1.1931587 [carrFindingPathways2005].
 
 ```rust
 use rgsaddle::{ConnectConfig, connect};
@@ -1574,8 +1582,8 @@ own ends.
 when a window no longer has those images at its ends, and AutoNEB
 copies those two energies onto the window before the window is built.
 `EnergyReference` still chooses the higher or the lower of that pair.
-The highest interior image and each segment's higher image stay
-images of the window.
+The highest image and each segment's higher image stay images of the
+window, its end images included.
 An insertion therefore gets constants from the new images, not a
 copy of the cut segment.
 The energy-weighted rule is that of Henkelman, Uberuaga and Jonsson,
@@ -1663,6 +1671,7 @@ The reported force norm must satisfy the selected `ForceGate`, and the estimated
 
 `MinModeConfig::saddle_check` holds a `SaddleIndexCheck`, on by default.
 At the first converged step at a position the session estimates the lowest curvatures there by block Lanczos on forward-difference Hessian actions, one gradient each, seeded with its own mode and pseudo-random vectors, off the directions that `PointSurface::excluded_modes` names; `index` counts those under `-negative_tol` (1e-3).
+A curvature that decides the count is measured again with a central difference where the error of the forward one could change its side of that threshold.
 The controls and the method are those of the band's check in `howto/band`.
 A coordinate that is zero in the gradient and stays zero under one forward action along all such coordinates is left out as well, so a host that zeroes the force on the atoms it holds needs no exclusion for them.
 `MinModeReport::saddle_index` carries the result and its evaluations count in `MinModeReport::evaluations`; `MinModeSession::saddle_index` returns it while the session stays at that position, and `saddle_evaluations` and `saddle_escapes` sum the session's.
@@ -1675,8 +1684,9 @@ That is the downward search of Yin, Wang, Chen, Zhang, and Zhang, Phys. Rev. Let
 The step that pushes reports `Running` with the index it left; a later attempt pushes twice as far, and after `max_attempts` (2) the session reports the index it has.
 `set_position` to a new point, `reset` and `set_saddle_check` start the attempts again.
 
-On the frozen-layer Morse slab of `tests/band_fixed_atoms.rs`, Lanczos started on the stationary point of index 3 that the symmetric band converges to, with the band tangent as its mode and `force_tol` 1e-4, certifies index 3, pushes once, and converges on the first-order saddle at -50.6761672669 with index 1, in 1292 evaluations, 126 of them for the two certificates and the push.
-At `force_tol` 1e-3 the dimer and Lanczos both stop after two pushes at index 2, near -50.67580, with curvatures -1.147 and -0.0076: the force falls under the tolerance on that soft second mode before the search leaves it.
+On the frozen-layer Morse slab of `tests/band_fixed_atoms.rs`, Lanczos started on the stationary point of index 3 that the symmetric band converges to, with the band tangent as its mode and `force_tol` 1e-4, certifies index 3, pushes once, and converges on the first-order saddle at -50.6761673034 with index 1, in 1415 evaluations, 144 of them for the two certificates and the push.
+At `force_tol` 1e-3 Lanczos stops after two pushes at index 2, at -50.6758189 with the curvatures -1.145 and -0.0078: the force falls under the tolerance on that soft second mode before the search leaves it.
+The dimer takes two pushes as well and stops at index 1, at -50.6760992.
 The band's escape, whose climb steps on a quasi-Newton model, reaches the first-order saddle at 1e-3 from the same band (`howto/band`).
 
 ### Sweep every Hessian mode of a minimum
@@ -3360,6 +3370,7 @@ fn main() -> Result<(), SaddleError> {
 ```
 
 `set_direction` restores the saddle and reverses the launch. `reset` clears the approximation at a surface change. A sphere step rejects an energy increase above its specified numerical threshold and reduces the radius.
+The report's `arc` grows by the displacement that a step keeps, so a step whose trials were all refused leaves it as it is.
 Each later step without a rejection doubles the radius back up to the requested one.
 `set_direction` starts each branch at the requested radius.
 
@@ -3393,9 +3404,11 @@ Select `L2Norm` or `LinfNorm` for a generic vector packing. `MaxForceOnAtom` gro
 ## Keep the edge of a saddle in one record
 
 `edge` runs the whole descent from a saddle.
-It counts the negative curvatures, follows both branches, relaxes both ends with L-BFGS and returns one `EdgeRecord`.
+It counts the negative curvatures, follows both branches, relaxes both ends with L-BFGS, counts the negative curvatures of the ends and returns one `EdgeRecord`.
 The record holds the stationary points with the settings of the solver that found them, the two barriers, the path with its arc length, and the surface evaluations of the search, the path and the relaxation.
-It also says what each end is: a minimum the caller knows, a new one, the same minimum twice, or none.
+It also says what each end is: a minimum the caller knows, a new one, the same minimum twice, or no minimum.
+An end is no minimum when its relaxation did not converge, `EndRole::NotConverged`, or when it converged on a point with a negative curvature, `EndRole::NegativeCurvature`.
+A path along a symmetric ridge ends on such a point, and a relaxation stays on the saddle where its forces already meet the tolerance.
 
 ```rust
 use ndarray::{Array1, ArrayView1, array};
@@ -3437,6 +3450,18 @@ An `EdgeRequest` starts from a saddle, or from two minima between which `connect
 With `with_masses` the path is the steepest descent in mass-weighted coordinates, and without masses every coordinate has unit weight.
 The two paths can end in different minima, so a search over atoms needs the masses.
 `with_frozen` holds coordinates in every stage.
+
+`with_saddle_check` sets how the curvatures are counted, with a `SaddleIndexCheck` as for a band.
+An action of the Hessian takes one gradient with forward differences and two with central ones, and none when the surface has its own `hessian_vector`.
+On a slab with 84 free coordinates the default settings took 72 gradients for the count at the saddle, 196 for both branches, 95 for both relaxations, and 40 and 42 for the counts at the ends.
+Four atoms in vacuum with central differences took 17, 40, 176, and 12 for each end.
+
+The count of a saddle that brings one along is made again.
+`with_saddle_hessian` keeps the one it has and says where it came from, `HessianSource::Analytic` for second derivatives or `HessianSource::Difference` with the formula and the displacement.
+The record has the source of every count in `saddle_hessian` and `end_hessians`.
+
+Where a relaxation leaves a force, the turns of a free structure have a curvature of that force over the distance from the centre.
+A negative one that a turn explains is not counted, and the `sign_bound` of the count is then twice its size.
 
 `edge_with_quench` takes the relaxation as a function that returns a `StationaryPoint`, for another method or another stop.
 `EdgeRecord::new` builds the record of stages that the caller ran itself.
@@ -3480,7 +3505,9 @@ The minimizer is L-BFGS with a strong Wolfe line search in the staging variables
 
 \[ x_i = \frac{x_0 + i\, x_{i+1}}{i + 1} + \sqrt{\frac{i}{N (i + 1)}}\; y_i . \]
 
-On a flat chart \(E = |x_N - x_0|^2 / 2 + |y|^2 / 2\), so one step reaches the straight line for any number of images.
+On a flat chart \(E = |x_N - x_0|^2 / 2 + |y|^2 / 2\), so a step of steepest descent from \(y\) ends at \(y = 0\), the straight line, for any number of images.
+A `max_move` of \(m\) caps a step at \(|\Delta y| = 2 m\), which moves no image farther than \(m\).
+One step reaches the line when \(|y| \le 2 m\), and a longer way takes \(|y| / (2 m)\) steps, rounded up.
 Each accepted step lowers the energy.
 `grad_tol` applies to \(|\partial E / \partial y|\). On a flat chart every image is then within half of `grad_tol` of its place.
 
@@ -3846,6 +3873,62 @@ trajectory adapters in `rgsaddle.adapters` (`BandFrames`, `from_ase`,
 `readcon` `.con` trajectories, and `chemfiles` formats while keeping
 `import rgsaddle` NumPy-only.
 
+## Two reactions of the Baker set
+
+`bench/descriptor-band/baker_gfn2.py` compares the descriptor band with the
+climbing-image band of `rgsaddle.Band` on two reactions of the set of Baker and
+Chan [bakerLocationTransitionStates1996].
+HNC + H2 to H2CNH has five atoms, and the Claisen rearrangement of allyl vinyl
+ether has fourteen.
+The surface is GFN2-xTB [bannwarthGFN2xTBAccurateBroadly2019]
+through tblite 0.8.0.
+
+Both ends are relaxed to a largest force of 0.01 eV/Å.
+Both bands start from the path of `idpp_path`, with 7 and with 15 images, and
+stop at a force of 0.05 eV/Å or after 500 steps.
+The descriptor is `morse_pair` with its default settings.
+A dimer search with a force tolerance of 0.01 eV/Å then starts at the climbing
+image, along the chord between its neighbours.
+At the last point of the search the script takes the Hessian by central
+differences, projects the translations and rotations out and counts the negative
+eigenvalues.
+
+A row is one energy and gradient of one image.
+The energies of the climbing image and of the saddle are in eV above the
+reactant, and the lowest eigenvalue is in eV/Å^2.
+
+| reaction | band           | images |        band rows | climbing image | dimer rows | saddle | negative | lowest |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| HNC + H2 | descriptor     |      7 |              702 |          1.072 |         36 |  1.072 |        1 | -11.56 |
+| HNC + H2 | climbing image |      7 |              881 |          1.072 |         18 |  1.072 |        1 | -11.54 |
+| HNC + H2 | descriptor     |     15 |             4019 |          1.415 |         20 |  1.415 |        1 |  -9.33 |
+| HNC + H2 | climbing image |     15 |             3053 |          1.072 |         19 |  1.072 |        1 | -11.58 |
+| Claisen  | descriptor     |      7 |              527 |          0.858 |         62 |  0.857 |        1 |  -9.88 |
+| Claisen  | climbing image |      7 |              768 |          0.184 |        157 |  0.857 |        1 |  -9.87 |
+| Claisen  | descriptor     |     15 |             1744 |          0.857 |         50 |  0.857 |        1 |  -9.88 |
+| Claisen  | climbing image |     15 | 7126 (500 steps) |          4.377 |       2095 | 10.609 |       10 |  -0.04 |
+
+On the Claisen rearrangement the descriptor band finds the barrier with both
+image counts.
+The climbing-image band with 7 images meets its force tolerance beside the
+barrier.
+Its climbing image lies at 0.184 eV, where every eigenvalue is positive, and the
+dimer search climbs from there to the same saddle.
+With 15 images it does not meet the tolerance in 500 steps, and the search from
+its climbing image ends at a point that is not a saddle of index one.
+On HNC + H2 the descriptor band with 15 images ends at another saddle of index
+one, 0.343 eV higher.
+
+A band that meets its force tolerance can therefore stop beside the barrier or
+on a higher one.
+The search from the climbing image and the eigenvalues at its end tell the cases
+apart.
+The command, from the repository root, is
+
+```sh
+OMP_NUM_THREADS=1 uv run --script --with-editable . bench/descriptor-band/baker_gfn2.py
+```
+
 # Choose a path initializer (`docs/orgmode/howto/path-initialization.org`)
 
 > Choosing linear, IDPP, or TRICS path initializers across NEB, AutoNEB, and C
@@ -3867,11 +3950,9 @@ distance in the image (Smidstrup, Pedersen, Stokbro, and Jónsson, J. Chem.
 Phys. 140, 214106 (2014), doi:10.1063/1.4878664
 [smidstrupImprovedInitialGuess2014]).  That weight grows without
 bound as two atoms meet and keeps them apart.
-`IdppWeight::Interpolated` takes the interpolated distance, the pair term of
-the linear synchronous transit (Halgren and Lipscomb, Chem. Phys. Lett. 49, 225
-(1977), doi:10.1016/0009-2614(77)80574-5
-[halgrenSynchronoustransitMethodDetermining1977]).  That weight
-stays constant while an image relaxes, and `connect` starts from it.
+`IdppWeight::Interpolated` takes the interpolated distance.  That weight stays
+constant while an image relaxes and finite where two atoms meet, and `connect`
+starts from it.
 
 TRICS refines a seed path.  `TricsSeed::Linear` is the default.
 `TricsSeed::Idpp` first creates an IDPP path and then applies the TRICS
@@ -3956,6 +4037,10 @@ CMAKE_POLICY_VERSION_MINIMUM=3.5 cargo build --locked --features chemfiles
 `include/rgsaddle.h` declares the C application binary interface (ABI), major 2, minor 78. It preserves the main band, minimum-mode and index-1 layouts and adds intrinsic reaction coordinate (IRC), Sella, constraint and geometry controls. Include this header rather than duplicating its structures. Check `rgsaddle_abi_stamp` before constructing a session. A meson project takes the headers from the top-level `meson.build`; see [the meson how-to](meson.html).
 
 A surface callback returns `rgsaddle_status_t` and receives one `rgsaddle_surface_request_t`. Positions and gradients are image-major Cartesian triples. The host supplies the energy and gradient arrays for every requested image; the library performs no Message Passing Interface (MPI) communication.
+A callback must not let a C++ exception, a `longjmp` or a Rust panic leave it, because nothing may unwind through the library.
+Keep a C++ exception behind the `user` pointer, return `RGSADDLE_SURFACE_FAILED`, and rethrow it once the call has returned; `rgsaddle::Stencil` of `include/rgsaddle/stencil.hpp` does this for its callback.
+A panic in a callback written in Rust ends the process.
+
 From ABI minor 42, `RGSADDLE_NOT_EQUILIBRATED` and `RGSADDLE_INSUFFICIENT_EFFECTIVE_SAMPLES` report constrained-ensemble tails that fail the drift or effective-sample guards.
 
 `rgsaddle_halve_raised_energy` and `rgsaddle_trust_update` (ABI minor 36) are the two decisions a host can take from energies it already holds. The first compares a trial energy with the energy before the step and returns the step length, halved when the trial is more than 1e-4 higher. The second updates a trust radius from a predicted energy change and the change that occurred, using the Sella schedule; a prediction below 1e-14 in absolute value leaves the radius as it was. Neither call evaluates a surface.
@@ -4140,8 +4225,8 @@ That pair is the energy-weighted rule of Henkelman, Uberuaga and
 Jonsson, J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672, with
 `E_ref` the higher-energy endpoint, max(E_0, E_n).
 `reference` still chooses the higher or the lower of that pair.
-The highest interior image and each segment's higher image still come
-from the energy array.
+The highest image and each segment's higher image still come from the
+energy array, its end images included.
 A non-finite reactant or product returns `RGSADDLE_NON_FINITE`.
 The Rust function is `energy_weighted_constants_from_ends`, and
 `EnergyEnds::at_path` names that pair.

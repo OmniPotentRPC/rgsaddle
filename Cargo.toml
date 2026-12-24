@@ -1,6 +1,6 @@
 [package]
 name = "rgsaddle"
-version = "3.0.0"
+version = "3.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
@@ -128,8 +128,8 @@ opt-level = 3
 opt-level = 3
 
 # colour_block_recovery_of_a_small_vacancy_is_bounded searches the pairs of
-# 6911 atoms 846 times and has a limit of 60 seconds. The recovery took 93
-# and 95 seconds with this crate at opt-level 0, 9 and 10 at opt-level 3.
+# 6911 atoms 846 times. The recovery took 93 and 95 seconds with this crate
+# at opt-level 0, 9 and 10 at opt-level 3.
 [profile.dev.package.linkcell]
 opt-level = 3
 
