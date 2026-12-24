@@ -1,5 +1,7 @@
 # /// script
-# requires-python = ">=3.10"
+# # tblite 0.8.0 has wheels up to Python 3.14. A newer interpreter would build
+# # its Fortran sources.
+# requires-python = ">=3.10,<3.15"
 # dependencies = [
 #   "ase==3.29.0",
 #   "numpy>=1.24",
