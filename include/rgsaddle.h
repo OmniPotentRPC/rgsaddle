@@ -14,6 +14,13 @@
  * surface callback takes one request struct so its contract can grow
  * without a new symbol.
  *
+ * A callback reports a failure through the status it returns. It must
+ * not let a C++ exception or a longjmp leave it: nothing may unwind
+ * through the library. Keep the exception behind the user pointer,
+ * return RGSADDLE_SURFACE_FAILED, and rethrow it once the call has
+ * returned, as rgsaddle/stencil.hpp does. A panic in a callback written
+ * in Rust ends the process.
+ *
  * Units are the caller's; the sessions are unit-agnostic. Positions
  * are unwrapped Cartesian, image-major (image stride 3 * n_atoms).
  */
