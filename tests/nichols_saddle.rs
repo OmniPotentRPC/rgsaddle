@@ -91,7 +91,7 @@ fn the_spectrum_of_a_hessian_does_not_depend_on_its_unit() {
 #[test]
 fn nichols_on_a_supplied_spectrum_matches_ipi() {
     // Same mixed Hessian, with the spectrum i-PI's eigh produced, so
-    // the comparison does not depend on the Jacobi ordering.
+    // the comparison does not depend on the solver of this crate.
     let evals = array![-0.44624294225856376, 1.5462429422585637];
     let evecs = array![
         [0.15234391170286127, -0.9883275431591851],
