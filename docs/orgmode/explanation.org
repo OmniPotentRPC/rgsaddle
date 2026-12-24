@@ -74,6 +74,12 @@ Block Lanczos with full reorthogonalization grows a Krylov space from the search
 The Ritz values bound the eigenvalues of the symmetrized operator from above, one by one, so the count of negative Ritz values never exceeds its index.
 A small residual puts each listed Ritz value within that residual of an eigenvalue; the pseudo-random start makes a missed lower eigenvalue unlikely, not impossible.
 The random vectors matter: a space grown from a symmetric mode alone stays symmetric and never sees the modes that break the symmetry.
+A forward difference of displacement =dr= along a unit vector \(v\) is off by \(\tfrac{1}{2}\,dr\,T[v, v]\), with \(T\) the third derivative, so a flat mode can come out negative and a shallow negative one positive.
+Every negative curvature and the first non-negative one decide the count.
+Each of them is measured again with a central difference, two gradients, when it lies within 1000 times the larger of =negative_tol= and =dr= of the threshold.
+At the defaults that is 1 eV/Å^2, the error that a third derivative of 2000 eV/Å^3 leaves; a triple bond reaches a quarter of it where its curvature passes zero.
+The space then grows by central differences, until the pairs meet their residual again.
+A negative mode that the error lifts above the first non-negative curvature stays unseen; central differences throughout, or a surface with its own Hessian action, have no error of first order.
 On the 84 free coordinates of the slab in =howto/band=, the certificate of the index-3 point took 58 to 60 actions and that of the index-1 saddle 70, where a central-difference Hessian takes 168 gradients.
 The escape follows Yin, Wang, Chen, Zhang, and Zhang, Phys. Rev. Lett. 124, 090601 (2020), doi:10.1103/PhysRevLett.124.090601: from an index-k saddle, a push along unstable directions leads to saddles of lower index, and the restarted search maximizes along the kept mode only, the index-1 case of Yin, Zhang, and Zhang, SIAM J. Sci. Comput. 41, A3576 (2019), doi:10.1137/19M1253356.
 

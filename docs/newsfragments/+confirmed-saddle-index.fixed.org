@@ -1,0 +1,5 @@
+The saddle-index check measures a curvature again with a central difference when it decides the count and the error of the forward difference could change its side of =negative_tol=.
+Cubic terms could turn a flat mode negative or a shallow negative one positive, so a flat point could pass for an index-1 saddle, and =edge= joined two minima through it.
+Every negative curvature and the first one that is not negative decide the count.
+Each that is in doubt takes two gradients more, which =evaluations= contains.
+A check whose =max_actions= run out before that has =converged= false.

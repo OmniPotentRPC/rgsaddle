@@ -2290,14 +2290,18 @@ rgsaddle_status_t rgsaddle_connect(const rgsaddle_connect_config_t *config,
  * curvatures are resolved, plus the first non-negative one past every
  * negative curvature, to Ritz residual residual_tol within
  * max_actions actions of displacement dr (difference is
- * rgsaddle_difference_t). seed drives the pseudo-random start
- * vectors. escape_attempts above 0 pushes a point of index two or more
- * by escape_push (largest per-atom displacement; doubled on each later
- * attempt) along its extra negative modes, each to its lower-energy
- * side, and searches again from there seeded with the negative mode
- * closest to the band tangent or the session's mode; the step that
- * pushes reports RGSADDLE_STATUS_RUNNING. 0 reports the index and
- * stops.
+ * rgsaddle_difference_t). With forward differences, every negative
+ * curvature and the first that is not negative are measured again with
+ * a central difference, two gradients each, when they lie within 1000
+ * times the larger of negative_tol and dr of the threshold, where the
+ * error of the forward one could change their side. seed drives the
+ * pseudo-random start vectors. escape_attempts above 0 pushes a point
+ * of index two or more by escape_push (largest per-atom displacement;
+ * doubled on each later attempt) along its extra negative modes, each
+ * to its lower-energy side, and searches again from there seeded with
+ * the negative mode closest to the band tangent or the session's mode;
+ * the step that pushes reports RGSADDLE_STATUS_RUNNING. 0 reports the
+ * index and stops.
  */
 typedef struct {
   rgsaddle_version_t version;
@@ -2325,7 +2329,9 @@ typedef struct {
   /** Curvatures under -negative_tol; 1 for a first-order saddle. */
   int32_t index;
   /** 1 when every resolved pair met residual_tol or the Krylov space
-   * filled the free space; 0 when max_actions ran out first. */
+   * filled the free space, and the error of a forward difference leaves
+   * no curvature that decides the index in doubt; 0 when max_actions ran
+   * out first. */
   int32_t converged;
   /** Curvatures resolved, ascending; min(n_curvatures, capacity) are
    * written. */

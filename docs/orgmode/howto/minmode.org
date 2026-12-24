@@ -69,6 +69,7 @@ The reported force norm must satisfy the selected ~ForceGate~, and the estimated
 
 ~MinModeConfig::saddle_check~ holds a ~SaddleIndexCheck~, on by default.
 At the first converged step at a position the session estimates the lowest curvatures there by block Lanczos on forward-difference Hessian actions, one gradient each, seeded with its own mode and pseudo-random vectors, off the directions that ~PointSurface::excluded_modes~ names; ~index~ counts those under ~-negative_tol~ (1e-3).
+A curvature that decides the count is measured again with a central difference where the error of the forward one could change its side of that threshold.
 The controls and the method are those of the band's check in =howto/band=.
 A coordinate that is zero in the gradient and stays zero under one forward action along all such coordinates is left out as well, so a host that zeroes the force on the atoms it holds needs no exclusion for them.
 ~MinModeReport::saddle_index~ carries the result and its evaluations count in ~MinModeReport::evaluations~; ~MinModeSession::saddle_index~ returns it while the session stays at that position, and ~saddle_evaluations~ and ~saddle_escapes~ sum the session's.

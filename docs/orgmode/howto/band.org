@@ -200,6 +200,7 @@ One action costs one gradient, as a dimer rotation with an extrapolated gradient
 The Krylov space starts from ~block~ (2) vectors, the band tangent or the refinement's mode and pseudo-random ones from ~seed~, so a mode that a symmetric band never sees still enters it.
 Each expansion adds the residuals of the lowest Ritz pairs, reorthogonalized in full, until the ~lowest~ (4) lowest curvatures and the first non-negative one past every negative one meet the Ritz residual ~residual_tol~ (1e-2), the space fills the free coordinates, or ~max_actions~ (100) run out.
 The Ritz values are those of the symmetrized finite-difference Hessian on the space, so by Cauchy interlacing the count of those under ~-negative_tol~ (1e-3) never exceeds that operator's index.
+A curvature that decides the count, every negative one and the first that is not, is measured again with a central difference where the error of the forward one could change its side of the threshold, two evaluations each (=explanation=).
 
 ~BandReport::saddle_index~ carries the ~SaddleIndex~ of the converged step: ~index~, the ~curvatures~ in ascending order with their ~residuals~, ~converged~, and ~evaluations~.
 Those evaluations count in the step's ~surface_rows~ as well, ~BandSession::saddle_evaluations~ sums them with the escape's over the session, and ~BandSession::saddle_index~ returns the certificate while the climbing image stays where it was certified.

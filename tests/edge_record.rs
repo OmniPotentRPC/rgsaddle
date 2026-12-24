@@ -690,6 +690,38 @@ fn a_point_that_is_no_saddle_of_first_order_has_no_path() {
     assert_eq!(surface.calls(), 0);
 }
 
+/// `(x^3 / 3 - x y^2) + (x^2 + y^2)^2 / 4 + z^2 / 2`: at the origin the
+/// gradient and the Hessian of the plane vanish, and three minima of energy
+/// -1/12 lie at the distance 1 around it.
+fn monkey(r: ArrayView1<f64>) -> (f64, Array1<f64>) {
+    let (x, y, z) = (r[0], r[1], r[2]);
+    let plane = x * x + y * y;
+    (
+        x * x * x / 3.0 - x * y * y + plane * plane / 4.0 + z * z / 2.0,
+        array![x * x - y * y + plane * x, (plane - 2.0 * x) * y, z],
+    )
+}
+
+/// The cubic terms make the forward difference along a flat direction
+/// negative. The point has no negative curvature, so no path leaves it.
+#[test]
+fn a_flat_point_with_cubic_terms_joins_nothing() {
+    for seed in 0..16 {
+        let request = EdgeRequest::saddle(at(monkey, Array1::zeros(3)))
+            .with_saddle_check(SaddleIndexCheck::default().with_seed(seed));
+        let surface = Surface::new(monkey);
+        let record = edge(&surface, &request, near).unwrap();
+        assert_eq!(record.status, EdgeStatus::Disconnected, "seed {seed}");
+        assert!(matches!(
+            record.saddle.unwrap().negative,
+            NegativeSpectrum::Computed { count: 0, .. }
+        ));
+        assert!(record.path.is_none());
+        assert_eq!(record.barriers, [None, None]);
+        assert_eq!(record.evals.total(), surface.calls());
+    }
+}
+
 /// A saddle that carries its mode and its count is not checked again.
 #[test]
 fn a_known_spectrum_is_used_as_it_is() {
