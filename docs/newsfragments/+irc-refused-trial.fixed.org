@@ -1,2 +1,0 @@
-A sphere step of =IrcSession= whose trial is refused restores the stored point.
-It subtracted the trial step before, which can miss the point by one rounding, so the reported energy belonged to a slightly different point.

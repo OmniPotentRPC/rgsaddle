@@ -1,5 +1,0 @@
-=edge= takes a saddle, or two minima between which =connect= finds one, and returns one =EdgeRecord=.
-The record holds the stationary points, both barriers, the reaction path, what each end is, and the surface evaluations of each stage.
-=EdgeRequest::with_masses= makes the path the steepest descent in mass-weighted coordinates.
-=edge_with_quench= takes the relaxation of the ends as a function, and =EdgeRecord::new= builds the record of stages that the caller ran itself.
-A stage that stops with an error leaves a record that names the stage, the side, the step and the error.

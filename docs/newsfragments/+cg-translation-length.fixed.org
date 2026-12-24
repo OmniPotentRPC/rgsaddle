@@ -1,2 +1,0 @@
-The conjugate-gradient translation of a minimum-mode search measures the length of its next step at any distance from the saddle.
-It fell back to the inverse curvature of the mode as soon as the product of a move and its change of gradient was below 1e-12 in the units of the caller.

@@ -1,2 +1,0 @@
-=cargo cinstall= installs the shared library as =librgsaddle.so.3=, because cargo-c names it after the major version of the crate.
-The C ABI stays at major 2 and minor 78, so a program linked with =librgsaddle.so.2= only has to be linked again.

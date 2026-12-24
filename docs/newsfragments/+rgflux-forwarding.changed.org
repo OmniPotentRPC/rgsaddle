@@ -1,5 +1,0 @@
-The PAFI, OH-TST and lambda-integration calls of the C interface run in the =rgflux= library (ABI minor 78).
-=rgsaddle_pafi_*=, =rgsaddle_ohtst_*= and =rgsaddle_hyperplane_*= keep their names, layouts and results, and so do the Fortran handles =pafi_handle= and =ohtst_handle= and the Python function =hyperplane_thermodynamic_integration=.
-The first of these calls loads the file that the environment variable =RGFLUX_LIBRARY= names, or =librgflux= from the search path of the loader.
-Without a library the create calls return NULL and the other calls return =RGSADDLE_INVALID_PARAMETER=, =rgsaddle_last_error()= says which file was tried and why it was refused, and the Python function raises =RuntimeError= with that text.
-=RGSADDLE_RGFLUX_REPORT=1= prints the loaded library and its version on the standard error.

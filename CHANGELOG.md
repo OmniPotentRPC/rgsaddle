@@ -5,6 +5,44 @@ All notable changes to rgsaddle since 0.3.2 are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - 2026-12-23
+
+### Breaking
+
+- The crate builds on `rgmin` 2, `rgsafemath-core` 0.11, `linkcell` 0.8, `minimage` 0.3, `readcon-core` 0.27, `readcon-db` 0.4, `rgdesc-core` and `rgdesc-conf` 0.4, `rgconf` 0.6 to 0.8 and `rgpot-core` 3.8. A Rust crate that passes types of one of them to this crate, or takes them from it, needs the same version. CON files are still written at format version 3, although `readcon-core` 0.27 writes version 4 by itself.
+
+### Security
+
+- The lock file, which the wheels are built from, names `serde_json` 1.0.157, `url` 2.5.9 and `zstd` 0.13.6; the versions before them have security advisories.
+
+### Removed
+
+- `librgsaddle` no longer exports the 34 `minimage_*` functions of the `minimage` crate, which no header of this package declares. A program that calls them links `libminimage`.
+- The `ohtst` cargo feature and the module `hyperplane_ti` with its root exports left for `rgflux`, which owns rates and free energies. `rgflux::ohtst` has `ThermodynamicIntegrationConfig`, `ThermodynamicIntegrationNode`, `ThermodynamicIntegrationEstimate`, `thermodynamic_integration` and `restricted_thermodynamic_integration` with the same defaults and results. `THERMODYNAMIC_DERIVATIVE` stays, now in `projector`, and `spline::simpson_rule` needs no feature. The `capi` feature no longer compiles its own copies of the PAFI, OH-TST and Bennett-Chandler methods.
+
+### Added
+
+- `IdppConfig::weight` selects the distance that weighs a pair of an IDPP image: `IdppWeight::Current`, the default and the objective of Smidstrup et al., or `IdppWeight::Interpolated`, the pair term of the linear synchronous transit of Halgren and Lipscomb.
+- `edge` takes a saddle, or two minima between which `connect` finds one, and returns one `EdgeRecord`. The record holds the stationary points, both barriers, the reaction path, what each end is, and the surface evaluations of each stage. `EdgeRequest::with_masses` makes the path the steepest descent in mass-weighted coordinates. `edge_with_quench` takes the relaxation of the ends as a function, and `EdgeRecord::new` builds the record of stages that the caller ran itself. A stage that stops with an error leaves a record that names the stage, the side, the step and the error.
+- The band in descriptor space has a C++ class, `rgsaddle::DescriptorBand` in `rgsaddle/session.hpp`, and a Fortran module of its own, `rgsaddle_descriptor`. A program that uses the Fortran module links against a library built with the features `capi` and `descriptor`; programs on the module `rgsaddle` still need `capi` alone.
+
+### Changed
+
+- `cargo cinstall` installs the shared library as `librgsaddle.so.3`, because cargo-c names it after the major version of the crate. The C ABI stays at major 2 and minor 78, so a program linked with `librgsaddle.so.2` only has to be linked again.
+- `connect` takes its stabilized quasi-Newton steps from `rgmin::Sqnm` instead of a private copy. The two agree to 1e-10 of the step length on 67212 steps, and a quench needs the same number of surface calls. On a surface without curvature the copy returned a step that was not a number; `rgmin::Sqnm` lengthens the step there. `connect` refuses an `alpha0` that is not positive and finite, an `nhistx` of zero and a negative `minimize_maxrise` before its first surface call.
+- `sphere_cover` and the cover of `DirectionCover` relax with the Riemannian L-BFGS of rgmin instead of Gauss-Seidel sweeps. The directions that belong to a seed change; the closest pair and the covering radius of a set stay the same within the spread between seeds, and a set of 64 points needs a tenth of the pair evaluations. `cover_sweeps` keeps its name and counts iterations.
+- The PAFI, OH-TST and lambda-integration calls of the C interface run in the `rgflux` library (ABI minor 78). `rgsaddle_pafi_*`, `rgsaddle_ohtst_*` and `rgsaddle_hyperplane_*` keep their names, layouts and results, and so do the Fortran handles `pafi_handle` and `ohtst_handle` and the Python function `hyperplane_thermodynamic_integration`. The first of these calls loads the file that the environment variable `RGFLUX_LIBRARY` names, or `librgflux` from the search path of the loader. Without a library the create calls return NULL and the other calls return `RGSADDLE_INVALID_PARAMETER`, `rgsaddle_last_error()` says which file was tried and why it was refused, and the Python function raises `RuntimeError` with that text. `RGSADDLE_RGFLUX_REPORT=1` prints the loaded library and its version on the standard error.
+
+### Fixed
+
+- `connect` without a `path_initializer` starts from `idpp_path` with `IdppWeight::Interpolated`. The private steepest descent it had before took at most 80 steps of a fixed length and left the images away from the minimum of their pair objective. Over 1530 searches between perturbed 38-atom Lennard-Jones minima the surface calls fall from 503 ± 6 to 464 ± 6 and the mean saddle energy stays the same within its error. A single search can end at another index-1 saddle.
+- `force_match` fits the nonlinear parameters of its pair terms with the L-BFGS-B of rgmin, at the memory and stops Sella passes to SciPy. The projected L-BFGS it had before could end above the minimum: of 640 random fits it left 68 at a larger residual than SciPy does, one of them at 33.1 instead of 21.0, and the new fit leaves 30. The fitted parameters and the seed Hessian change in those cases.
+- `geodesic_path` and `geodesic_interpolate` converge, and their images end evenly spaced. All interior images move together to the least path energy, by L-BFGS with a strong Wolfe line search in the staging variables of the chain, so every accepted step lowers the energy. The earlier sweeps minimized the length over one image at a time with steps that no energy test guarded: passes could lengthen the path, images could run together, and with default settings a straight path of 32 images on a flat chart ended 0.69 longer than its length of 5. The fields of `GeodesicConfig` and `rgsaddle_geodesic_config_t` and their defaults stay. `grad_tol` now bounds the gradient of the path energy, `max_move` bounds the displacement of one image, and `max_iterations` counts steps that move all interior images.
+- A sphere step of `IrcSession` whose trial is refused restores the stored point. It subtracted the trial step before, which can miss the point by one rounding, so the reported energy belonged to a slightly different point.
+- Every angle between two vectors comes from `rgsafemath_core::angle_rad` or `acute_angle_rad`, twice the arctangent of the half chords between the unit vectors. The value and the derivative of a TRIC angle keep their digits near a straight and a folded bend, where the arccosine of the scaled dot product was off by 1.2e-9 rad at a distance of 1e-7 and lost the whole angle at 1e-9. The gradient of an angle constraint keeps them too. It refuses a bend whose sine is under 1.5e-8, because fewer than half of the digits of its direction are left there.
+- The conjugate-gradient translation of a minimum-mode search measures the length of its next step at any distance from the saddle. It fell back to the inverse curvature of the mode as soon as the product of a move and its change of gradient was below 1e-12 in the units of the caller.
+- The trust-region band (`RtrConfig`, `RGSADDLE_METHOD_RTR`) gets on where the redistribution at equal arc length runs against the perpendicular force. The radius shortens the increment of a step but not the redistribution, so on an unevenly spaced band every trial could be rejected until the radius was zero, and the session went on reporting a running band. Once the radius is under `fd_step`, a step takes the share of the redistribution with the largest model decrease. A band without a perpendicular force takes the redistribution alone, where it used to stay unevenly spaced. A radius under the spacing of the coordinates is `SaddleError::Stalled` (`RGSADDLE_STALLED`). The step after a rejection finds all products and the rejected trial again, so no band reaches the surface twice.
+
 ## [2.1.0] - 2026-12-22
 
 ### Documentation

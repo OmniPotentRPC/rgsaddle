@@ -1,5 +1,0 @@
-=geodesic_path= and =geodesic_interpolate= converge, and their images end evenly spaced.
-All interior images move together to the least path energy, by L-BFGS with a strong Wolfe line search in the staging variables of the chain, so every accepted step lowers the energy.
-The earlier sweeps minimized the length over one image at a time with steps that no energy test guarded: passes could lengthen the path, images could run together, and with default settings a straight path of 32 images on a flat chart ended 0.69 longer than its length of 5.
-The fields of =GeodesicConfig= and =rgsaddle_geodesic_config_t= and their defaults stay.
-=grad_tol= now bounds the gradient of the path energy, =max_move= bounds the displacement of one image, and =max_iterations= counts steps that move all interior images.

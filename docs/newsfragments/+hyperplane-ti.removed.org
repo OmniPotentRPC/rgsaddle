@@ -1,4 +1,0 @@
-The =ohtst= cargo feature and the module =hyperplane_ti= with its root exports left for =rgflux=, which owns rates and free energies.
-=rgflux::ohtst= has =ThermodynamicIntegrationConfig=, =ThermodynamicIntegrationNode=, =ThermodynamicIntegrationEstimate=, =thermodynamic_integration= and =restricted_thermodynamic_integration= with the same defaults and results.
-=THERMODYNAMIC_DERIVATIVE= stays, now in =projector=, and =spline::simpson_rule= needs no feature.
-The =capi= feature no longer compiles its own copies of the PAFI, OH-TST and Bennett-Chandler methods.
