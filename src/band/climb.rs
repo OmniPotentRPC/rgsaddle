@@ -26,6 +26,7 @@ use ndarray::{Array1, Array2};
 
 use super::Cell;
 use super::pair_model::{impose, pair_hessian, project, project_both};
+use crate::eigensolve::faer_eigh;
 use crate::error::SaddleError;
 use crate::prfo::PartitionedRationalFunctionOptimization;
 use crate::restricted::ras_cons;
@@ -239,7 +240,7 @@ impl ModelClimb {
 
     fn spectrum(&mut self) -> Result<&(Array1<f64>, Array2<f64>), SaddleError> {
         if self.spectrum.is_none() {
-            self.spectrum = Some(eigh(&self.model())?);
+            self.spectrum = Some(faer_eigh(&self.model())?);
         }
         Ok(self.spectrum.as_ref().expect("spectrum"))
     }
@@ -474,21 +475,6 @@ fn ts_bfgs_faer(b: &mut Array2<f64>, s: &Array1<f64>, y: &Array1<f64>) -> bool {
         }
     }
     true
-}
-
-/// Ascending eigenpairs of a symmetric matrix, eigenvectors as columns.
-fn eigh(matrix: &Array2<f64>) -> Result<(Array1<f64>, Array2<f64>), SaddleError> {
-    let n = matrix.nrows();
-    let symmetric = Array2::from_shape_fn((n, n), |(i, j)| 0.5 * (matrix[(i, j)] + matrix[(j, i)]));
-    let (vals, vecs) = crate::eigensolve::faer_eigh(&symmetric)?;
-    if vals.iter().any(|v| !v.is_finite()) || vecs.iter().any(|v| !v.is_finite()) {
-        return Err(SaddleError::NonFinite("climb spectrum"));
-    }
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&i, &j| vals[i].total_cmp(&vals[j]));
-    let vals = Array1::from_iter(order.iter().map(|&k| vals[k]));
-    let vecs = Array2::from_shape_fn((n, n), |(i, c)| vecs[(i, order[c])]);
-    Ok((vals, vecs))
 }
 
 fn mode_is_usable(v: &Array1<f64>) -> bool {

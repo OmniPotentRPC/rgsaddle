@@ -70,6 +70,7 @@
 
 use ndarray::{Array1, Array2, ArrayView1};
 
+use crate::eigensolve::faer_eigh;
 use crate::error::SaddleError;
 use crate::minmode::{FiniteDifference, PointSurface};
 use crate::stats::Rng;
@@ -506,22 +507,6 @@ impl Krylov {
     }
 }
 
-/// Spectrum of the symmetric projected matrix, ascending. It is solved
-/// once per expansion and grows to `max_actions`, where the dense
-/// Jacobi of [`crate::eigensolve::exact_eigh`] costs more than the
-/// actions of a cheap surface, so faer solves it when the feature is
-/// on.
-fn ritz(t: &Array2<f64>) -> Result<(Array1<f64>, Array2<f64>), SaddleError> {
-    #[cfg(feature = "faer")]
-    {
-        crate::eigensolve::faer_eigh(t)
-    }
-    #[cfg(not(feature = "faer"))]
-    {
-        crate::eigensolve::exact_eigh(t.view())
-    }
-}
-
 /// Block Lanczos on the free coordinates of `probe`.
 pub(crate) fn certify<S: PointSurface>(
     check: &SaddleIndexCheck,
@@ -615,7 +600,10 @@ pub(crate) fn certify<S: PointSurface>(
                 vectors: Vec::new(),
             });
         }
-        let (theta, y) = ritz(&krylov.projected())?;
+        // The projected matrix is solved once per expansion and grows to
+        // `max_actions`. Jacobi at that order costs more than the actions of a
+        // cheap surface.
+        let (theta, y) = faer_eigh(&krylov.projected())?;
         let negative = theta.iter().filter(|&&v| v < -check.negative_tol).count();
         let target = check.lowest.max(negative + 1);
         let want = m.min(target);
