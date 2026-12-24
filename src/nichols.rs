@@ -26,6 +26,7 @@
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
+use crate::eigensolve::faer_eigh;
 use crate::error::SaddleError;
 use crate::linalg::finite_difference_hessian;
 use crate::minmode::{FiniteDifference, PointSurface};
@@ -125,76 +126,22 @@ pub struct Index1Report {
     pub max_step: f64,
 }
 
-/// Cyclic Jacobi eigendecomposition. Eigenvalues ascend. Columns of
-/// the second matrix are the eigenvectors.
+/// Eigenvalues of the symmetric part of a Hessian in ascending order, and the
+/// eigenvectors as columns.
+///
+/// This is [`faer_eigh`] for a Hessian with at least one coordinate.
+///
+/// # Errors
+///
+/// [`SaddleError::Shape`] when `hessian` is empty or not square, and the errors
+/// of [`faer_eigh`].
 pub fn sym_eigh(hessian: ArrayView2<f64>) -> Result<(Array1<f64>, Array2<f64>), SaddleError> {
-    let n = hessian.nrows();
-    if n == 0 || hessian.ncols() != n {
+    if hessian.is_empty() || !hessian.is_square() {
         return Err(SaddleError::Shape(
             "Hessian must be square and nonempty".into(),
         ));
     }
-    let mut a = Array2::<f64>::zeros((n, n));
-    for i in 0..n {
-        for j in 0..n {
-            let v = 0.5 * (hessian[(i, j)] + hessian[(j, i)]);
-            if !v.is_finite() {
-                return Err(SaddleError::NonFinite("Hessian"));
-            }
-            a[(i, j)] = v;
-        }
-    }
-    let mut v = Array2::<f64>::eye(n);
-    if n > 1 {
-        for _ in 0..64 {
-            let mut off = 0.0;
-            for p in 0..n {
-                for q in (p + 1)..n {
-                    off += a[(p, q)] * a[(p, q)];
-                }
-            }
-            let scale = a.diag().iter().fold(1.0_f64, |m, d| m.max(d.abs()));
-            if off.sqrt() <= 1e-15 * scale {
-                break;
-            }
-            for p in 0..n {
-                for q in (p + 1)..n {
-                    let apq = a[(p, q)];
-                    if apq.abs() <= 1e-300 {
-                        continue;
-                    }
-                    let theta = (a[(q, q)] - a[(p, p)]) / (2.0 * apq);
-                    let sign = if theta >= 0.0 { 1.0 } else { -1.0 };
-                    let t = sign / (theta.abs() + (theta * theta + 1.0).sqrt());
-                    let c = 1.0 / (t * t + 1.0).sqrt();
-                    let s = t * c;
-                    for i in 0..n {
-                        let aip = a[(i, p)];
-                        let aiq = a[(i, q)];
-                        a[(i, p)] = c * aip - s * aiq;
-                        a[(i, q)] = s * aip + c * aiq;
-                    }
-                    for i in 0..n {
-                        let api = a[(p, i)];
-                        let aqi = a[(q, i)];
-                        a[(p, i)] = c * api - s * aqi;
-                        a[(q, i)] = s * api + c * aqi;
-                    }
-                    for i in 0..n {
-                        let vip = v[(i, p)];
-                        let viq = v[(i, q)];
-                        v[(i, p)] = c * vip - s * viq;
-                        v[(i, q)] = s * vip + c * viq;
-                    }
-                }
-            }
-        }
-    }
-    let evals = a.diag().to_owned();
-    if evals.iter().any(|e| !e.is_finite()) {
-        return Err(SaddleError::NonFinite("Hessian eigenvalues"));
-    }
-    sort_spectrum(evals, v)
+    faer_eigh(&hessian.to_owned())
 }
 
 fn sort_spectrum(

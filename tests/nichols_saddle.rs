@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1, array};
+use rgsaddle::nichols::sym_eigh;
 use rgsaddle::{
     HessianUpdate, Index1Config, Index1Session, Index1Status, NicholsMode, PointSurface,
     SaddleError, bofill_update, cap_max_abs, nichols_displacement, nichols_step, powell_update,
@@ -73,6 +74,18 @@ fn nichols_matches_ipi_on_the_same_hessian_and_gradient() {
         ],
         1e-12,
     );
+}
+
+#[test]
+fn the_spectrum_of_a_hessian_does_not_depend_on_its_unit() {
+    // Eigenvalues scale and 3 scale, along (1, -1) and (1, 1).
+    for scale in [1e-20, 1.0, 1e20] {
+        let h = array![[2.0 * scale, scale], [scale, 2.0 * scale]];
+        let (values, vectors) = sym_eigh(h.view()).unwrap();
+        close(&[values[0] / scale, values[1] / scale], &[1.0, 3.0], 1e-14);
+        assert!((vectors[(0, 0)] + vectors[(1, 0)]).abs() < 1e-14);
+        assert!((vectors[(0, 1)] - vectors[(1, 1)]).abs() < 1e-14);
+    }
 }
 
 #[test]
