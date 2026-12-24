@@ -214,7 +214,12 @@ fn feast_refuses_invalid_input() {
         Err(SaddleError::Invalid(_))
     ));
     let indefinite = hadamard_conjugate(&spectrum());
-    assert!(feast_symmetric(a.view(), Some(indefinite.view()), (0.0, 1.0)).is_err());
+    let err = feast_symmetric(a.view(), Some(indefinite.view()), (0.0, 1.0))
+        .expect_err("an indefinite overlap must be refused");
+    assert!(
+        matches!(err, SaddleError::Invalid(ref message) if message.contains("not proved positive definite")),
+        "an indefinite overlap was accepted: {err}"
+    );
     let small = Array2::<f64>::eye(15);
     assert!(matches!(
         feast_symmetric(a.view(), Some(small.view()), (0.0, 1.0)),
@@ -231,4 +236,54 @@ fn feast_refuses_invalid_input() {
         feast_symmetric(infinite.view(), None, (0.0, 1.0)),
         Err(SaddleError::NonFinite(_))
     ));
+}
+
+#[test]
+fn an_off_band_remainder_is_kept_in_the_residual() {
+    let n = 6usize;
+    let mut a = Array2::zeros((n, n));
+    for i in 0..n {
+        a[(i, i)] = (i + 1) as f64;
+    }
+    let corner = 1.0e-12;
+    a[(0, n - 1)] = corner;
+    a[(n - 1, 0)] = corner;
+    let found = feast_symmetric(a.view(), None, (0.5, 1.5)).expect("feast");
+    assert_eq!(found.values.len(), 1, "values {:?}", found.values);
+    let x = found.vectors.column(0).to_owned();
+    let mut residual_vec = a.dot(&x);
+    residual_vec.scaled_add(-found.values[0], &x);
+    let raw = residual_vec.dot(&residual_vec).sqrt();
+    let off = (2.0 * corner * corner).sqrt();
+    let residual = found.residuals[0];
+    assert!(
+        residual > raw + 0.5 * off,
+        "the off-band remainder was omitted from the FEAST residual, got {residual:e}"
+    );
+}
+
+#[test]
+fn a_narrow_band_keeps_the_known_spectrum() {
+    let n = 40usize;
+    let mut a = Array2::zeros((n, n));
+    for i in 0..n {
+        a[(i, i)] = 2.0;
+        if i + 1 < n {
+            a[(i, i + 1)] = -1.0;
+            a[(i + 1, i)] = -1.0;
+        }
+    }
+    let found = feast_symmetric(a.view(), None, (0.0, 0.5)).expect("feast");
+    let dense: Vec<f64> = exact_eigvalsh(a.view())
+        .expect("eigenvalues")
+        .into_iter()
+        .filter(|value| (0.0..=0.5).contains(value))
+        .collect();
+    assert_eq!(found.values.len(), dense.len());
+    for (got, exact) in found.values.iter().zip(&dense) {
+        assert!(
+            (got - exact).abs() <= 1e-8,
+            "banded FEAST value {got:e} differs from {exact:e}"
+        );
+    }
 }

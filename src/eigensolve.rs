@@ -22,6 +22,10 @@ use rgsafemath_core::{SpdFactor, StorageOrder};
 use crate::error::SaddleError;
 use crate::linalg::{modified_gram_schmidt, symmetrize_vt_av};
 
+mod contour_band;
+mod inertia;
+pub use inertia::{Inertia, pencil_inertia, pencil_inertia_gap};
+
 /// Where the dense eigen runs. dlpk CUDA is the only device waist.
 ///
 /// Both arms give the same spectrum; [`EigenDevice::Dlpk`] only changes which
@@ -1598,9 +1602,8 @@ pub struct FeastSpectrum {
 /// positive definite `B`. Both matrices are symmetrised as `(m + m^T) / 2`.
 /// Each iteration applies the spectral projector of the interval to `B Y` by
 /// eight-node Gauss-Legendre quadrature of the resolvent on the upper half of
-/// the circle through the interval ends. The complex solve `(z B - A) W = B Y`
-/// at each node is the real block system `[[M, -t B], [t B, M]] [U; V] = [B Y; 0]`
-/// with `M = s B - A` and `z = s + i t`. A Rayleigh-Ritz step on the filtered
+/// the circle through the interval ends. Each node factors the complex shift
+/// `(z B - A)` once and reuses that LU on every loop. A Rayleigh-Ritz step on the filtered
 /// block gives the next `Y`; directions whose `B`-Gram eigenvalue is below
 /// `sqrt(eps)` of the largest are dropped. The subspace starts at 16 columns
 /// and doubles, up to `n`, while every kept column lands in the interval, since
@@ -1617,9 +1620,10 @@ pub struct FeastSpectrum {
 /// [`SaddleError::Shape`] when `a` or `b` is not square or they differ in
 /// size; [`SaddleError::NonFinite`] for a non-finite entry;
 /// [`SaddleError::Invalid`] for an interval that is not finite with
-/// `interval.0 < interval.1`, or a `b` that is not symmetric;
-/// [`SaddleError::Solver`] or [`SaddleError::Singular`] when `b` is not
-/// positive definite, a shifted solve fails, or the certificate fails.
+/// `interval.0 < interval.1`, a `b` that is not symmetric, or a `b` that
+/// [`rgsafemath_core::proves_positive_definite`] does not prove positive
+/// definite; [`SaddleError::Solver`] or [`SaddleError::Singular`] when a
+/// shifted solve fails or the certificate fails.
 ///
 /// # Examples
 ///
@@ -1663,7 +1667,7 @@ pub fn feast_symmetric(
             ));
         }
         Some(b) => {
-            spd_logdet(b)?;
+            prove_overlap(b)?;
             sym(b)
         }
         None => Array2::eye(n),
@@ -1699,9 +1703,18 @@ fn feast_subspace(
     let mut inside = Vec::new();
     let mut loops = 0;
     let mut converged = n == 0;
+    let (factors, split) = if n == 0 {
+        (Vec::new(), contour_band::BandSplit {
+            kd: 0,
+            a_norm: 0.0,
+            b_norm: 0.0,
+        })
+    } else {
+        contour_factors(a, b, centre, radius, &rule)?
+    };
     while !converged && loops < FEAST_MAX_LOOPS {
         loops += 1;
-        let filtered = feast_filter(a, b, matmul(b, y.view()).view(), centre, radius, &rule)?;
+        let filtered = feast_filter(matmul(b, y.view()).view(), &factors)?;
         let (theta, ritz) = feast_ritz(a, b, filtered.view())?;
         inside = (0..theta.len())
             .filter(|&k| emin <= theta[k] && theta[k] <= emax)
@@ -1721,10 +1734,15 @@ fn feast_subspace(
         converged = worst <= FEAST_TOL;
         y = ritz;
     }
+    let off_band = factors
+        .iter()
+        .fold(0.0_f64, |acc, factor| acc.max(factor.remainder));
     feast_certify(
         a,
         b,
         y.select(Axis(1), &inside),
+        &split,
+        off_band,
         emin,
         emax,
         loops,
@@ -1733,39 +1751,349 @@ fn feast_subspace(
     .map(Some)
 }
 
-/// `Q = (1/2) sum_j w_j Re[r e^{i theta_j} (z_j B - A)^{-1}] B Y` on the upper half circle.
-fn feast_filter(
+/// One complex LU of a contour shift, factored once for every FEAST loop.
+///
+/// A narrow `1e-12` band is factored on its own. The off-band remainder is
+/// not stored in the factor; its norm is added when the residual is certified.
+struct ContourFactor {
+    cos_scale: f64,
+    sin_scale: f64,
+    /// Upper bound on the Frobenius norm of this shift's off-band remainder.
+    remainder: f64,
+    lu: ContourLu,
+}
+
+enum ContourLu {
+    #[cfg(feature = "faer")]
+    Dense(faer::linalg::solvers::PartialPivLu<faer::c64>),
+    Band(contour_band::ComplexBandLu),
+    #[cfg(not(feature = "faer"))]
+    Native(NativeComplexLu),
+}
+
+/// `B` is symmetric within the tolerance of [`spd_logdet`], and
+/// [`rgsafemath_core::proves_positive_definite`] accepts a matrix below the
+/// enclosure of its symmetrization. Anything else is refused.
+fn prove_overlap(b: ArrayView2<f64>) -> Result<(), SaddleError> {
+    let n = b.nrows();
+    if n == 0 {
+        return Ok(());
+    }
+    let mut max_abs = 0.0_f64;
+    for &value in b.iter() {
+        if !value.is_finite() {
+            return Err(SaddleError::NonFinite("feast_symmetric B"));
+        }
+        max_abs = max_abs.max(value.abs());
+    }
+    if max_abs == 0.0 {
+        return Err(SaddleError::Invalid(
+            "feast_symmetric B is not proved positive definite".into(),
+        ));
+    }
+    let sym_tol = 16.0 * relative_zero_tolerance(max_abs, n);
+    for i in 0..n {
+        for j in 0..i {
+            if (b[(i, j)] - b[(j, i)]).abs() > sym_tol {
+                return Err(SaddleError::Invalid(
+                    "feast_symmetric B is not symmetric".into(),
+                ));
+            }
+        }
+    }
+    let lower = overlap_lower(b);
+    if !lower.iter().all(|value| value.is_finite()) {
+        return Err(SaddleError::NonFinite("feast_symmetric B"));
+    }
+    let proved = rgsafemath_core::proves_positive_definite(lower, n, StorageOrder::RowMajor, 0.0)
+        .map_err(|err| SaddleError::Solver(format!("feast_symmetric B: {err}")))?;
+    if !proved {
+        return Err(SaddleError::Invalid(
+            "feast_symmetric B is not proved positive definite".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// A matrix below every matrix in the enclosure of the symmetrized overlap.
+fn overlap_lower(b: ArrayView2<f64>) -> Vec<f64> {
+    use rgsafemath_core::Interval;
+    let n = b.nrows();
+    let mut lower = vec![0.0; n * n];
+    for i in 0..n {
+        let mut radius = Interval::point(0.0);
+        for j in 0..n {
+            let enclosed = Interval::point(b[(i, j)])
+                .add_interval(Interval::point(b[(j, i)]))
+                .div_scalar(2.0);
+            let mid = enclosed.midpoint();
+            lower[i * n + j] = mid;
+            let off = enclosed.sub_interval(Interval::point(mid));
+            radius = radius.add_interval(Interval::point(off.lo.abs().max(off.hi.abs())));
+        }
+        let diagonal = Interval::point(b[(i, i)])
+            .add_interval(Interval::point(b[(i, i)]))
+            .div_scalar(2.0);
+        lower[i * n + i] = Interval::point(diagonal.lo).sub_interval(radius).lo;
+    }
+    lower
+}
+
+fn contour_factors(
     a: ArrayView2<f64>,
     b: ArrayView2<f64>,
-    by: ArrayView2<f64>,
     centre: f64,
     radius: f64,
     rule: &rgmin::quadrature::GaussLegendre,
+) -> Result<(Vec<ContourFactor>, contour_band::BandSplit), SaddleError> {
+    let split = contour_band::split_band(a, b)?;
+    let factors = rule
+        .nodes
+        .iter()
+        .zip(&rule.weights)
+        .map(|(&node, &weight)| contour_factor(a, b, centre, radius, node, weight, &split))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((factors, split))
+}
+
+fn contour_factor(
+    a: ArrayView2<f64>,
+    b: ArrayView2<f64>,
+    centre: f64,
+    radius: f64,
+    node: f64,
+    weight: f64,
+    split: &contour_band::BandSplit,
+) -> Result<ContourFactor, SaddleError> {
+    let n = a.nrows();
+    let (sin, cos) = (0.5 * std::f64::consts::PI * (1.0 + node)).sin_cos();
+    let (shift, height) = (centre + radius * cos, radius * sin);
+    let half = 0.5 * weight * radius;
+    let mut max_abs = 0.0_f64;
+    for i in 0..n {
+        for j in 0..n {
+            let real = shift * b[(i, j)] - a[(i, j)];
+            let imag = height * b[(i, j)];
+            if !real.is_finite() || !imag.is_finite() {
+                return Err(SaddleError::NonFinite("FEAST complex shift"));
+            }
+            max_abs = max_abs.max(real.abs()).max(imag.abs());
+        }
+    }
+    if max_abs == 0.0 {
+        return Err(SaddleError::Singular(0));
+    }
+    let tol = relative_zero_tolerance(max_abs, n);
+    let remainder = contour_band::contour_remainder(shift, height, split);
+    let lu = if contour_band::band_is_cheaper(n, split.kd) {
+        ContourLu::Band(contour_band::ComplexBandLu::factor(
+            a, b, shift, height, split.kd, tol,
+        )?)
+    } else {
+        #[cfg(feature = "faer")]
+        {
+            let matrix = faer::Mat::<faer::c64>::from_fn(n, n, |i, j| {
+                faer::c64::new(shift * b[(i, j)] - a[(i, j)], height * b[(i, j)])
+            });
+            let previous = faer::get_global_parallelism();
+            faer::set_global_parallelism(faer::Par::Seq);
+            let lu = matrix.partial_piv_lu();
+            faer::set_global_parallelism(previous);
+            let upper = lu.U();
+            for k in 0..n {
+                let entry = upper[(k, k)];
+                let pivot = entry.re.hypot(entry.im);
+                if !pivot.is_finite() || pivot <= tol {
+                    return Err(SaddleError::Singular(k));
+                }
+            }
+            ContourLu::Dense(lu)
+        }
+        #[cfg(not(feature = "faer"))]
+        {
+            ContourLu::Native(NativeComplexLu::factor(a, b, shift, height, tol)?)
+        }
+    };
+    Ok(ContourFactor {
+        cos_scale: half * cos,
+        sin_scale: half * sin,
+        remainder,
+        lu,
+    })
+}
+
+/// `Q = (1/2) sum_j w_j Re[r e^{i theta_j} (z_j B - A)^{-1}] B Y` on the upper half circle.
+fn feast_filter(
+    by: ArrayView2<f64>,
+    factors: &[ContourFactor],
 ) -> Result<Array2<f64>, SaddleError> {
     let (n, m) = by.dim();
     let mut q = Array2::zeros((n, m));
-    let mut block = Array2::zeros((2 * n, 2 * n));
-    let mut rhs = Array2::zeros((2 * n, m));
-    rhs.slice_mut(s![..n, ..]).assign(&by);
-    for (&node, &weight) in rule.nodes.iter().zip(&rule.weights) {
-        let (sin, cos) = (0.5 * std::f64::consts::PI * (1.0 + node)).sin_cos();
-        let (shift, height) = (centre + radius * cos, radius * sin);
-        for i in 0..n {
-            for j in 0..n {
-                let m_ij = shift * b[(i, j)] - a[(i, j)];
-                let tb_ij = height * b[(i, j)];
-                block[(i, j)] = m_ij;
-                block[(i, n + j)] = -tb_ij;
-                block[(n + i, j)] = tb_ij;
-                block[(n + i, n + j)] = m_ij;
-            }
-        }
-        let w = solve_dense_matrix(block.view(), rhs.view())?;
-        let half = 0.5 * weight * radius;
-        q.scaled_add(half * cos, &w.slice(s![..n, ..]));
-        q.scaled_add(-half * sin, &w.slice(s![n.., ..]));
+    for factor in factors {
+        apply_contour(factor, by, q.view_mut())?;
     }
     Ok(q)
+}
+
+fn apply_contour(
+    factor: &ContourFactor,
+    by: ArrayView2<f64>,
+    mut q: ndarray::ArrayViewMut2<f64>,
+) -> Result<(), SaddleError> {
+    let (n, m) = by.dim();
+    match &factor.lu {
+        #[cfg(feature = "faer")]
+        ContourLu::Dense(lu) => {
+            use faer::prelude::Solve;
+            let rhs = faer::Mat::<faer::c64>::from_fn(n, m, |i, k| faer::c64::new(by[(i, k)], 0.0));
+            let solved = lu.solve(&rhs);
+            for i in 0..n {
+                for k in 0..m {
+                    let value = solved[(i, k)];
+                    if !value.re.is_finite() || !value.im.is_finite() {
+                        return Err(SaddleError::NonFinite("FEAST complex solve"));
+                    }
+                    q[(i, k)] += factor.cos_scale * value.re - factor.sin_scale * value.im;
+                }
+            }
+        }
+        ContourLu::Band(lu) => {
+            let solved = lu.solve(by)?;
+            for i in 0..n {
+                for k in 0..m {
+                    q[(i, k)] += factor.cos_scale * solved[k * n + i].0
+                        - factor.sin_scale * solved[k * n + i].1;
+                }
+            }
+        }
+        #[cfg(not(feature = "faer"))]
+        ContourLu::Native(lu) => {
+            let solved = lu.solve(by)?;
+            for i in 0..n {
+                for k in 0..m {
+                    q[(i, k)] += factor.cos_scale * solved[k * n + i].0
+                        - factor.sin_scale * solved[k * n + i].1;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Partial-pivoting LU of one complex shift, used when faer is off.
+#[cfg(not(feature = "faer"))]
+struct NativeComplexLu {
+    n: usize,
+    re: Vec<f64>,
+    im: Vec<f64>,
+    piv: Vec<usize>,
+}
+
+#[cfg(not(feature = "faer"))]
+impl NativeComplexLu {
+    fn factor(
+        a: ArrayView2<f64>,
+        b: ArrayView2<f64>,
+        shift: f64,
+        height: f64,
+        tol: f64,
+    ) -> Result<Self, SaddleError> {
+        let n = a.nrows();
+        let mut re = vec![0.0; n * n];
+        let mut im = vec![0.0; n * n];
+        for i in 0..n {
+            for j in 0..n {
+                re[i * n + j] = shift * b[(i, j)] - a[(i, j)];
+                im[i * n + j] = height * b[(i, j)];
+            }
+        }
+        let mut piv = (0..n).collect::<Vec<_>>();
+        for k in 0..n {
+            let mut pivot = k;
+            let mut best = hypot(re[k * n + k], im[k * n + k]);
+            for i in (k + 1)..n {
+                let mag = hypot(re[i * n + k], im[i * n + k]);
+                if mag > best {
+                    best = mag;
+                    pivot = i;
+                }
+            }
+            if !best.is_finite() || best <= tol {
+                return Err(SaddleError::Singular(k));
+            }
+            if pivot != k {
+                piv.swap(k, pivot);
+                for j in 0..n {
+                    re.swap(k * n + j, pivot * n + j);
+                    im.swap(k * n + j, pivot * n + j);
+                }
+            }
+            let (pr, pi) = (re[k * n + k], im[k * n + k]);
+            for i in (k + 1)..n {
+                let (fr, fi) = cdiv(re[i * n + k], im[i * n + k], pr, pi);
+                re[i * n + k] = fr;
+                im[i * n + k] = fi;
+                for j in (k + 1)..n {
+                    let (ur, ui) = cmul(fr, fi, re[k * n + j], im[k * n + j]);
+                    re[i * n + j] -= ur;
+                    im[i * n + j] -= ui;
+                }
+            }
+        }
+        Ok(Self { n, re, im, piv })
+    }
+
+    fn solve(&self, by: ArrayView2<f64>) -> Result<Vec<(f64, f64)>, SaddleError> {
+        let (n, m) = by.dim();
+        let mut out = vec![(0.0_f64, 0.0_f64); n * m];
+        for k in 0..m {
+            let mut re = vec![0.0; n];
+            let mut im = vec![0.0; n];
+            for i in 0..n {
+                re[i] = by[(self.piv[i], k)];
+            }
+            for i in 0..n {
+                for j in 0..i {
+                    let (ur, ui) = cmul(self.re[i * n + j], self.im[i * n + j], re[j], im[j]);
+                    re[i] -= ur;
+                    im[i] -= ui;
+                }
+            }
+            for i in (0..n).rev() {
+                let mut acc_re = re[i];
+                let mut acc_im = im[i];
+                for j in (i + 1)..n {
+                    let (ur, ui) = cmul(self.re[i * n + j], self.im[i * n + j], re[j], im[j]);
+                    acc_re -= ur;
+                    acc_im -= ui;
+                }
+                let (xr, xi) = cdiv(acc_re, acc_im, self.re[i * n + i], self.im[i * n + i]);
+                if !xr.is_finite() || !xi.is_finite() {
+                    return Err(SaddleError::NonFinite("FEAST complex solve"));
+                }
+                re[i] = xr;
+                im[i] = xi;
+                out[k * n + i] = (xr, xi);
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(not(feature = "faer"))]
+fn hypot(re: f64, im: f64) -> f64 {
+    re.abs().max(im.abs())
+}
+
+#[cfg(not(feature = "faer"))]
+fn cmul(ar: f64, ai: f64, br: f64, bi: f64) -> (f64, f64) {
+    (ar * br - ai * bi, ar * bi + ai * br)
+}
+
+#[cfg(not(feature = "faer"))]
+fn cdiv(ar: f64, ai: f64, br: f64, bi: f64) -> (f64, f64) {
+    let den = br * br + bi * bi;
+    ((ar * br + ai * bi) / den, (ai * br - ar * bi) / den)
 }
 
 /// Rayleigh-Ritz of the pencil on the columns of `q`, ascending, `B`-orthonormal.
@@ -1798,6 +2126,8 @@ fn feast_certify(
     a: ArrayView2<f64>,
     b: ArrayView2<f64>,
     x: Array2<f64>,
+    split: &contour_band::BandSplit,
+    off_band: f64,
     emin: f64,
     emax: f64,
     loops: usize,
@@ -1830,13 +2160,22 @@ fn feast_certify(
         .filter(|&k| emin <= values[k] && values[k] <= emax)
         .collect();
     order.sort_by(|&i, &j| values[i].total_cmp(&values[j]));
+    let off_of = |k: usize| contour_band::pencil_off_band(values[k], split).max(off_band);
+    // The Weyl radius stays the certified bound of the refined pair. The
+    // residual adds ||E|| on top of that pair, so a dropped off-band entry
+    // cannot hide inside a zero residual. The enclosure is the Weyl radius.
     let radius = |k: usize| report.weyl_eig_bounds[k];
     Ok(FeastSpectrum {
         values: order.iter().map(|&k| values[k]).collect(),
         vectors: Array2::from_shape_fn((n, order.len()), |(i, c)| x_cm[order[c] * n + i]),
         residuals: order
             .iter()
-            .map(|&k| rgsafemath_core::blue_norm2(&r_cm[k * n..(k + 1) * n]))
+            .map(|&k| {
+                let exact = rgsafemath_core::blue_norm2(&r_cm[k * n..(k + 1) * n]);
+                rgsafemath_core::Interval::point(exact)
+                    .add_interval(rgsafemath_core::Interval::point(off_of(k)))
+                    .hi
+            })
             .collect(),
         radii: order.iter().map(|&k| radius(k)).collect(),
         enclosures: order

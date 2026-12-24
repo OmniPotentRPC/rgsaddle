@@ -2,9 +2,12 @@
 symmetric pencil with positive definite =B=, whose eigenvalues lie in a closed
 interval.
 It follows Polizzi's FEAST: Gauss-Legendre quadrature of the resolvent on a
-circle through the interval ends, one complex shifted solve per node, and a
-Rayleigh-Ritz step on the filtered subspace, which grows until the interval no
-longer fills it.
+circle through the interval ends, one complex LU of `(z B - A)` per node
+reused on every loop, and a Rayleigh-Ritz step on the filtered subspace,
+which grows until the interval no longer fills it.
+A shift whose =1e-12= band is narrow is factored as a complex band. Entries
+outside that band stay in the remainder =E= and are enclosed with
+=rgsafemath_core::Interval=. They are not dropped.
 Each returned pair in =FeastSpectrum= carries its residual rounded once, a Weyl
 radius, and an outward-rounded enclosure of its eigenvalue from
-=rgsafemath-core=.
+=rgsafemath-core=. The residual and the radius include an upper bound on =||E||=.

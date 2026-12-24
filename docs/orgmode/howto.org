@@ -120,6 +120,11 @@ eigenvalue from =rgsafemath-core=.
 An iteration that ends at the loop limit still returns its pairs, with
 =converged= false.
 
+=pencil_inertia(a, b, shift)= is the inertia of =A - shift B=.
+Each entry of the shift is an =Interval= enclosure, and each pivot sign is
+read from an enclosure that excludes zero.
+A pivot enclosure that contains zero is refused.
+
 * Drive an ASE band with NEBOptimizer
 =howto/neb-optimizer= is =rgsaddle.ase.NEBOptimizer=. It takes the band of ASE images and the ASE keywords =method=, =alpha=, =rtol=, =C1=, =C2=, and =verbose=. ~method='ODE'~ is the adaptive ODE12r step. ~method='static'~ is the fixed step. =run(fmax, steps)= stops on =NEB.get_residual=.
 
