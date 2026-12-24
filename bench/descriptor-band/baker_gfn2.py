@@ -126,7 +126,9 @@ def compare(name):
     surface = Surface(first)
     reactant, e_reactant = relaxed(first)
     product, e_product = relaxed(last)
-    print(f"{name}: energies from the reactant, product {e_product - e_reactant:.3f} eV")
+    print(
+        f"{name}: energies from the reactant, product {e_product - e_reactant:.3f} eV"
+    )
     print(HEADER)
     for n_images in IMAGES:
         path = rgsaddle.idpp_path(reactant, product, n_images)
