@@ -1,2 +1,0 @@
-The crate needs =rgmin= 2.2.
-A walk can differ in the last digits from one with =rgmin= 2.0, because the small matrices of the rational-function steps are solved by another iteration since 2.1.

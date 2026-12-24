@@ -1,2 +1,0 @@
-=Rotation::gradient= solves its quaternion matrix once.
-It solved the same matrix again for each Cartesian component.

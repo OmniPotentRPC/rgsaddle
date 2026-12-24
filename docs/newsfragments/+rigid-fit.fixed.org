@@ -1,3 +1,0 @@
-=kabsch_rotation= and =kabsch_rmsd= turn an almost straight chain back about its axis.
-With a bend =b= in a chain of length =l= the turn was open by up to =EPSILON (l / b)^2=, because the quaternion matrix is rounded at the square of the coordinates.
-The neighbour fit of a free band, the alignment in =connect= and the structure distance of the ART search use this rotation.

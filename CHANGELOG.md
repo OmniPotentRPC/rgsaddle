@@ -5,6 +5,21 @@ All notable changes to rgsaddle since 0.3.2 are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0] - 2026-12-24
+
+### Changed
+
+- `Rotation::gradient` solves its quaternion matrix once. It solved the same matrix again for each Cartesian component.
+- The crate needs `rgmin` 2.2. A walk can differ in the last digits from one with `rgmin` 2.0, because the small matrices of the rational-function steps are solved by another iteration since 2.1.
+- The mode of a Lanczos estimate has no negative component along the direction it started from. Its sign was arbitrary, and the error of a forward difference changes its sign with the mode, so a search with `FiniteDifference::Forward` can take other steps. The tridiagonal matrix of the estimate is solved with `rgmin`, and a solve that does not converge is an error.
+
+### Fixed
+
+- `connect` returns an error when the Hessian of a saddle is not finite or its spectrum does not converge, and it runs without the `faer` feature. A Hessian that is not finite was read as one without a negative curvature, and the other two cases were a panic.
+- `kabsch_rotation` and `kabsch_rmsd` turn an almost straight chain back about its axis. With a bend `b` in a chain of length `l` the turn was open by up to `EPSILON (l / b)^2`, because the quaternion matrix is rounded at the square of the coordinates. The neighbour fit of a free band, the alignment in `connect` and the structure distance of the ART search use this rotation.
+- `nichols::sym_eigh` returns the spectrum of a Hessian in any unit, and the index-1 and P-RFO steps on top of it need less time from 15 coordinates on. It was a Jacobi iteration that stopped at couplings below 1e-15 whatever the size of the diagonal, so a Hessian with entries below that came back as it was, and that ended after 64 sweeps without a check that they were enough. The spectrum comes from faer. The steps change by rounding, and with 300 coordinates the spectrum takes about a twentieth of the time.
+- The descriptor band returns the error when the rigid fit of two neighbouring images fails. It went on with the plain difference of the images, which depends on the turn between them.
+
 ## [3.1.0] - 2026-12-24
 
 ### Added

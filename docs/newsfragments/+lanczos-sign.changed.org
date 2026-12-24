@@ -1,3 +1,0 @@
-The mode of a Lanczos estimate has no negative component along the direction it started from.
-Its sign was arbitrary, and the error of a forward difference changes its sign with the mode, so a search with =FiniteDifference::Forward= can take other steps.
-The tridiagonal matrix of the estimate is solved with =rgmin=, and a solve that does not converge is an error.

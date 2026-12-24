@@ -1,2 +1,0 @@
-=connect= returns an error when the Hessian of a saddle is not finite or its spectrum does not converge, and it runs without the =faer= feature.
-A Hessian that is not finite was read as one without a negative curvature, and the other two cases were a panic.

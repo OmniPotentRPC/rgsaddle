@@ -1,3 +1,0 @@
-=nichols::sym_eigh= returns the spectrum of a Hessian in any unit, and the index-1 and P-RFO steps on top of it need less time from 15 coordinates on.
-It was a Jacobi iteration that stopped at couplings below 1e-15 whatever the size of the diagonal, so a Hessian with entries below that came back as it was, and that ended after 64 sweeps without a check that they were enough.
-The spectrum comes from faer. The steps change by rounding, and with 300 coordinates the spectrum takes about a twentieth of the time.
