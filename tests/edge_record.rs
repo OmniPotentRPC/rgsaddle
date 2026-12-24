@@ -433,7 +433,7 @@ fn a_rhombus_joins_a_tetrahedron_and_its_mirror_image() {
     let check = SaddleIndexCheck::default()
         .with_difference(FiniteDifference::Central)
         .with_dr(1e-4);
-    let request = EdgeRequest::saddle(rhombus.clone()).with_saddle_check(check.clone());
+    let request = EdgeRequest::saddle(rhombus.clone()).with_saddle_check(check);
     let record = edge(&Surface::new(lennard_jones), &request, default_same_minimum).unwrap();
     assert_eq!(record.status, EdgeStatus::Joined, "{:?}", record.failure);
     assert_eq!(record.ends, [EndRole::New; 2]);
@@ -467,7 +467,7 @@ fn a_rhombus_joins_a_tetrahedron_and_its_mirror_image() {
     let surface = Surface::new(lennard_jones);
     let request = EdgeRequest::minima(left.clone(), right.clone(), identity())
         .with_connect(ConnectConfig::optbench(2_000))
-        .with_saddle_check(check.clone())
+        .with_saddle_check(check)
         .with_known(vec![
             KnownMinimum::new(0, left),
             KnownMinimum::new(1, right),
