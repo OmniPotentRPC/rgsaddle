@@ -30,7 +30,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'push' ||
       contains(github.event.pull_request.labels.*.name, 'wheels')
-    uses: OmniPotentRPC/rgpot/.github/workflows/py-wheels.yml@10a4dce7a9dc52dbbf043033ac7b9715c812e191
+    uses: OmniPotentRPC/rgpot/.github/workflows/py-wheels.yml@50369717f9dfdbb33409cff5aa29f7ef329b3f5c
     with:
       package-dir: .
       import-names: rgsaddle._core
@@ -62,7 +62,7 @@ jobs:
 
   freethreading:
     if: github.event.action != 'labeled'
-    uses: OmniPotentRPC/rgpot/.github/workflows/py-freethreading.yml@10a4dce7a9dc52dbbf043033ac7b9715c812e191
+    uses: OmniPotentRPC/rgpot/.github/workflows/py-freethreading.yml@50369717f9dfdbb33409cff5aa29f7ef329b3f5c
     with:
       package-dir: .
       import-names: rgsaddle._core
@@ -76,7 +76,7 @@ jobs:
   # ase job below runs them with RGSADDLE_REQUIRE_ASE=1.
   tsan:
     if: github.event.action != 'labeled'
-    uses: OmniPotentRPC/rgpot/.github/workflows/py-tsan.yml@10a4dce7a9dc52dbbf043033ac7b9715c812e191
+    uses: OmniPotentRPC/rgpot/.github/workflows/py-tsan.yml@50369717f9dfdbb33409cff5aa29f7ef329b3f5c
     with:
       package-dir: .
       import-names: rgsaddle._core
@@ -116,7 +116,7 @@ jobs:
 
   typing:
     if: github.event.action != 'labeled'
-    uses: OmniPotentRPC/rgpot/.github/workflows/py-typing.yml@10a4dce7a9dc52dbbf043033ac7b9715c812e191
+    uses: OmniPotentRPC/rgpot/.github/workflows/py-typing.yml@50369717f9dfdbb33409cff5aa29f7ef329b3f5c
     with:
       package-dir: .
       import-names: rgsaddle._core
@@ -127,7 +127,7 @@ jobs:
 
   rgbind-sync:
     if: github.event.action != 'labeled'
-    uses: OmniPotentRPC/rgpot/.github/workflows/py-rgbind-sync.yml@10a4dce7a9dc52dbbf043033ac7b9715c812e191
+    uses: OmniPotentRPC/rgpot/.github/workflows/py-rgbind-sync.yml@50369717f9dfdbb33409cff5aa29f7ef329b3f5c
     with:
       vendored-path: include/rgbind/rgbind.hpp
-      rgpot-ref: bb82209d778dbe7fe55855abee5f783708bad893
+      rgpot-ref: 6613aa42ee3f17654213ccfc4499795b5a1f8350
