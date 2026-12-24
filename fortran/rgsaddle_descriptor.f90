@@ -77,6 +77,9 @@ module rgsaddle_descriptor
     private
     ! Allocatable, because gfortran rejects a variable whose type has a
     ! default initializer and a finalizer under -std=f2008 -Werror.
+    ! Allocated only while the handle owns a band: gfortran's -fcheck=pointer
+    ! takes a null pointer passed by value for an actual argument that is not
+    ! allocated.
     type(c_ptr), allocatable :: raw
   contains
     final :: band_finalize
@@ -226,7 +229,7 @@ contains
     integer(c_int32_t), intent(in), contiguous, target, optional :: atomic_numbers(:)
     real(c_double), intent(in), contiguous, target, optional :: cell(:)
     integer(c_int8_t), intent(in), contiguous, target, optional :: fixed_atoms(:)
-    type(c_ptr) :: numbers_ptr, cell_ptr, fixed_ptr
+    type(c_ptr) :: numbers_ptr, cell_ptr, fixed_ptr, ptr
     if (.not. shape_ok(n_images, n_atoms, atomic_numbers, cell, fixed_atoms)) then
       status = RGSADDLE_SHAPE
       return
@@ -238,10 +241,9 @@ contains
     if (present(cell)) cell_ptr = c_loc(cell)
     if (present(fixed_atoms)) fixed_ptr = c_loc(fixed_atoms)
     call band_finalize(self)
-    allocate(self%raw)
-    self%raw = c_null_ptr
     status = c_descriptor_band_create(config, spec, n_images, n_atoms, positions, numbers_ptr, &
-      cell_ptr, fixed_ptr, self%raw)
+      cell_ptr, fixed_ptr, ptr)
+    if (status == RGSADDLE_OK) call store_raw(self%raw, ptr)
   end function band_create
 
   recursive integer(c_int) function band_create_from_capnp(self, config, capnp_bytes, n_images, &
@@ -254,7 +256,7 @@ contains
     real(c_double), intent(in) :: positions(*)
     integer(c_int32_t), intent(in), contiguous, target, optional :: atomic_numbers(:)
     real(c_double), intent(in), contiguous, target, optional :: cell(:)
-    type(c_ptr) :: numbers_ptr, cell_ptr
+    type(c_ptr) :: numbers_ptr, cell_ptr, ptr
     if (.not. shape_ok(n_images, n_atoms, atomic_numbers, cell)) then
       status = RGSADDLE_SHAPE
       return
@@ -264,11 +266,17 @@ contains
     if (present(atomic_numbers)) numbers_ptr = c_loc(atomic_numbers)
     if (present(cell)) cell_ptr = c_loc(cell)
     call band_finalize(self)
-    allocate(self%raw)
-    self%raw = c_null_ptr
     status = c_descriptor_band_create_from_capnp(config, capnp_bytes, &
-      size(capnp_bytes, kind=c_size_t), n_images, n_atoms, positions, numbers_ptr, cell_ptr, self%raw)
+      size(capnp_bytes, kind=c_size_t), n_images, n_atoms, positions, numbers_ptr, cell_ptr, ptr)
+    if (status == RGSADDLE_OK) call store_raw(self%raw, ptr)
   end function band_create_from_capnp
+
+  recursive subroutine store_raw(slot, ptr)
+    type(c_ptr), allocatable, intent(inout) :: slot
+    type(c_ptr), intent(in) :: ptr
+    allocate(slot)
+    slot = ptr
+  end subroutine store_raw
 
   ! Whether a band can have this shape and every optional array has the
   ! length that follows from it.
