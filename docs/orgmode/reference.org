@@ -200,6 +200,7 @@ Every public configuration struct, its public fields, and the corresponding chai
 | =CrystalSymmetryOperation= | =centre= (=with_centre=), =permutation= (=with_permutation=), =rotation= (=with_rotation=), =translation= (=with_translation=) |
 | =CurvatureBound= | =fraction= (=with_fraction=), =lambda0= (=with_lambda0=), =slope= (=with_slope=) |
 | =DirectionCoverConfig= | =art= (=with_art=), =art_max_steps= (=with_art_max_steps=), =batch= (=with_batch=), =cell= (=with_cell=), =cover_points= (=with_cover_points=), =cover_sweeps= (=with_cover_sweeps=), =ei_margin= (=with_ei_margin=), =kick_radius= (=with_kick_radius=), =kick_width= (=with_kick_width=), =length_scale= (=with_length_scale=), =minimum_energy_tol= (=with_minimum_energy_tol=), =minimum_rmsd_tol= (=with_minimum_rmsd_tol=), =policy= (=with_policy=), =saddle_energy_tol= (=with_saddle_energy_tol=), =saddle_rmsd_tol= (=with_saddle_rmsd_tol=) |
+| =EdgeRequest= | =connect= (=with_connect=), =frozen= (=with_frozen=), =irc= (=with_irc=), =known= (=with_known=), =masses= (=with_masses=), =path_steps= (=with_path_steps=), =pbc= (=with_pbc=), =quench= (=with_quench=), =saddle_check= (=with_saddle_check=), =start= (=EdgeRequest::saddle=, =EdgeRequest::minima=) |
 | =ExpBandPrecon= | =a= (=with_a=), =c_stab= (=with_c_stab=), =mu= (=with_mu=), =r_cut_factor= (=with_r_cut_factor=) |
 | =FmmSolver= | =green= (=with_green=), =leaf= (=with_leaf=), =theta= (=with_theta=) |
 | =ForceMatchOpts= | =bond_scale= (=with_bond_scale=), =kinds= (=with_kinds=), =rcut_factor= (=with_rcut_factor=), =tvecs= (=with_tvecs=) |

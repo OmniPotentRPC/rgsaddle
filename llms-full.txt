@@ -352,6 +352,7 @@ Every public module exported by `src/lib.rs`, with its public types, free functi
 | `constraints` | Types: `Constraints`, `Equality`, `InternalCounts` |
 | `covalent` | Functions: `atomic_number`, `covalent_radius`, `element_symbol`. Constants: `CORDERO_2008_PM`, `LAST_CORDERO_Z` |
 | `direction_cover` | Types: `ArmFailure`, `ArmId`, `ArmOutcome`, `ArmPolicy`, `ArmRecord`, `ArmSuggestion`, `ArmTrial`, `AtomCoverage`, `CoverBudget`, `CoverageReport`, `DirectionCover`, `DirectionCoverConfig`, `ProductState`, `SaddleEntry`. Functions: `covering_radius_s2`, `sphere_cover` |
+| `edge` | Types: `ChargedEvaluations`, `EdgeFailure`, `EdgeRecord`, `EdgeRequest`, `EdgeStage`, `EdgeStart`, `EdgeStatus`, `EndRole`, `KnownMinimum`, `ReactionCoordinate`. Functions: `default_same_minimum`, `edge`, `edge_with_quench`. Constants: `DEFAULT_PATH_STEPS`, `EDGE_FORMAT`. See [the edge of a saddle](howto/irc.html) |
 | `eigensolve` | Types: `EigenDevice`, `ExpandKind`, `RitzDecomposition`. Functions: `dense_logabsdet`, `eigh_on`, `exact_eigh`, `exact_eigvalsh`, `expand`, `faer_eigh`, `lowest_on`, `rayleigh_ritz`, `rayleigh_ritz_iter`, `relative_zero_tolerance`, `solve_dense`, `solve_dense_matrix`, `spd_logdet` |
 | `elastic` | Types: `ElasticMultipole`, `LocalField`, `Octupole`, `Quadrupole`, `StrainGradient`. Functions: `quadrupole_energy` |
 | `elastic_dipole` | Types: `AnisotropicGreen`, `AnisotropicGreenConfig`, `CorrectedEnergy`, `CorrectedRate`, `DefectDipole`, `ElasticConstants`, `ElasticCorrection`, `ElasticPairState`, `ElasticRate`, `GreenSecondDerivative`, `InteractionEstimate`, `PeriodicElastic`, `PeriodicElasticConfig`, `Tensor4` |
@@ -448,6 +449,7 @@ Every public configuration struct, its public fields, and the corresponding chai
 | `CrystalSymmetryOperation` | `centre` (`with_centre`), `permutation` (`with_permutation`), `rotation` (`with_rotation`), `translation` (`with_translation`) |
 | `CurvatureBound` | `fraction` (`with_fraction`), `lambda0` (`with_lambda0`), `slope` (`with_slope`) |
 | `DirectionCoverConfig` | `art` (`with_art`), `art_max_steps` (`with_art_max_steps`), `batch` (`with_batch`), `cell` (`with_cell`), `cover_points` (`with_cover_points`), `cover_sweeps` (`with_cover_sweeps`), `ei_margin` (`with_ei_margin`), `kick_radius` (`with_kick_radius`), `kick_width` (`with_kick_width`), `length_scale` (`with_length_scale`), `minimum_energy_tol` (`with_minimum_energy_tol`), `minimum_rmsd_tol` (`with_minimum_rmsd_tol`), `policy` (`with_policy`), `saddle_energy_tol` (`with_saddle_energy_tol`), `saddle_rmsd_tol` (`with_saddle_rmsd_tol`) |
+| `EdgeRequest` | `connect` (`with_connect`), `frozen` (`with_frozen`), `irc` (`with_irc`), `known` (`with_known`), `masses` (`with_masses`), `path_steps` (`with_path_steps`), `pbc` (`with_pbc`), `quench` (`with_quench`), `saddle_check` (`with_saddle_check`), `start` (`EdgeRequest::saddle`, `EdgeRequest::minima`) |
 | `ExpBandPrecon` | `a` (`with_a`), `c_stab` (`with_c_stab`), `mu` (`with_mu`), `r_cut_factor` (`with_r_cut_factor`) |
 | `FmmSolver` | `green` (`with_green`), `leaf` (`with_leaf`), `theta` (`with_theta`) |
 | `ForceMatchOpts` | `bond_scale` (`with_bond_scale`), `kinds` (`with_kinds`), `rcut_factor` (`with_rcut_factor`), `tvecs` (`with_tvecs`) |
@@ -3374,6 +3376,61 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 Select `L2Norm` or `LinfNorm` for a generic vector packing. `MaxForceOnAtom` groups Cartesian triples. The C interface exposes construction, stepping, position access, direction changes, reset and destruction; `tests/c/irc_abi.c` exercises both directions of both sphere kinds and the Morokuma path. `RGSADDLE_IRC_SELLA_SPHERE` needs ABI minor 35. A config whose version minor is 34 or older runs the Sella sphere for every kind but `RGSADDLE_IRC_MOROKUMA`, and from minor 35 an unknown kind makes create return NULL. Minor 34 is the curvature probe and leaves IRC kinds unchanged.
 
+## Keep the edge of a saddle in one record
+
+`edge` runs the whole descent from a saddle.
+It counts the negative curvatures, follows both branches, relaxes both ends with L-BFGS and returns one `EdgeRecord`.
+The record holds the stationary points with the settings of the solver that found them, the two barriers, the path with its arc length, and the surface evaluations of the search, the path and the relaxation.
+It also says what each end is: a minimum the caller knows, a new one, the same minimum twice, or none.
+
+```rust
+use ndarray::{Array1, ArrayView1, array};
+use rgmin::{Control, Method, PathSettings, SolverIdentity, StationaryPoint, StopReason};
+use rgsaddle::{
+    EdgeRequest, EdgeStatus, EndRole, KnownMinimum, PointSurface, SaddleError,
+    default_same_minimum, edge,
+};
+
+struct DoubleWell;
+
+impl PointSurface for DoubleWell {
+    fn eval(&self, r: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let (x, y, z) = (r[0], r[1], r[2]);
+        let energy = (x * x - 1.0).powi(2) + y * y + z * z;
+        Ok((energy, array![4.0 * x * (x * x - 1.0), 2.0 * y, 2.0 * z]))
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let settings = PathSettings::from_control(Control::default());
+    let solver = SolverIdentity::new(Method::lbfgs(), settings);
+    let converged = |energy, x| {
+        let (point, gradient) = (array![x, 0.0, 0.0], Array1::zeros(3));
+        StationaryPoint::new(energy, point, gradient, StopReason::Converged, 1, solver.clone())
+    };
+    let request = EdgeRequest::saddle(converged(1.0, 0.0)?)
+        .with_masses(array![15.999])
+        .with_known(vec![KnownMinimum::new(7, converged(0.0, -1.0)?)]);
+    let record = edge(&DoubleWell, &request, default_same_minimum)?;
+    assert_eq!(record.status, EdgeStatus::Joined);
+    assert_eq!(record.ends, [EndRole::Known { index: 7 }, EndRole::New]);
+    println!("barriers {:?}, {} evaluations", record.barriers, record.evals.total());
+    Ok(())
+}
+```
+
+An `EdgeRequest` starts from a saddle, or from two minima between which `connect` finds the saddle.
+With `with_masses` the path is the steepest descent in mass-weighted coordinates, and without masses every coordinate has unit weight.
+The two paths can end in different minima, so a search over atoms needs the masses.
+`with_frozen` holds coordinates in every stage.
+
+`edge_with_quench` takes the relaxation as a function that returns a `StationaryPoint`, for another method or another stop.
+`EdgeRecord::new` builds the record of stages that the caller ran itself.
+
+A stage that stops with an error leaves a record as well.
+Its `failure` names the stage, the side of the saddle, the step and the error, and the evaluations made until then stay counted.
+`at_minimum` tells for each branch whether the path reached a minimum or used up its `path_steps` before the relaxation took over.
+
 # Geodesic initial paths (`docs/orgmode/howto/geodesic.org`)
 
 > Shorten an initial path in a redundant coordinate chart before any potential call
@@ -4784,6 +4841,8 @@ The Rust sessions are the source of the mechanics. The Python classes in `rgsadd
 Rates and free energies belong to [rgflux](https://github.com/OmniPotentRPC/rgflux), and the copies of them that this crate compiled are gone.
 No `rgsaddle_*` symbol was added or removed (ABI major 2, minor 78), so a host that makes none of the calls below only links the new library.
 The library no longer exports the `minimage_*` names, which none of its headers declared; a host that used them links minimage itself.
+`cargo cinstall` installs the shared library as `librgsaddle.so.3`, because cargo-c names it after the major version of the crate.
+A program linked with `librgsaddle.so.2` only has to be linked again.
 
 | Layer | 2.1 | 3.0 |
 | --- | --- | --- |

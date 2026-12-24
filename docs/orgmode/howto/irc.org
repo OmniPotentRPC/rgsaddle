@@ -136,4 +136,4 @@ The two paths can end in different minima, so a search over atoms needs the mass
 
 A stage that stops with an error leaves a record as well.
 Its ~failure~ names the stage, the side of the saddle, the step and the error, and the evaluations made until then stay counted.
-~at_minimum~ tells for each branch whether the path reached a minimum or ran out of steps before the relaxation took over.
+~at_minimum~ tells for each branch whether the path reached a minimum or used up its ~path_steps~ before the relaxation took over.
