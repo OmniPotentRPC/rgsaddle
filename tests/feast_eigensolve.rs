@@ -82,6 +82,11 @@ fn assert_certified(
         "{label}: did not converge in {} loops",
         found.loops
     );
+    assert!(
+        found.loops <= 4,
+        "{label}: took {} loops, an 8 node contour filter needs at most 4",
+        found.loops
+    );
     let frobenius = |m: ArrayView2<f64>| m.iter().map(|v| v * v).sum::<f64>().sqrt();
     let (norm_a, norm_b) = (frobenius(a), frobenius(b));
     for (k, &exact) in expected.iter().enumerate() {
