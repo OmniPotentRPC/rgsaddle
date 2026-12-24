@@ -38,6 +38,8 @@
   A step of =IrcKind::SellaSphere= added its radius also when its trial was refused and the point stayed, and when it ended inside its sphere, so the arc was longer than the path.
   A =IrcKind::Morokuma= branch that returns to the point before takes the length of that step off again.
   A step may end inside its sphere from an arc of eight radii on, so a branch with refused trials can take other steps now.
+- The edit link on each manual page opens its Org source.
+  Generated reference pages without an Org chapter omit the link.
 - The energy-weighted springs take =E_max= from every image of the band, as Eq. (6) of Henkelman, Uberuaga and Jonsson, J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672, defines it.
   Before, only the interior images counted.
   This changes the constants of a band whose highest image is an end image and lies above =E_ref=: with =EnergyReference::LowerEndpoint=, or with ends carried by =EnergyEnds::Path=.
