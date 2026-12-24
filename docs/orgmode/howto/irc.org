@@ -53,6 +53,7 @@ fn main() -> Result<(), SaddleError> {
 #+end_src
 
 ~set_direction~ restores the saddle and reverses the launch. ~reset~ clears the approximation at a surface change. A sphere step rejects an energy increase above its specified numerical threshold and reduces the radius.
+The report's ~arc~ grows by the displacement that a step keeps, so a step whose trials were all refused leaves it as it is.
 Each later step without a rejection doubles the radius back up to the requested one.
 ~set_direction~ starts each branch at the requested radius.
 
