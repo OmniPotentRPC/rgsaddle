@@ -127,6 +127,12 @@ opt-level = 3
 [profile.dev.package.gemm-common]
 opt-level = 3
 
+# colour_block_recovery_of_a_small_vacancy_is_bounded searches the pairs of
+# 6911 atoms 846 times and has a limit of 60 seconds. The recovery took 93
+# and 95 seconds with this crate at opt-level 0, 9 and 10 at opt-level 3.
+[profile.dev.package.linkcell]
+opt-level = 3
+
 # cargo test inherits dev and would compile this crate at opt-level 0.
 # colour_block_strong_scaling_on_vacancy_cells recovers a 10975-atom
 # vacancy and a 97555-atom vacancy, five times at each thread count.
