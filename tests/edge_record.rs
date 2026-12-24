@@ -263,15 +263,15 @@ fn check_energies(
         (found.value - saddle.value).abs() <= top,
         "saddle {found:?}"
     );
-    for side in 0..2 {
-        let end = record.minima[side].as_ref().unwrap();
+    for ((end, barrier), reference) in record.minima.iter().zip(record.barriers).zip(ends) {
+        let end = end.as_ref().unwrap();
         let bottom = energy_error(model, end, free);
-        assert!((end.value - ends[side].value).abs() <= bottom, "{end:?}");
-        let barrier = record.barriers[side].unwrap();
-        let reference = saddle.value - ends[side].value;
+        assert!((end.value - reference.value).abs() <= bottom, "{end:?}");
+        let barrier = barrier.unwrap();
+        let height = saddle.value - reference.value;
         assert!(
-            (barrier - reference).abs() <= top + bottom,
-            "barrier {barrier} for {reference} within {top} + {bottom}"
+            (barrier - height).abs() <= top + bottom,
+            "barrier {barrier} for {height} within {top} + {bottom}"
         );
     }
 }
