@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Zip};
-use rgmin::{Accept, Conjugacy, ConjugacyContext, Control, Method, Solver};
+use rgmin::{Accept, Conjugacy, ConjugacyContext, Control, Method, SmallEigenError, Solver};
 
 use crate::error::SaddleError;
 use crate::force::ForceGate;
@@ -1534,8 +1534,7 @@ fn lanczos_mode<S: PointSurface>(
                 .for_each(|w, &q| *w -= q * overlap);
         }
         let b = w.dot(&*w).sqrt();
-        let theta = ritz.lowest(alpha, beta);
-        let s = &ritz.vector;
+        let (theta, s) = ritz.lowest(alpha, beta)?;
         let residual = b * s[j].abs();
         // Olsen, Kroes, Henkelman, Arnaldsson, and Jónsson, J. Chem.
         // Phys. 121, 9776 (2004), doi:10.1063/1.1809574: stop on the
@@ -1602,42 +1601,63 @@ struct LanczosWork {
     block: KrylovBlock,
 }
 
-/// Tables of [`lowest_ritz`], kept between calls.
+/// Lowest eigenpair of a Lanczos tridiagonal, in tables kept between calls.
 #[derive(Default)]
 struct RitzWork {
-    /// The tridiagonal, rotated in place, `k * k` row-major.
-    t: Vec<f64>,
-    /// Eigenvector table `v[row * k + col]`.
-    v: Vec<f64>,
-    /// The lowest eigenvector.
-    vector: Vec<f64>,
+    /// The diagonal, and the Ritz values after a solve.
+    values: Vec<f64>,
+    /// The couplings and one spare entry.
+    couplings: Vec<f64>,
+    /// The eigenvector of `values[j]` at `j * k..(j + 1) * k`.
+    vectors: Vec<f64>,
 }
 
 impl RitzWork {
-    /// [`lowest_ritz`] into these tables; the eigenvector lands in
-    /// `self.vector`.
-    fn lowest(&mut self, alpha: &[f64], beta: &[f64]) -> f64 {
+    /// Lowest eigenpair of the symmetric tridiagonal (`alpha`, `beta`). The
+    /// eigenvector is in the Lanczos basis. Its first component is not
+    /// negative, so the mode it forms stays on the side of the seed.
+    ///
+    /// An action that is not finite leaves no spectrum. The value is NaN then,
+    /// which a caller refuses as a curvature, and the mode is the seed.
+    fn lowest(&mut self, alpha: &[f64], beta: &[f64]) -> Result<(f64, &[f64]), SaddleError> {
         let k = alpha.len();
-        self.t.clear();
-        self.t.resize(k * k, 0.0);
-        for i in 0..k {
-            self.t[i * k + i] = alpha[i];
-            if i + 1 < k {
-                self.t[i * k + i + 1] = beta[i];
-                self.t[(i + 1) * k + i] = beta[i];
-            }
-        }
-        jacobi_eigen(&mut self.t, &mut self.v, k);
+        self.values.clear();
+        self.values.extend_from_slice(alpha);
+        self.couplings.clear();
+        self.couplings.extend_from_slice(beta);
+        self.couplings.push(0.0);
+        self.vectors.clear();
+        self.vectors.resize(k * k, 0.0);
+        let solved = rgmin::tridiagonal_eig_in_place(
+            &mut self.values,
+            &mut self.couplings,
+            &mut self.vectors,
+        );
         let mut lowest = 0;
-        for i in 1..k {
-            if self.t[i * k + i] < self.t[lowest * k + lowest] {
-                lowest = i;
+        match solved {
+            Ok(()) => {
+                for (j, value) in self.values.iter().enumerate() {
+                    if *value < self.values[lowest] {
+                        lowest = j;
+                    }
+                }
+            }
+            Err(SmallEigenError::NotFinite) => {
+                self.values[0] = f64::NAN;
+                self.vectors.fill(0.0);
+                self.vectors[0] = 1.0;
+            }
+            Err(error) => {
+                return Err(SaddleError::Solver(format!("Lanczos tridiagonal: {error}")));
             }
         }
-        self.vector.clear();
-        self.vector
-            .extend((0..k).map(|row| self.v[row * k + lowest]));
-        self.t[lowest * k + lowest]
+        let vector = &mut self.vectors[lowest * k..(lowest + 1) * k];
+        if vector[0] < 0.0 {
+            for component in vector.iter_mut() {
+                *component = -*component;
+            }
+        }
+        Ok((self.values[lowest], vector))
     }
 }
 
@@ -1667,14 +1687,6 @@ fn lanczos_ritz_agreed(
         return false;
     };
     ritz_value_agreed(theta, old, scale, rel_tol.unwrap_or(rotation_tol))
-}
-
-/// Lowest eigenpair of the symmetric tridiagonal (alpha, beta), with
-/// the eigenvector in the Lanczos basis.
-fn lowest_ritz(alpha: &[f64], beta: &[f64]) -> (f64, Vec<f64>) {
-    let mut work = RitzWork::default();
-    let theta = work.lowest(alpha, beta);
-    (theta, work.vector)
 }
 
 /// Components of an eigenvector with eigenvalue `lambda` on the Lanczos
@@ -1715,77 +1727,24 @@ fn lanczos_components(alpha: &[f64], beta: &[f64], lambda: f64) -> Option<Vec<f6
 /// Edinburgh 46, 289 (1927), doi:10.1017/S0370164600022070) then
 /// extrapolates `previous`, `theta`, and that prediction when the steps
 /// fall and shrink. Otherwise the prediction is the estimate.
-fn extrapolated_eigenvalue(alpha: &[f64], beta: &[f64], previous: Option<f64>, theta: f64) -> f64 {
+fn extrapolated_eigenvalue(
+    alpha: &[f64],
+    beta: &[f64],
+    previous: Option<f64>,
+    theta: f64,
+) -> Result<f64, SaddleError> {
     let mut ahead = alpha.to_vec();
     ahead.push(alpha[alpha.len() - 1]);
-    let (next, _) = lowest_ritz(&ahead, beta);
+    let (next, _) = RitzWork::default().lowest(&ahead, beta)?;
     let Some(previous) = previous else {
-        return next;
+        return Ok(next);
     };
     let (d1, d2) = (theta - previous, next - theta);
-    if d1 < 0.0 && d2 < 0.0 && d2 > d1 {
+    Ok(if d1 < 0.0 && d2 < 0.0 && d2 > d1 {
         next - d2 * d2 / (d2 - d1)
     } else {
         next
-    }
-}
-
-/// Cyclic Jacobi for a small symmetric matrix `a`, `n * n` row-major,
-/// diagonalized in place: the eigenvalues end on its diagonal. `v`
-/// receives the eigenvector table `v[row * n + col]`.
-// The rotation sweeps touch two columns of one row at a time, so an
-// index loop is the readable form here.
-#[allow(clippy::needless_range_loop)]
-fn jacobi_eigen(a: &mut [f64], v: &mut Vec<f64>, n: usize) {
-    v.clear();
-    v.resize(n * n, 0.0);
-    for i in 0..n {
-        v[i * n + i] = 1.0;
-    }
-    let scale = a
-        .iter()
-        .fold(0.0_f64, |largest, value| largest.max(value.abs()));
-    let off_tolerance = 1e-12 * scale;
-    for _sweep in 0..64 {
-        let mut off = 0.0;
-        for i in 0..n {
-            for value in a[i * n + i + 1..(i + 1) * n].iter() {
-                off += value * value;
-            }
-        }
-        if off <= off_tolerance * off_tolerance {
-            break;
-        }
-        for p in 0..n {
-            for qi in (p + 1)..n {
-                if a[p * n + qi].abs() <= 1e-18 * scale {
-                    continue;
-                }
-                let theta = (a[qi * n + qi] - a[p * n + p]) / (2.0 * a[p * n + qi]);
-                let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
-                let c = 1.0 / (t * t + 1.0).sqrt();
-                let s = t * c;
-                for k in 0..n {
-                    let akp = a[k * n + p];
-                    let akq = a[k * n + qi];
-                    a[k * n + p] = c * akp - s * akq;
-                    a[k * n + qi] = s * akp + c * akq;
-                }
-                for k in 0..n {
-                    let apk = a[p * n + k];
-                    let aqk = a[qi * n + k];
-                    a[p * n + k] = c * apk - s * aqk;
-                    a[qi * n + k] = s * apk + c * aqk;
-                }
-                for k in 0..n {
-                    let vkp = v[k * n + p];
-                    let vkq = v[k * n + qi];
-                    v[k * n + p] = c * vkp - s * vkq;
-                    v[k * n + qi] = s * vkp + c * vkq;
-                }
-            }
-        }
-    }
+    })
 }
 
 /// The surface's answer at one point.
@@ -3001,16 +2960,18 @@ impl MinModeSession {
             w = &w - &(qi * overlap);
         }
         let b = w.dot(&w).sqrt();
-        let (theta, s) = lowest_ritz(&carry.alpha, &carry.beta);
+        let mut ritz = RitzWork::default();
+        let (theta, s) = ritz.lowest(&carry.alpha, &carry.beta)?;
         let capped = carry.alpha.len() == dim;
-        let coefficients = if !capped && b > 1e-12 * carry.scale {
+        let ahead = if !capped && b > 1e-12 * carry.scale {
             carry.beta.push(b);
             carry.q.push(w / b);
-            let target = extrapolated_eigenvalue(&carry.alpha, &carry.beta, carry.theta, theta);
-            lanczos_components(&carry.alpha, &carry.beta, target).unwrap_or(s)
+            let target = extrapolated_eigenvalue(&carry.alpha, &carry.beta, carry.theta, theta)?;
+            lanczos_components(&carry.alpha, &carry.beta, target)
         } else {
-            s
+            None
         };
+        let coefficients = ahead.as_deref().unwrap_or(s);
         carry.theta = Some(theta);
         let mut mode = Array1::zeros(dim);
         for (qi, ci) in carry.q.iter().zip(coefficients.iter()) {
@@ -4192,7 +4153,8 @@ mod tests {
     fn lanczos_components_at_a_ritz_value_are_the_ritz_vector() {
         let alpha = [2.0, -1.0, 3.0];
         let beta = [0.7, 0.4, 0.5];
-        let (theta, s) = super::lowest_ritz(&alpha, &beta[..2]);
+        let mut ritz = super::RitzWork::default();
+        let (theta, s) = ritz.lowest(&alpha, &beta[..2]).unwrap();
         let p = super::lanczos_components(&alpha, &beta, theta).unwrap();
         assert_abs_diff_eq!(p[3], 0.0, epsilon = 1e-10);
         let scale = s[0] / p[0];
