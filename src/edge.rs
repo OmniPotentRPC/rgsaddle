@@ -3,13 +3,13 @@
 //! [`edge`] takes a saddle, or two minima that [`crate::connect()`] joins
 //! through one. It certifies that the saddle has one negative curvature,
 //! follows the reaction path down on both sides with [`IrcSession`],
-//! relaxes both ends, and returns one [`EdgeRecord`]: the stationary
-//! points, the barriers, what each end is, and the surface evaluations of
-//! each stage.
+//! relaxes both ends, certifies that they have none, and returns one
+//! [`EdgeRecord`]: the stationary points, the barriers, what each end is,
+//! and the surface evaluations of each stage.
 //!
 //! A search that finds no edge has a record too. It says that a stage
 //! failed and keeps the error with the place where it arose, that an end
-//! did not converge, or that both ends are one minimum. Only an error that
+//! is no minimum, or that both ends are one minimum. Only an error that
 //! arises before the surface is evaluated, an error of the request, is
 //! returned as an error.
 //!
@@ -22,7 +22,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, s};
 use rgmin::{
     Control, LowestCurvature, Method, NegativeSpectrum, Solver, SolverIdentity, StationaryError,
     StationaryPoint, StopNorm, StopReason,
@@ -30,24 +30,35 @@ use rgmin::{
 
 use crate::art::{ArtConfig, euclidean, structure_distance};
 use crate::connect::{ConnectConfig, connect};
+use crate::eigensolve::exact_eigh;
 use crate::error::SaddleError;
 use crate::irc::{IrcConfig, IrcDirection, IrcSession};
 use crate::mass_metric::{MassMetric, MetricTangent};
-use crate::minmode::PointSurface;
+use crate::minmode::{FiniteDifference, PointSurface};
 use crate::relax::{DEFAULT_FORCE_TOL, DEFAULT_MAX_STEPS};
-use crate::saddle_index::{SaddleIndexCheck, certify_free};
+use crate::saddle_index::{Certificate, SaddleIndexCheck, certify_free};
 
 /// Layout stored in [`EdgeRecord::format`].
 ///
 /// A reader that does not know this value refuses the record. A later layout
-/// stores a larger value and keeps every field this layout has.
-pub const EDGE_FORMAT: u32 = 1;
+/// stores a larger value and keeps every field this layout has. Layout 2
+/// has [`EdgeRecord::saddle_hessian`] and [`EdgeRecord::end_hessians`].
+pub const EDGE_FORMAT: u32 = 2;
 
 /// Default of [`EdgeRequest::path_steps`].
 pub const DEFAULT_PATH_STEPS: usize = 500;
 
 /// The branches of the path in the order of [`EdgeRecord::minima`].
 const BRANCHES: [IrcDirection; 2] = [IrcDirection::Reverse, IrcDirection::Forward];
+
+/// Largest moment of inertia about an axis on which a structure stands, in
+/// units of its largest moment.
+///
+/// A turn around that axis is the second half of the bend of a straight
+/// structure and no rigid motion. The bound is a distance from the axis of
+/// one percent of the length. Below it the angular velocity of a bend
+/// multiplies the error of the gradient by more than 100 per length unit.
+const STRAIGHT: f64 = 1e-4;
 
 /// How a search ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,7 +70,7 @@ pub enum EdgeStatus {
     /// A stage stopped with the error in [`EdgeRecord::failure`].
     Failed,
     /// No stage failed, but the saddle is not one of first order or did not
-    /// converge, or an end did not converge.
+    /// converge, or an end is no minimum.
     Disconnected,
     /// Both ends are the same minimum.
     Duplicate,
@@ -76,11 +87,41 @@ pub enum EndRole {
     },
     /// A converged minimum that is not in [`EdgeRequest::known`].
     New,
-    /// No minimum: the relaxation did not converge or did not run.
+    /// No minimum: the relaxation did not converge or did not run, or the
+    /// count of its negative curvatures failed.
     NotConverged,
     /// Both ends are the same minimum, which is not in
     /// [`EdgeRequest::known`].
     SameBasin,
+    /// No minimum: the relaxation converged on a point with a negative
+    /// curvature. A path that starts on a symmetric ridge ends there.
+    NegativeCurvature,
+}
+
+impl EndRole {
+    fn is_minimum(self) -> bool {
+        matches!(self, Self::Known { .. } | Self::New | Self::SameBasin)
+    }
+}
+
+/// Where the Hessian came from that gave a lowest mode and a count of
+/// negative curvatures.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum HessianSource {
+    /// Second derivatives of the surface itself.
+    Analytic,
+    /// Differences of gradients.
+    Difference {
+        /// The formula. After a check with
+        /// [`FiniteDifference::Forward`] the curvatures that decide the count
+        /// have a central difference where [`SaddleIndexCheck::difference`]
+        /// asks for one.
+        scheme: FiniteDifference,
+        /// Displacement along a unit vector, in the length unit of the
+        /// surface.
+        dr: f64,
+    },
 }
 
 /// A minimum the caller already holds.
@@ -154,7 +195,8 @@ pub struct ChargedEvaluations {
     pub search: usize,
     /// Both branches of the reaction path.
     pub path: usize,
-    /// The relaxation of both ends.
+    /// The relaxation of both ends and the count of their negative
+    /// curvatures.
     pub quench: usize,
 }
 
@@ -182,7 +224,7 @@ pub enum EdgeStage {
     Search,
     /// Following the reaction path down from the saddle.
     Path,
-    /// Relaxing an end of the path.
+    /// Relaxing an end of the path and counting its negative curvatures.
     Quench,
 }
 
@@ -222,7 +264,8 @@ impl EdgeFailure {
         }
     }
 
-    /// An error of the relaxation of the end towards `direction`.
+    /// An error of the relaxation of the end towards `direction`, or of the
+    /// count of its negative curvatures.
     pub fn quench(direction: IrcDirection, error: SaddleError) -> Self {
         Self {
             stage: EdgeStage::Quench,
@@ -292,10 +335,15 @@ pub struct EdgeRequest {
     /// Settings of [`crate::connect()`]. A start from a saddle does not read
     /// them. Default [`ConnectConfig::default`].
     pub connect: ConnectConfig,
-    /// How the negative curvatures of the saddle are counted. A saddle that
-    /// carries its lowest mode and its count is not checked again. The
-    /// escape is not read. Default [`SaddleIndexCheck::default`].
+    /// How the negative curvatures of the saddle and of both ends are
+    /// counted. At an end only the lowest curvature is resolved. The escape
+    /// is not read. Default [`SaddleIndexCheck::default`].
     pub saddle_check: SaddleIndexCheck,
+    /// Source of the lowest mode and of the count that the saddle carries.
+    /// With it both are used as they are. Without it they are computed, and
+    /// a mode that the saddle carries starts the search for the lowest
+    /// curvatures. Default `None`.
+    pub saddle_hessian: Option<HessianSource>,
     /// Settings of the reaction path. Default [`IrcConfig::default`].
     pub irc: IrcConfig,
     /// Most steps of the path on each side. 0 still takes one step, as
@@ -327,6 +375,7 @@ with_setters!(EdgeRequest {
     with_known => known: val Vec<KnownMinimum>,
     with_connect => connect: val ConnectConfig,
     with_saddle_check => saddle_check: val SaddleIndexCheck,
+    with_saddle_hessian => saddle_hessian: opt HessianSource,
     with_irc => irc: val IrcConfig,
     with_path_steps => path_steps: val usize,
     with_masses => masses: opt Array1<f64>,
@@ -339,8 +388,8 @@ impl EdgeRequest {
     /// Descend from `saddle`.
     ///
     /// A lowest mode in `saddle` starts the search for the lowest
-    /// curvatures, and with a count of the negative ones it replaces that
-    /// search.
+    /// curvatures. With [`Self::saddle_hessian`] the mode and the count in
+    /// `saddle` replace that search.
     pub fn saddle(saddle: StationaryPoint) -> Self {
         Self::new(EdgeStart::Saddle(Box::new(saddle)))
     }
@@ -367,6 +416,7 @@ impl EdgeRequest {
             known: Vec::new(),
             connect: ConnectConfig::default(),
             saddle_check: SaddleIndexCheck::default(),
+            saddle_hessian: None,
             irc: IrcConfig::default(),
             path_steps: DEFAULT_PATH_STEPS,
             masses: None,
@@ -387,6 +437,11 @@ impl EdgeRequest {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Whether the structure can turn as a whole.
+    fn turns(&self, n: usize) -> bool {
+        n.is_multiple_of(3) && self.held().is_empty() && !self.pbc.contains(&true)
     }
 
     /// Every error of the request that does not need the surface, apart from
@@ -436,6 +491,25 @@ impl EdgeRequest {
                 ));
             }
         }
+        if let Some(source) = self.saddle_hessian {
+            let carried = matches!(&self.start, EdgeStart::Saddle(saddle)
+                if matches!(saddle.lowest, LowestCurvature::Computed { .. })
+                    && matches!(saddle.negative, NegativeSpectrum::Computed { .. }));
+            if !carried {
+                return Err(SaddleError::Invalid(
+                    "a named Hessian needs a saddle that carries its lowest mode and its count \
+                     of negative curvatures"
+                        .into(),
+                ));
+            }
+            if let HessianSource::Difference { dr, .. } = source
+                && !(dr.is_finite() && dr > 0.0)
+            {
+                return Err(SaddleError::Invalid(format!(
+                    "the displacement of a difference must be positive and finite, got {dr}"
+                )));
+            }
+        }
         self.saddle_check.validate()?;
         // The session refuses an empty start, wrong masses and wrong
         // settings of the path. The mode comes from the saddle later.
@@ -479,11 +553,19 @@ pub struct EdgeRecord {
     /// The saddle. When the search between two minima did not converge, the
     /// point where it stopped, whose [`StationaryPoint::stop`] says so.
     pub saddle: Option<StationaryPoint>,
-    /// The two ends. A search between two minima that found no saddle of
-    /// first order keeps those two here.
+    /// Source of the lowest mode and of the count in [`Self::saddle`].
+    /// `None` when they were not computed or the caller did not name it.
+    pub saddle_hessian: Option<HessianSource>,
+    /// The two ends. [`StationaryPoint::evals`] of an end has the
+    /// evaluations of its relaxation and those of its count of negative
+    /// curvatures. A search between two minima that found no saddle of first
+    /// order keeps those two here.
     pub minima: [Option<StationaryPoint>; 2],
+    /// Source of the lowest mode and of the count in each end. `None` for an
+    /// end that has none.
+    pub end_hessians: [Option<HessianSource>; 2],
     /// Value of the saddle less the value of each end. `None` without a
-    /// converged saddle of first order or without a converged end.
+    /// converged saddle of first order and for an end that is no minimum.
     pub barriers: [Option<f64>; 2],
     /// What each end is.
     pub ends: [EndRole; 2],
@@ -516,9 +598,12 @@ impl EdgeRecord {
     ///
     /// [`SaddleError::Shape`] when the points are empty or differ in length.
     /// [`SaddleError::Invalid`] when an end that is a minimum by its role
-    /// has no point or one whose stop did not hold, or when only one end is
-    /// [`EndRole::SameBasin`]. [`SaddleError::NonFinite`] when a barrier
-    /// overflows.
+    /// has no point, one whose stop did not hold or one that counts a
+    /// negative curvature, when an end of [`EndRole::NegativeCurvature`]
+    /// counts none, or when only one end is [`EndRole::SameBasin`].
+    /// [`SaddleError::NonFinite`] when a barrier overflows.
+    ///
+    /// An end without a count is a minimum on the caller's word.
     ///
     /// # Examples
     ///
@@ -561,9 +646,16 @@ impl EdgeRecord {
             ));
         }
         for (end, role) in minima.iter().zip(ends) {
-            if role != EndRole::NotConverged && !end.as_ref().is_some_and(settled) {
+            let end = end.as_ref().filter(|end| settled(end));
+            let (fits, curvature) = match role {
+                EndRole::NotConverged => continue,
+                EndRole::NegativeCurvature => (end.is_some_and(unstable), "with"),
+                _ => (end.is_some_and(|end| !unstable(end)), "without"),
+            };
+            if !fits {
                 return Err(SaddleError::Invalid(format!(
-                    "an end with the role {role:?} needs a converged point"
+                    "an end with the role {role:?} needs a converged point {curvature} a \
+                     negative curvature"
                 )));
             }
         }
@@ -573,8 +665,8 @@ impl EdgeRecord {
             ));
         }
         let top = saddle.as_ref().filter(|saddle| first_order(saddle));
-        let barriers = minima.each_ref().map(|end| {
-            let end = end.as_ref().filter(|end| settled(end))?;
+        let barriers: [_; 2] = std::array::from_fn(|side| {
+            let end = minima[side].as_ref().filter(|_| ends[side].is_minimum())?;
             Some(top?.value - end.value)
         });
         if barriers.iter().flatten().any(|height| !height.is_finite()) {
@@ -586,15 +678,16 @@ impl EdgeRecord {
                 EndRole::Known { index: one },
                 EndRole::Known { index: other },
             ] if one == other => EdgeStatus::Duplicate,
-            [EndRole::NotConverged, _] | [_, EndRole::NotConverged] => EdgeStatus::Disconnected,
-            _ if top.is_some() => EdgeStatus::Joined,
+            _ if top.is_some() && ends.iter().all(|end| end.is_minimum()) => EdgeStatus::Joined,
             _ => EdgeStatus::Disconnected,
         };
         Ok(Self {
             format: EDGE_FORMAT,
             status,
             saddle,
+            saddle_hessian: None,
             minima,
+            end_hessians: [None; 2],
             barriers,
             ends,
             at_minimum: [false; 2],
@@ -609,6 +702,19 @@ impl EdgeRecord {
     pub fn with_path(mut self, path: ReactionCoordinate, at_minimum: [bool; 2]) -> Self {
         self.path = Some(path);
         self.at_minimum = at_minimum;
+        self
+    }
+
+    /// Store the sources of the modes and of the counts that the saddle and
+    /// both ends carry.
+    #[must_use]
+    pub fn with_hessians(
+        mut self,
+        saddle: Option<HessianSource>,
+        ends: [Option<HessianSource>; 2],
+    ) -> Self {
+        self.saddle_hessian = saddle;
+        self.end_hessians = ends;
         self
     }
 
@@ -630,6 +736,14 @@ fn settled(point: &StationaryPoint) -> bool {
 /// Whether `point` is a converged saddle with one negative curvature.
 fn first_order(point: &StationaryPoint) -> bool {
     settled(point) && matches!(point.negative, NegativeSpectrum::Computed { count: 1, .. })
+}
+
+/// Whether `point` counts a negative curvature.
+fn unstable(point: &StationaryPoint) -> bool {
+    matches!(
+        point.negative,
+        NegativeSpectrum::Computed { count: 1.., .. }
+    )
 }
 
 /// The comparison of two minima with the distance and the tolerance of the
@@ -661,7 +775,8 @@ pub fn default_same_minimum(left: &StationaryPoint, right: &StationaryPoint) -> 
 /// The search has three stages. The first finds the saddle, for a start from
 /// two minima, and counts its negative curvatures. The second follows the
 /// path from a saddle of first order down on both sides. The third relaxes
-/// both ends under [`EdgeRequest::quench`].
+/// both ends under [`EdgeRequest::quench`] and counts their negative
+/// curvatures: an end that has one is no minimum.
 ///
 /// `same` decides whether two points are one minimum;
 /// [`default_same_minimum`] is a comparison for small structures. The ends
@@ -733,13 +848,19 @@ where
 /// The search is that of [`edge`]. `quench` gets the caller's surface and
 /// the last point of a branch, the reverse branch first, and returns the
 /// point it relaxed to. It decides the method, the memory, the cap and what
-/// it accepts: an end is a minimum when the [`StationaryPoint::stop`] it
+/// it accepts: an end converged when the [`StationaryPoint::stop`] it
 /// returns held, as in [`EdgeRecord::new`]. It holds the frozen coordinates
 /// itself.
 ///
-/// The record charges [`StationaryPoint::evals`] of the returned point. An
-/// error of `quench` becomes [`EdgeRecord::failure`] and charges nothing,
-/// because its count is not known.
+/// The negative curvatures of a converged end are counted here, whatever
+/// count the returned point carries. That count takes
+/// [`StationaryPoint::gradient`] for the gradient of the surface at the
+/// point, and starts from a lowest mode that the point carries.
+///
+/// The record charges [`StationaryPoint::evals`] of the returned point and
+/// the evaluations of the count. An error of `quench` becomes
+/// [`EdgeRecord::failure`] and charges nothing, because its count is not
+/// known.
 ///
 /// # Errors
 ///
@@ -917,7 +1038,9 @@ fn joined(saddle: &StationaryPoint, [reverse, forward]: [Branch<'_>; 2]) -> Reac
 #[derive(Default)]
 struct Progress {
     saddle: Option<StationaryPoint>,
+    saddle_hessian: Option<HessianSource>,
     minima: [Option<StationaryPoint>; 2],
+    end_hessians: [Option<HessianSource>; 2],
     path: Option<(ReactionCoordinate, [bool; 2])>,
     evals: ChargedEvaluations,
 }
@@ -939,8 +1062,20 @@ where
         Err(failure) if metered.calls() == 0 => return Err(failure.error),
         stopped => stopped,
     };
-    let ends = roles(&progress.minima, &request.known, same);
-    let mut record = EdgeRecord::new(progress.saddle, progress.minima, ends, progress.evals)?;
+    let mut ends = progress.minima.each_ref().map(Option::as_ref);
+    if let Err(failure) = &stopped
+        && failure.stage == EdgeStage::Quench
+    {
+        // An end whose count failed stays in the record without a role.
+        for (end, direction) in ends.iter_mut().zip(BRANCHES) {
+            if failure.direction == Some(direction) {
+                *end = None;
+            }
+        }
+    }
+    let ends = roles(ends, &request.known, same);
+    let mut record = EdgeRecord::new(progress.saddle, progress.minima, ends, progress.evals)?
+        .with_hessians(progress.saddle_hessian, progress.end_hessians);
     if let Some((path, at_minimum)) = progress.path {
         record = record.with_path(path, at_minimum);
     }
@@ -983,19 +1118,33 @@ impl Progress {
         self.path = Some((joined(saddle, branches), at_minimum));
         followed?;
 
-        for ((minimum, end), direction) in self.minima.iter_mut().zip(&ends).zip(BRANCHES) {
+        let check = request.saddle_check.with_lowest(1);
+        for (side, (end, direction)) in ends.iter().zip(BRANCHES).enumerate() {
+            let stopped = |error| EdgeFailure::quench(direction, error);
             let (evals, found) = quench(metered.surface, end.view());
             self.evals.quench += evals;
-            let found = found.map_err(|error| EdgeFailure::quench(direction, error))?;
+            let found = found.map_err(stopped)?;
             if found.point.len() != end.len() {
-                let error = SaddleError::Shape(format!(
+                return Err(stopped(SaddleError::Shape(format!(
                     "the relaxation returned {} coordinates for {}",
                     found.point.len(),
                     end.len()
-                ));
-                return Err(EdgeFailure::quench(direction, error));
+                ))));
             }
-            *minimum = Some(found);
+            // Kept as found when the count fails.
+            let minimum = self.minima[side].insert(found);
+            if settled(minimum) {
+                let before = metered.calls();
+                let counted = certified(metered, request, &check, minimum);
+                let evals = metered.calls() - before;
+                self.evals.quench += evals;
+                let source = counted.map(|(counted, source)| {
+                    *minimum = counted;
+                    source
+                });
+                minimum.evals += evals;
+                self.end_hessians[side] = Some(source.map_err(stopped)?);
+            }
         }
         Ok(())
     }
@@ -1027,9 +1176,12 @@ impl Progress {
             }
         };
         // Kept as found when the check fails.
-        self.saddle = Some(found.clone());
-        if settled(&found) {
-            self.saddle = Some(certified(metered, &request.saddle_check, found)?);
+        let saddle = self.saddle.insert(found);
+        self.saddle_hessian = request.saddle_hessian;
+        if settled(saddle) && self.saddle_hessian.is_none() {
+            let (counted, source) = certified(metered, request, &request.saddle_check, saddle)?;
+            *saddle = counted;
+            self.saddle_hessian = Some(source);
         }
         Ok(())
     }
@@ -1080,42 +1232,133 @@ fn between<S: PointSurface + ?Sized>(
     .map_err(stationary_error)
 }
 
-/// `saddle` with its lowest mode and its count of negative curvatures.
+/// `point` with its lowest mode and its count of negative curvatures, and the
+/// source of both. The mode that `point` carries is a start vector.
 fn certified<S: PointSurface + ?Sized>(
     metered: &Metered<'_, S>,
+    request: &EdgeRequest,
     check: &SaddleIndexCheck,
-    saddle: StationaryPoint,
-) -> Result<StationaryPoint, SaddleError> {
-    let hint = match (&saddle.lowest, &saddle.negative) {
-        (LowestCurvature::Computed { .. }, NegativeSpectrum::Computed { .. }) => {
-            return Ok(saddle);
-        }
-        (LowestCurvature::Computed { mode, .. }, _) => Some(mode.view()),
+    point: &StationaryPoint,
+) -> Result<(StationaryPoint, HessianSource), SaddleError> {
+    let hint = match &point.lowest {
+        LowestCurvature::Computed { mode, .. } => Some(mode.view()),
         _ => None,
     };
     let found = certify_free(
         check,
         metered,
-        saddle.point.view(),
-        saddle.gradient.clone(),
+        point.point.view(),
+        point.gradient.clone(),
         hint,
         metered.held.clone(),
     )?;
     if !found.index.converged {
         return Err(SaddleError::Solver(format!(
-            "{} Hessian actions do not resolve the lowest curvatures of the saddle to {:e}",
+            "{} Hessian actions do not resolve the lowest curvatures to {:e}",
             check.max_actions, check.residual_tol
         )));
     }
     let Some((&curvature, mode)) = found.index.curvatures.first().zip(found.vectors.first()) else {
         return Err(SaddleError::Invalid(
-            "the saddle has no coordinate that can move".into(),
+            "the point has no coordinate that can move".into(),
         ));
     };
-    saddle
+    let (count, sign_bound) = if request.turns(point.point.len()) {
+        without_turns(&found, point, check.negative_tol)?
+    } else {
+        (found.index.index, check.negative_tol)
+    };
+    let source = if found.index.evaluations == 0 {
+        HessianSource::Analytic
+    } else {
+        HessianSource::Difference {
+            scheme: check.difference,
+            dr: check.dr,
+        }
+    };
+    let counted = point
+        .clone()
         .with_lowest(curvature, mode.clone())
-        .and_then(|saddle| saddle.with_negative_count(found.index.index, check.negative_tol))
-        .map_err(stationary_error)
+        .and_then(|point| point.with_negative_count(count, sign_bound))
+        .map_err(stationary_error)?;
+    Ok((counted, source))
+}
+
+/// The count of the negative curvatures of a free structure without those
+/// that a turn of the structure explains, and the bound that decides their
+/// sign.
+///
+/// The energy does not change when the structure turns, so its Hessian takes
+/// the turn `t = w x r` to `w x g`. A turn has no curvature where the
+/// gradient `g` vanishes, but a relaxation leaves a force `f`, and at the
+/// distance `r` from the centre that makes a curvature of the size `f / r`.
+/// With `t` the turn closest to the mode `u` of the curvature `theta`, the
+/// curvature along the rest `u - t` is `theta - (2 u - t) . (w x g)`. A turn
+/// explains `theta` when that rest is not negative.
+///
+/// The bound is twice the largest curvature that a turn explains, and the
+/// raw count stays when another negative curvature is not beyond it: the two
+/// halves of the bend of a nearly straight structure have almost the same
+/// curvature, and one of them is a turn.
+fn without_turns(
+    found: &Certificate,
+    point: &StationaryPoint,
+    negative_tol: f64,
+) -> Result<(usize, f64), SaddleError> {
+    let raw = (found.index.index, negative_tol);
+    let atoms = point.point.len() / 3;
+    let mut arms = point.point.clone();
+    for axis in 0..3 {
+        let mut along = arms.slice_mut(s![axis..;3]);
+        let centre = along.sum() / atoms as f64;
+        along -= centre;
+    }
+    let (arms, pulls) = (turned(arms.view()), turned(point.gradient.view()));
+    let (moments, axes) = exact_eigh(arms.dot(&arms.t()).view())?;
+    let straight = STRAIGHT * moments[2];
+
+    let (mut count, mut closest, mut explained) = (0, f64::NEG_INFINITY, 0.0_f64);
+    for (&theta, mode) in found
+        .index
+        .curvatures
+        .iter()
+        .zip(&found.vectors)
+        .take(raw.0)
+    {
+        let mut spin = Array1::zeros(3);
+        for (&moment, axis) in moments.iter().zip(axes.columns()) {
+            if moment > straight {
+                spin.scaled_add(axis.dot(&arms.dot(mode)) / moment, &axis);
+            }
+        }
+        let turn = spin.dot(&arms);
+        let rest = theta - (2.0 * mode - turn).dot(&spin.dot(&pulls));
+        if rest < -negative_tol {
+            count += 1;
+            closest = closest.max(theta);
+        } else {
+            explained = explained.max(-theta);
+        }
+    }
+    let sign_bound = negative_tol.max(2.0 * explained);
+    Ok(if closest < -sign_bound {
+        (count, sign_bound)
+    } else {
+        raw
+    })
+}
+
+/// `e x v` for every atom of `v`, one row for each axis `e`.
+fn turned(v: ArrayView1<f64>) -> Array2<f64> {
+    let mut rows = Array2::zeros((3, v.len()));
+    for atom in (0..v.len()).step_by(3) {
+        for axis in 0..3 {
+            let (next, last) = ((axis + 1) % 3, (axis + 2) % 3);
+            rows[(axis, atom + next)] = -v[atom + last];
+            rows[(axis, atom + last)] = v[atom + next];
+        }
+    }
+    rows
 }
 
 /// L-BFGS from `start` under [`EdgeRequest::quench`].
@@ -1174,15 +1417,14 @@ fn stationary_error(error: StationaryError) -> SaddleError {
 }
 
 /// What each end is.
-fn roles<F>(minima: &[Option<StationaryPoint>; 2], known: &[KnownMinimum], same: &F) -> [EndRole; 2]
+fn roles<F>(ends: [Option<&StationaryPoint>; 2], known: &[KnownMinimum], same: &F) -> [EndRole; 2]
 where
     F: Fn(&StationaryPoint, &StationaryPoint) -> bool,
 {
-    let ends = minima
-        .each_ref()
-        .map(|end| end.as_ref().filter(|end| settled(end)));
+    let ends = ends.map(|end| end.filter(|end| settled(end)));
     let own = ends.map(|end| match end {
         None => EndRole::NotConverged,
+        Some(end) if unstable(end) => EndRole::NegativeCurvature,
         Some(end) => known
             .iter()
             .find(|known| same(end, &known.point))

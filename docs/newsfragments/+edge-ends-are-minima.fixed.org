@@ -1,0 +1,5 @@
+=edge= counts the negative curvatures of both ends after their relaxation.
+An end that has one is no minimum: its role is =EndRole::NegativeCurvature=, it has no barrier, and the edge is not joined.
+A path along a symmetric ridge could end on a saddle, and a relaxation could stop where it started, and both passed for minima.
+A mode and a count that the saddle of the request carries are computed again unless the request names their source, because a wrong count joined two points that no first-order saddle separates.
+The force that a loose relaxation leaves gives the turns of a free structure a curvature, and one that a turn explains is not counted.

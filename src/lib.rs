@@ -146,7 +146,7 @@ pub use direction_cover::{
 };
 pub use edge::{
     ChargedEvaluations, DEFAULT_PATH_STEPS, EDGE_FORMAT, EdgeFailure, EdgeRecord, EdgeRequest,
-    EdgeStage, EdgeStart, EdgeStatus, EndRole, KnownMinimum, ReactionCoordinate,
+    EdgeStage, EdgeStart, EdgeStatus, EndRole, HessianSource, KnownMinimum, ReactionCoordinate,
     default_same_minimum, edge, edge_with_quench,
 };
 pub use elastic::{
