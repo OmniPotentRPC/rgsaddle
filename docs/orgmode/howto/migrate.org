@@ -4,7 +4,9 @@
 The Rust sessions are the source of the mechanics. The Python classes in ~rgsaddle.ase~ follow the call shape of ASE's nudged elastic band, minimum-mode atoms, and Sella's ~run(fmax, steps)~. Where the numbers differ, the difference is the one the tests lock in.
 
 * From 2.1 to 3.0
-Rates and free energies belong to [[https://github.com/OmniPotentRPC/rgflux][rgflux]], and the copies of them that this crate compiled are gone.
+For a free energy profile, start with the [[https://rgflux.rgoswami.me/tutorials/pafi][PAFI example in rgflux]].
+For a rate on an optimized dividing plane, follow the [[https://rgflux.rgoswami.me/tutorials/oh-tst][OH-TST example]].
+Rust callers can find the integration functions and their types in [[https://rgflux.rgoswami.me/rustdoc/rgflux/ohtst/][the rgflux module reference]].
 No ~rgsaddle_*~ symbol was added or removed (ABI major 2, minor 78), so a host that makes none of the calls below only links the new library.
 The library no longer exports the ~minimage_*~ names, which none of its headers declared; a host that used them links minimage itself.
 ~cargo cinstall~ installs the shared library as ~librgsaddle.so.3~, because cargo-c names it after the major version of the crate.
