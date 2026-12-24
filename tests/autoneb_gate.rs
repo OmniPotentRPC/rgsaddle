@@ -15,6 +15,7 @@ use rgsaddle::{
     AutoNeb, AutoNebInterpolant, AutoNebTuning, BandConfig, BandSession, BandStatus, BandSurface,
     CiConfig, SaddleError,
 };
+use rgsafemath_core::{normal_cdf_certified, normal_quantile_certified};
 use sha2::{Digest, Sha256};
 
 const SEEDS: u64 = 32;
@@ -378,72 +379,6 @@ fn mean(values: &[f64]) -> f64 {
     values.iter().sum::<f64>() / values.len() as f64
 }
 
-fn phi(z: f64) -> f64 {
-    let sign = z.is_sign_negative();
-    let z = z.abs();
-    let t = 1.0 / (1.0 + 0.2316419 * z);
-    let density = 0.3989422804014327 * (-0.5 * z * z).exp();
-    let poly = t
-        * (0.319381530
-            + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
-    let tail = density * poly;
-    if sign { tail } else { 1.0 - tail }
-}
-
-#[allow(clippy::excessive_precision)]
-fn inv_phi(p: f64) -> f64 {
-    if p <= 0.0 {
-        return f64::NEG_INFINITY;
-    }
-    if p >= 1.0 {
-        return f64::INFINITY;
-    }
-    let a = [
-        -3.969683028665376e+01,
-        2.209460984245205e+02,
-        -2.759285104469687e+02,
-        1.383577518672690e+02,
-        -3.066479806614716e+01,
-        2.506628277459239e+00,
-    ];
-    let b = [
-        -5.447609879822406e+01,
-        1.615858368580409e+02,
-        -1.556989798598866e+02,
-        6.680131188771972e+01,
-        -1.328068155288572e+01,
-    ];
-    let c = [
-        -7.784894002430293e-03,
-        -3.223964580411385e-01,
-        -2.400758277161838e+00,
-        -2.549732539343734e+00,
-        4.374664141464968e+00,
-        2.938163982698783e+00,
-    ];
-    let d = [
-        7.784695709041462e-03,
-        3.224671290700398e-01,
-        2.445134137142996e+00,
-        3.754408661907416e+00,
-    ];
-    let plow = 0.02425;
-    if p < plow {
-        let q = (-2.0 * p.ln()).sqrt();
-        return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5])
-            / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0);
-    }
-    if p > 1.0 - plow {
-        let q = (-2.0 * (1.0 - p).ln()).sqrt();
-        return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5])
-            / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0);
-    }
-    let q = p - 0.5;
-    let r = q * q;
-    (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q
-        / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1.0)
-}
-
 fn bca_mean(values: &[f64]) -> (f64, f64, f64) {
     let theta = mean(values);
     let n = values.len();
@@ -458,7 +393,7 @@ fn bca_mean(values: &[f64]) -> (f64, f64, f64) {
     }
     boots.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let n_less = boots.iter().filter(|value| **value < theta).count();
-    let z0 = inv_phi(n_less as f64 / boots.len() as f64);
+    let z0 = normal_quantile_certified(n_less as f64 / boots.len() as f64);
     let mut jack = Vec::with_capacity(n);
     for skip in 0..n {
         let mut total = 0.0;
@@ -483,9 +418,9 @@ fn bca_mean(values: &[f64]) -> (f64, f64, f64) {
         0.0
     };
     let percentile = |alpha: f64| -> f64 {
-        let z = inv_phi(alpha);
+        let z = normal_quantile_certified(alpha);
         let numer = z0 + z;
-        let adjusted = phi(z0 + numer / (1.0 - accel * numer));
+        let adjusted = normal_cdf_certified(z0 + numer / (1.0 - accel * numer));
         let adjusted = adjusted.clamp(0.0, 1.0);
         let position = adjusted * (boots.len() - 1) as f64;
         let lo = position.floor() as usize;
@@ -796,7 +731,7 @@ fn gate_force_call_budget() {
     old_seed_two();
     let (check, _, _) = bca_mean(&[1.0, 2.0, 3.0, 4.0, 5.0]);
     assert!((check - 3.0).abs() < 1e-9);
-    assert!((inv_phi(0.975) - 1.95996398454).abs() < 1e-6);
+    assert!((normal_quantile_certified(0.975) - 1.95996398454).abs() < 1e-6);
 }
 
 fn feed_f64(hasher: &mut Sha256, value: f64) {

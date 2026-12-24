@@ -1,5 +1,7 @@
 //! Cubic splines with closed-form primitives.
 
+use rgsafemath_core::simpson_weights_certified;
+
 /// Cubic spline through `(x_i, y_i)` with ascending `x`. With four knots
 /// or more the third derivative is continuous at the second and the
 /// second-to-last knot (not-a-knot), so cubics are reproduced and the
@@ -176,20 +178,16 @@ impl Spline {
 }
 
 /// Nodes and weights of the composite Simpson rule with `2 pairs`
-/// subintervals on `[a, b]`.
+/// subintervals on `[a, b]`. There is no such rule for zero `pairs` or
+/// a length `b - a` that is not finite, and its weights are then NaN.
 pub fn simpson_rule(a: f64, b: f64, pairs: usize) -> impl Iterator<Item = (f64, f64)> {
     let intervals = 2 * pairs;
     let h = (b - a) / intervals as f64;
-    (0..=intervals).map(move |i| {
-        let weight = if i == 0 || i == intervals {
-            1.0
-        } else if i % 2 == 1 {
-            4.0
-        } else {
-            2.0
-        };
-        (a + h * i as f64, weight * h / 3.0)
-    })
+    simpson_weights_certified(intervals, a, b)
+        .unwrap_or_else(|_| vec![f64::NAN; intervals + 1])
+        .into_iter()
+        .enumerate()
+        .map(move |(i, weight)| (a + h * i as f64, weight))
 }
 
 #[cfg(test)]
@@ -263,5 +261,19 @@ mod tests {
             .map(|(t, w)| w * (t * t * t - 2.0 * t + 1.0))
             .sum();
         assert!((total - (15.0 / 4.0 - 3.0 + 3.0)).abs() < 1e-13);
+    }
+
+    #[test]
+    fn simpson_weights_are_nan_where_there_is_no_rule() {
+        for (a, b, pairs) in [
+            (0.0, 1.0, 0),
+            (0.0, f64::INFINITY, 2),
+            (f64::NAN, 1.0, 2),
+            (f64::MIN, f64::MAX, 1),
+        ] {
+            let weights: Vec<f64> = simpson_rule(a, b, pairs).map(|(_, w)| w).collect();
+            assert_eq!(weights.len(), 2 * pairs + 1);
+            assert!(weights.iter().all(|w| w.is_nan()), "{a} {b} {weights:?}");
+        }
     }
 }
