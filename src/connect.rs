@@ -16,9 +16,9 @@
 //! energy-weighted band this search is measured against. The images of
 //! the initial path relax on interpolated pair distances as in Smidstrup,
 //! Pedersen, Stokbro, and Jónsson, J. Chem. Phys. 140, 214106 (2014),
-//! doi:10.1063/1.4878664, with the pair weight of the linear synchronous
-//! transit of Halgren and Lipscomb, Chem. Phys. Lett. 49, 225 (1977),
-//! doi:10.1016/0009-2614(77)80574-5. The climb is Lanczos min-mode following
+//! doi:10.1063/1.4878664, with each pair weighed by the inverse fourth
+//! power of its interpolated distance ([`IdppWeight::Interpolated`]). The
+//! climb is Lanczos min-mode following
 //! (Malek and Mousseau, Phys. Rev. E 62, 7723 (2000),
 //! doi:10.1103/PhysRevE.62.7723; Olsen, Kroes, Henkelman, Arnaldsson,
 //! and Jónsson, J. Chem. Phys. 121, 9776 (2004), doi:10.1063/1.1809574)

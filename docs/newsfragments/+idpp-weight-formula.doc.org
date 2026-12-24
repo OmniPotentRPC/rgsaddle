@@ -1,0 +1,1 @@
+The text of =IdppWeight::Interpolated= gives the weight of a pair by its formula, =1 / d_ab^4= with the interpolated distance =d_ab=, and no longer names the linear synchronous transit as its source.
