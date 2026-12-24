@@ -71,10 +71,6 @@ fn finite_displacement(step: Array1<f64>) -> Array1<f64> {
     }
 }
 
-fn same_sign(left: f64, right: f64) -> bool {
-    (left > 0.0 && right > 0.0) || (left < 0.0 && right < 0.0)
-}
-
 #[cfg(test)]
 thread_local! {
     static FAER_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -652,86 +648,12 @@ fn secular_root(diagonal: &[f64], coupling2: &[f64], upper: bool, scale: f64) ->
     brentq(secular, inside, outside)
 }
 
-/// SciPy `brentq` on a sign-changing bracket. `xtol` matches Sella's secular solve.
-fn brentq<F: Fn(f64) -> f64>(f: F, mut a: f64, mut b: f64) -> Option<f64> {
-    let mut fa = f(a);
-    let mut fb = f(b);
-    if !fa.is_finite() || !fb.is_finite() || same_sign(fa, fb) {
-        return None;
-    }
-    let mut c = a;
-    let mut fc = fa;
-    let mut d = b - a;
-    let mut e = d;
-    let xtol = 5e-15;
-    for _ in 0..80 {
-        if same_sign(fb, fc) {
-            c = a;
-            fc = fa;
-            d = b - a;
-            e = d;
-        }
-        if fc.abs() < fb.abs() {
-            let (b0, fb0) = (b, fb);
-            a = b0;
-            b = c;
-            c = b0;
-            fa = fb0;
-            fb = fc;
-            fc = fb0;
-        }
-        let tol = 4.0 * f64::EPSILON * b.abs() + xtol;
-        let m = 0.5 * (c - b);
-        if m.abs() <= tol || fb == 0.0 {
-            return Some(b);
-        }
-        if e.abs() >= tol && fa.abs() > fb.abs() {
-            let s = fb / fa;
-            let (p, mut q) = if a == c {
-                (2.0 * m * s, 1.0 - s)
-            } else {
-                let q_ratio = fa / fc;
-                let r = fb / fc;
-                (
-                    s * (2.0 * m * q_ratio * (q_ratio - r) - (b - a) * (r - 1.0)),
-                    (q_ratio - 1.0) * (r - 1.0) * (s - 1.0),
-                )
-            };
-            let mut p = p;
-            if p > 0.0 {
-                q = -q;
-            } else {
-                p = -p;
-            }
-            if 2.0 * p < (3.0 * m * q - (tol * q).abs()).min((e * q).abs()) {
-                e = d;
-                d = p / q;
-            } else {
-                d = m;
-                e = m;
-            }
-        } else {
-            d = m;
-            e = m;
-        }
-        a = b;
-        fa = fb;
-        if d.abs() > tol {
-            b += d;
-        } else if m > 0.0 {
-            b += tol;
-        } else {
-            b -= tol;
-        }
-        fb = f(b);
-        if !fb.is_finite() {
-            return None;
-        }
-    }
-    if !fa.is_finite() || !fb.is_finite() || same_sign(fa, fb) {
-        return None;
-    }
-    Some(b)
+/// A root of `f` between `a` and `b`, where it changes sign, or `None` when 80
+/// steps after the two ends do not reach it. The tolerances are those of
+/// SciPy's `brentq` at the `xtol` of Sella's secular solve.
+fn brentq(f: impl Fn(f64) -> f64, a: f64, b: f64) -> Option<f64> {
+    let value = |x| Ok::<f64, std::convert::Infallible>(f(x));
+    rgmin::root::brent(value, a, b, 4.0 * f64::EPSILON, 5e-15, 82).ok()
 }
 
 /// `ds/dalpha` from `(H - mu I) s = -g` with `mu = g·s / alpha^2`.

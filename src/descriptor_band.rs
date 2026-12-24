@@ -172,18 +172,20 @@ fn frozen_atom_count(frozen_coordinates: &[bool]) -> usize {
 /// for isolated molecules (`Cell::None` with no frozen coordinates).
 ///
 /// Guarantees that any rigid translation or proper rotation applied independently
-/// to neighboring images leaves the configuration-space chord invariant.
-fn kabsch_aligned_delta(curr: ArrayView1<'_, f64>, neighbor: ArrayView1<'_, f64>) -> Array1<f64> {
+/// to neighboring images leaves the configuration-space chord invariant. A fit
+/// that fails is an error: the plain chord has no such invariance.
+fn kabsch_aligned_delta(
+    curr: ArrayView1<'_, f64>,
+    neighbor: ArrayView1<'_, f64>,
+) -> Result<Array1<f64>, SaddleError> {
     let n_dof = curr.len();
     let n_atoms = n_dof / 3;
     if n_atoms < 2 {
-        return &neighbor - &curr;
+        return Ok(&neighbor - &curr);
     }
     let curr_c = center_cloud(curr);
     let neigh_c = center_cloud(neighbor);
-    let Ok(rot) = kabsch_rotation(&neigh_c, &curr_c, n_atoms) else {
-        return &neighbor - &curr;
-    };
+    let rot = kabsch_rotation(&neigh_c, &curr_c, n_atoms)?;
     let mut delta = Array1::<f64>::zeros(n_dof);
     for a in 0..n_atoms {
         let p = [neigh_c[3 * a], neigh_c[3 * a + 1], neigh_c[3 * a + 2]];
@@ -192,7 +194,7 @@ fn kabsch_aligned_delta(curr: ArrayView1<'_, f64>, neighbor: ArrayView1<'_, f64>
             delta[3 * a + r] = rotated - curr_c[3 * a + r];
         }
     }
-    delta
+    Ok(delta)
 }
 
 /// Converts an `rgsaddle::Cell` into an `rgdesc_core::CellSpec`.
@@ -1198,8 +1200,8 @@ impl DescriptorBandState {
             let (mut dr_plus, mut dr_minus) =
                 if self.config.remove_translation && self.cell.is_none() && !has_frozen {
                     (
-                        kabsch_aligned_delta(band_pos.row(i), band_pos.row(i + 1)),
-                        -&kabsch_aligned_delta(band_pos.row(i), band_pos.row(i - 1)),
+                        kabsch_aligned_delta(band_pos.row(i), band_pos.row(i + 1))?,
+                        -kabsch_aligned_delta(band_pos.row(i), band_pos.row(i - 1))?,
                     )
                 } else {
                     let mut dp = &band_pos.row(i + 1) - &band_pos.row(i);
@@ -2365,6 +2367,16 @@ mod tests {
     }
 
     use crate::geodesic::{GeodesicConfig, geodesic_path};
+
+    /// The squares of these coordinates are not finite, so no rotation comes
+    /// out of the fit.
+    #[test]
+    fn a_failed_fit_is_not_replaced_by_the_plain_chord() {
+        let image = Array1::from_shape_fn(9, |i| 1e200 * (i % 4) as f64);
+        let neighbor = &image * -0.5;
+        let error = kabsch_aligned_delta(image.view(), neighbor.view()).unwrap_err();
+        assert!(matches!(error, SaddleError::NonFinite(_)), "{error}");
+    }
 
     #[test]
     fn frozen_atoms_shrink_the_band_sample_count_and_morse_stays_put() {
