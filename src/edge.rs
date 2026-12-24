@@ -786,6 +786,18 @@ pub fn default_same_minimum(left: &StationaryPoint, right: &StationaryPoint) -> 
 /// Lengths, energies and masses are in the units of the surface, Angstrom,
 /// eV and amu for the defaults.
 ///
+/// # Cost
+///
+/// [`EdgeRequest::saddle_check`] resolves the lowest curvatures for a count,
+/// four at the saddle by default and one at an end. Each action of the
+/// Hessian takes one gradient with its forward differences, and a curvature
+/// in doubt two more. A surface with its own
+/// [`PointSurface::hessian_vector`] needs none. A slab with 84 free
+/// coordinates took 72 gradients for the count at the saddle with the
+/// default settings, 196 for both branches of the path, 95 for both
+/// relaxations, and 40 and 42 for the counts at the ends. Four atoms in
+/// vacuum took 17, 40, 176 and 12 for each end with central differences.
+///
 /// # Errors
 ///
 /// An error that arises before the first evaluation of the surface. A later

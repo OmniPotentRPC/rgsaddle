@@ -86,9 +86,11 @@ Select ~L2Norm~ or ~LinfNorm~ for a generic vector packing. ~MaxForceOnAtom~ gro
 * Keep the edge of a saddle in one record
 
 ~edge~ runs the whole descent from a saddle.
-It counts the negative curvatures, follows both branches, relaxes both ends with L-BFGS and returns one ~EdgeRecord~.
+It counts the negative curvatures, follows both branches, relaxes both ends with L-BFGS, counts the negative curvatures of the ends and returns one ~EdgeRecord~.
 The record holds the stationary points with the settings of the solver that found them, the two barriers, the path with its arc length, and the surface evaluations of the search, the path and the relaxation.
-It also says what each end is: a minimum the caller knows, a new one, the same minimum twice, or none.
+It also says what each end is: a minimum the caller knows, a new one, the same minimum twice, or no minimum.
+An end is no minimum when its relaxation did not converge, ~EndRole::NotConverged~, or when it converged on a point with a negative curvature, ~EndRole::NegativeCurvature~.
+A path along a symmetric ridge ends on such a point, and a relaxation stays on the saddle where its forces already meet the tolerance.
 
 #+begin_src rust
 use ndarray::{Array1, ArrayView1, array};
@@ -130,6 +132,18 @@ An ~EdgeRequest~ starts from a saddle, or from two minima between which ~connect
 With ~with_masses~ the path is the steepest descent in mass-weighted coordinates, and without masses every coordinate has unit weight.
 The two paths can end in different minima, so a search over atoms needs the masses.
 ~with_frozen~ holds coordinates in every stage.
+
+~with_saddle_check~ sets how the curvatures are counted, with a ~SaddleIndexCheck~ as for a band.
+An action of the Hessian takes one gradient with forward differences and two with central ones, and none when the surface has its own ~hessian_vector~.
+On a slab with 84 free coordinates the default settings took 72 gradients for the count at the saddle, 196 for both branches, 95 for both relaxations, and 40 and 42 for the counts at the ends.
+Four atoms in vacuum with central differences took 17, 40, 176, and 12 for each end.
+
+The count of a saddle that brings one along is made again.
+~with_saddle_hessian~ keeps the one it has and says where it came from, ~HessianSource::Analytic~ for second derivatives or ~HessianSource::Difference~ with the formula and the displacement.
+The record has the source of every count in ~saddle_hessian~ and ~end_hessians~.
+
+Where a relaxation leaves a force, the turns of a free structure have a curvature of that force over the distance from the centre.
+A negative one that a turn explains is not counted, and the ~sign_bound~ of the count is then twice its size.
 
 ~edge_with_quench~ takes the relaxation as a function that returns a ~StationaryPoint~, for another method or another stop.
 ~EdgeRecord::new~ builds the record of stages that the caller ran itself.
