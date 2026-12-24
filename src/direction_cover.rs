@@ -97,6 +97,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use ndarray::{Array1, Array2, ArrayView1};
 use rayon::prelude::*;
 use rgmin::{Control, Oblique, Oracle, Rlbfgs, minimize_rlbfgs};
+use rgsafemath_core::{
+    SpdFactor, SpdFactorError, StorageOrder, normal_cdf_certified, normal_pdf_certified,
+};
 
 use crate::art::{ArtConfig, ArtOutcome, ArtSeed, ArtSession, ArtStatus};
 use crate::band::Cell;
@@ -1089,7 +1092,7 @@ impl DirectionCover {
                     let (score, policy) = match &model {
                         None => (gap, ArmPolicy::Gap),
                         Some(model) => (
-                            model.expected_improvement(slot, self.cover[point])
+                            model.expected_improvement(slot, self.cover[point])?
                                 * gap_angle(&self.cover, &tried[slot], point)
                                 / PI,
                             ArmPolicy::ExpectedImprovement,
@@ -1284,7 +1287,7 @@ fn gap_angle(cover: &[[f64; 3]], tried: &[(usize, State)], point: usize) -> f64 
 struct CentreModel {
     points: Vec<[f64; 3]>,
     weights: Array1<f64>,
-    factor: Array2<f64>,
+    factor: SpdFactor,
     length_scale: f64,
 }
 
@@ -1294,11 +1297,12 @@ impl CentreModel {
     /// The kernel matrix is positive semi-definite, so the nugget
     /// [`KERNEL_NUGGET`] times the variance bounds its smallest
     /// eigenvalue from below. Scaled to a unit diagonal, that bound is
-    /// about `KERNEL_NUGGET`, and Demmel's sufficient condition for
-    /// Cholesky in floating point, smallest eigenvalue above
-    /// \(n\gamma_{n+1} \approx n^2 u\) (Higham, *Accuracy and Stability of
-    /// Numerical Algorithms*, 2nd ed., Theorem 10.7), then holds for
-    /// fewer than 9000 tried directions on the centre.
+    /// about `KERNEL_NUGGET`. In the same scale the entries of the
+    /// kernel matrix are off by \(6u\) at most, from the rounding of the
+    /// chord, the exponential and the product, and [`SpdFactor`] adds
+    /// \(4u\) at most. Together they move no eigenvalue by more than
+    /// \(10nu\), so every pivot is positive for fewer than
+    /// \(9\cdot 10^6\) tried directions on the centre.
     ///
     /// # Errors
     ///
@@ -1311,22 +1315,48 @@ impl CentreModel {
     ) -> Result<Self, SaddleError> {
         let n = obs.len();
         let points: Vec<[f64; 3]> = obs.iter().map(|(p, _)| *p).collect();
-        let mut k = Array2::zeros((n, n));
+        let mut k = vec![0.0; n * n];
         for i in 0..n {
-            for j in 0..n {
-                k[(i, j)] = variance * kernel(points[i], points[j], length_scale);
+            for j in 0..=i {
+                k[i * n + j] = variance * kernel(points[i], points[j], length_scale);
             }
-            k[(i, i)] += KERNEL_NUGGET * variance;
+            k[i * n + i] += KERNEL_NUGGET * variance;
         }
-        let factor = cholesky(&k)?;
-        let residual = Array1::from_iter(obs.iter().map(|(_, y)| y - mean));
-        let weights = cholesky_solve(&factor, &residual);
+        let factor = factor_kernel(k, n)?;
+        let mut weights: Vec<f64> = obs.iter().map(|(_, y)| y - mean).collect();
+        factor
+            .solve(&mut weights, 1, StorageOrder::ColMajor)
+            .map_err(kernel_error)?;
         Ok(Self {
             points,
-            weights,
+            weights: Array1::from_vec(weights),
             factor,
             length_scale,
         })
+    }
+
+    /// \(L^{-1}k\) for the factor \(L\) of the kernel matrix. Its squared
+    /// length is what the observations take from the variance.
+    fn explained(&self, k: &Array1<f64>) -> Result<Array1<f64>, SaddleError> {
+        let mut v = k.to_vec();
+        self.factor
+            .forward(&mut v, 1, StorageOrder::ColMajor)
+            .map_err(kernel_error)?;
+        Ok(Array1::from_vec(v))
+    }
+}
+
+/// Factor of the kernel matrix of `n` directions, whose lower triangle
+/// `k` holds by rows.
+fn factor_kernel(k: Vec<f64>, n: usize) -> Result<SpdFactor, SaddleError> {
+    SpdFactor::factor(k, n, StorageOrder::RowMajor).map_err(kernel_error)
+}
+
+fn kernel_error(error: SpdFactorError) -> SaddleError {
+    match error {
+        SpdFactorError::Pivot { column, .. } => SaddleError::Singular(column),
+        SpdFactorError::NonFinite { .. } => SaddleError::NonFinite("barrier model"),
+        SpdFactorError::Shape => SaddleError::Shape(error.to_string()),
     }
 }
 
@@ -1338,7 +1368,7 @@ struct BarrierModel {
 }
 
 impl BarrierModel {
-    fn expected_improvement(&self, slot: usize, u: [f64; 3]) -> f64 {
+    fn expected_improvement(&self, slot: usize, u: [f64; 3]) -> Result<f64, SaddleError> {
         let model = &self.centres[slot];
         let kx = Array1::from_iter(
             model
@@ -1347,14 +1377,14 @@ impl BarrierModel {
                 .map(|&p| self.variance * kernel(u, p, model.length_scale)),
         );
         let mu = self.mean + kx.dot(&model.weights);
-        let v = forward_substitute(&model.factor, &kx);
+        let v = model.explained(&kx)?;
         let sigma = (self.variance - v.dot(&v)).max(0.0).sqrt();
         let gain = self.target - mu;
         if sigma <= 1e-12 * self.variance.sqrt() {
-            return gain.max(0.0);
+            return Ok(gain.max(0.0));
         }
         let z = gain / sigma;
-        gain * normal_cdf(z) + sigma * normal_pdf(z)
+        Ok(gain * normal_cdf_certified(z) + sigma * normal_pdf_certified(z))
     }
 }
 
@@ -1391,73 +1421,6 @@ fn zero_scale_kernel(chord2: f64) -> f64 {
     } else {
         f64::NAN
     }
-}
-
-/// Lower Cholesky factor of a symmetric positive definite matrix.
-///
-/// # Errors
-///
-/// [`SaddleError::Singular`] with the row of the first pivot that is not
-/// finite and positive.
-fn cholesky(a: &Array2<f64>) -> Result<Array2<f64>, SaddleError> {
-    let n = a.nrows();
-    let mut l = Array2::zeros((n, n));
-    for i in 0..n {
-        for j in 0..=i {
-            let mut sum = a[(i, j)];
-            for k in 0..j {
-                sum -= l[(i, k)] * l[(j, k)];
-            }
-            if i == j {
-                if !(sum.is_finite() && sum > 0.0) {
-                    return Err(SaddleError::Singular(i));
-                }
-                l[(i, i)] = sum.sqrt();
-            } else {
-                l[(i, j)] = sum / l[(j, j)];
-            }
-        }
-    }
-    Ok(l)
-}
-
-fn forward_substitute(l: &Array2<f64>, b: &Array1<f64>) -> Array1<f64> {
-    let n = b.len();
-    let mut y = Array1::zeros(n);
-    for i in 0..n {
-        let mut sum = b[i];
-        for k in 0..i {
-            sum -= l[(i, k)] * y[k];
-        }
-        y[i] = sum / l[(i, i)];
-    }
-    y
-}
-
-fn cholesky_solve(l: &Array2<f64>, b: &Array1<f64>) -> Array1<f64> {
-    let y = forward_substitute(l, b);
-    let n = y.len();
-    let mut x = Array1::zeros(n);
-    for i in (0..n).rev() {
-        let mut sum = y[i];
-        for k in (i + 1)..n {
-            sum -= l[(k, i)] * x[k];
-        }
-        x[i] = sum / l[(i, i)];
-    }
-    x
-}
-
-fn normal_pdf(z: f64) -> f64 {
-    (-0.5 * z * z).exp() / (2.0 * PI).sqrt()
-}
-
-/// Standard normal distribution function through `rgsafemath_core::erfc_certified`
-/// (subnormal-exact `< 0.62 ULP`, replacing Numerical Recipes `erfcc`).
-#[inline]
-fn normal_cdf(z: f64) -> f64 {
-    let x = -z / std::f64::consts::SQRT_2;
-    0.5 * rgsafemath_core::erfc_certified(x)
 }
 
 /// Surface counting the evaluations of one arm.
@@ -1975,7 +1938,7 @@ mod tests {
             "posterior mean misses an observed barrier by {worst}"
         );
         for &u in held_out {
-            let v = forward_substitute(&centre.factor, &cross(u));
+            let v = centre.explained(&cross(u)).unwrap();
             let posterior = variance - v.dot(&v);
             assert!(
                 posterior > 0.0 && posterior <= variance,
@@ -1986,20 +1949,20 @@ mod tests {
 
     #[test]
     fn cholesky_refuses_an_indefinite_matrix() {
-        let indefinite = ndarray::array![[1.0, 2.0], [2.0, 1.0]];
         assert!(matches!(
-            cholesky(&indefinite),
+            factor_kernel(vec![1.0, 2.0, 2.0, 1.0], 2),
             Err(SaddleError::Singular(1))
         ));
         let definite = ndarray::array![[4.0, 2.0], [2.0, 3.0]];
-        let l = cholesky(&definite).unwrap();
+        let factor = factor_kernel(definite.iter().copied().collect(), 2).unwrap();
+        let l = Array2::from_shape_vec((2, 2), factor.lower(StorageOrder::RowMajor)).unwrap();
         assert!((l.dot(&l.t()) - &definite).iter().all(|e| e.abs() < 1e-12));
     }
 
     #[test]
     fn normal_cdf_matches_known_values() {
-        assert!((normal_cdf(0.0) - 0.5).abs() < 1e-7);
-        assert!((normal_cdf(1.0) - 0.841_344_746).abs() < 1e-6);
-        assert!((normal_cdf(-2.0) - 0.022_750_132).abs() < 1e-6);
+        assert!((normal_cdf_certified(0.0) - 0.5).abs() < 1e-7);
+        assert!((normal_cdf_certified(1.0) - 0.841_344_746).abs() < 1e-6);
+        assert!((normal_cdf_certified(-2.0) - 0.022_750_132).abs() < 1e-6);
     }
 }
