@@ -1,0 +1,10 @@
+=feast_symmetric= returns the eigenpairs of a real symmetric matrix, or of a
+symmetric pencil with positive definite =B=, whose eigenvalues lie in a closed
+interval.
+It follows Polizzi's FEAST: Gauss-Legendre quadrature of the resolvent on a
+circle through the interval ends, one complex shifted solve per node, and a
+Rayleigh-Ritz step on the filtered subspace, which grows until the interval no
+longer fills it.
+Each returned pair in =FeastSpectrum= carries its residual rounded once, a Weyl
+radius, and an outward-rounded enclosure of its eigenvalue from
+=rgsafemath-core=.

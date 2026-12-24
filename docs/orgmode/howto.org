@@ -104,6 +104,22 @@ A host that climbs with its own optimizer keeps one session for the whole search
 
 From C, =rgsaddle_index1_create= / =rgsaddle_index1_step= follow the same loop. The vector length is =3 * n_atoms=; a bead polymer passes =n_atoms * n_beads=. A host that owns the Hessian calls =rgsaddle_prfo_step=. =rgsaddle_nichols_step= is the i-PI shift on a spectrum (=nmode= may be smaller than =n= when external modes were dropped). =rgsaddle_hessian_bofill= or =rgsaddle_hessian_powell= updates the Hessian. The gradient on the wire is dE/dx.
 
+* Find the eigenpairs in an interval with FEAST
+=feast_symmetric(a, b, interval)= returns the eigenpairs of =A x = lambda B x=
+whose eigenvalues lie in the closed interval =[interval.0, interval.1]=.
+=b = None= is the standard problem and =Some(b)= a symmetric positive definite
+=B=.
+It follows Polizzi's FEAST: Gauss-Legendre quadrature of the resolvent on the
+circle through the interval ends, one complex shifted solve per node, and a
+Rayleigh-Ritz step on the filtered subspace.
+The subspace starts at 16 columns and doubles while the interval fills it, so
+the caller does not size it.
+=FeastSpectrum= holds the values, the =B=-orthonormal vectors, the residual of
+each pair rounded once, a Weyl radius, and an outward-rounded enclosure of each
+eigenvalue from =rgsafemath-core=.
+An iteration that ends at the loop limit still returns its pairs, with
+=converged= false.
+
 * Drive an ASE band with NEBOptimizer
 =howto/neb-optimizer= is =rgsaddle.ase.NEBOptimizer=. It takes the band of ASE images and the ASE keywords =method=, =alpha=, =rtol=, =C1=, =C2=, and =verbose=. ~method='ODE'~ is the adaptive ODE12r step. ~method='static'~ is the fixed step. =run(fmax, steps)= stops on =NEB.get_residual=.
 

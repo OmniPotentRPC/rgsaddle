@@ -14,7 +14,7 @@
 //! empty subspace, and [`SaddleError::Singular`] for a singular expansion
 //! system or factorization.
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, s};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, s};
 use rgmin::vecops::{axpy, dot, nrm2};
 use rgmin::{ApplyHessian, EigenParams, EigensolverKind, lowest_mode};
 use rgsafemath_core::{SpdFactor, StorageOrder};
@@ -1556,6 +1556,303 @@ fn cholesky_diagonal(n: usize, a: impl Fn(usize, usize) -> f64) -> Option<Vec<f6
     let factor = SpdFactor::factor(rows, n, StorageOrder::RowMajor).ok()?;
     let lower = factor.lower(StorageOrder::RowMajor);
     Some(lower.into_iter().step_by(n + 1).collect())
+}
+
+/// Gauss-Legendre nodes on the upper half of the FEAST contour, as in Polizzi's FEAST.
+const FEAST_NODES: usize = 8;
+/// Most FEAST subspace iterations, as in Polizzi's FEAST.
+const FEAST_MAX_LOOPS: usize = 20;
+/// Relative residual `||A x - lambda B x||_2 / ((||A||_F + |lambda| ||B||_F) ||x||_2)`
+/// at which the FEAST iteration stops.
+const FEAST_TOL: f64 = 1e-12;
+/// First FEAST subspace dimension. It doubles while the interval fills it.
+const FEAST_SUBSPACE: usize = 16;
+
+/// Eigenpairs of a symmetric pencil in a closed real interval, from [`feast_symmetric`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct FeastSpectrum {
+    /// Eigenvalues in the interval, ascending. Each is the exact Rayleigh
+    /// quotient of its vector, rounded once.
+    pub values: Array1<f64>,
+    /// `B`-orthonormal eigenvectors, one column per value.
+    pub vectors: Array2<f64>,
+    /// `||A x - lambda B x||_2` of each pair, from the residual rounded once.
+    pub residuals: Array1<f64>,
+    /// Weyl radius `||r||_{B^{-1}} / sqrt(x^T B x)` of each pair: an
+    /// eigenvalue of the pencil lies within this distance of the value.
+    pub radii: Array1<f64>,
+    /// `[value - radius, value + radius]`, rounded outward.
+    pub enclosures: Vec<rgsafemath_core::Interval>,
+    /// Subspace iterations of the last subspace size.
+    pub loops: usize,
+    /// The relative residual of every pair met `1e-12`.
+    pub converged: bool,
+}
+
+/// FEAST eigenpairs of `A x = lambda B x` with `lambda` in the closed
+/// interval `[interval.0, interval.1]` (E. Polizzi, Phys. Rev. B 79, 115112
+/// (2009)).
+///
+/// `b = None` is the standard problem `B = I`; `Some(b)` is a symmetric
+/// positive definite `B`. Both matrices are symmetrised as `(m + m^T) / 2`.
+/// Each iteration applies the spectral projector of the interval to `B Y` by
+/// eight-node Gauss-Legendre quadrature of the resolvent on the upper half of
+/// the circle through the interval ends. The complex solve `(z B - A) W = B Y`
+/// at each node is the real block system `[[M, -t B], [t B, M]] [U; V] = [B Y; 0]`
+/// with `M = s B - A` and `z = s + i t`. A Rayleigh-Ritz step on the filtered
+/// block gives the next `Y`; directions whose `B`-Gram eigenvalue is below
+/// `sqrt(eps)` of the largest are dropped. The subspace starts at 16 columns
+/// and doubles, up to `n`, while every kept column lands in the interval, since
+/// such a subspace cannot show that it holds every eigenvalue there.
+///
+/// The returned pairs carry the single-rounding residual and the Weyl radius
+/// of `rgsafemath-core`. The radius bounds the distance to the nearest
+/// eigenvalue of the pencil as stored. An iteration that ends after 20 loops
+/// above the relative residual `1e-12` still returns its pairs, with
+/// [`FeastSpectrum::converged`] false.
+///
+/// # Errors
+///
+/// [`SaddleError::Shape`] when `a` or `b` is not square or they differ in
+/// size; [`SaddleError::NonFinite`] for a non-finite entry;
+/// [`SaddleError::Invalid`] for an interval that is not finite with
+/// `interval.0 < interval.1`, or a `b` that is not symmetric;
+/// [`SaddleError::Solver`] or [`SaddleError::Singular`] when `b` is not
+/// positive definite, a shifted solve fails, or the certificate fails.
+///
+/// # Examples
+///
+/// ```
+/// use ndarray::array;
+/// use rgsaddle::eigensolve::feast_symmetric;
+///
+/// let a = array![[2.0, 1.0, 0.0], [1.0, 2.0, 0.0], [0.0, 0.0, 7.0]];
+/// let found = feast_symmetric(a.view(), None, (2.5, 4.0))?;
+/// assert_eq!(found.values.len(), 1);
+/// assert!((found.values[0] - 3.0).abs() < 1e-12);
+/// assert!(found.enclosures[0].lo <= 3.0 && 3.0 <= found.enclosures[0].hi);
+/// # Ok::<(), rgsaddle::SaddleError>(())
+/// ```
+pub fn feast_symmetric(
+    a: ArrayView2<f64>,
+    b: Option<ArrayView2<f64>>,
+    interval: (f64, f64),
+) -> Result<FeastSpectrum, SaddleError> {
+    let n = a.nrows();
+    if a.ncols() != n {
+        return Err(SaddleError::Shape(
+            "feast_symmetric needs a square A".into(),
+        ));
+    }
+    let (emin, emax) = interval;
+    if !(emin.is_finite() && emax.is_finite() && emin < emax) {
+        return Err(SaddleError::Invalid(format!(
+            "FEAST interval [{emin}, {emax}] must be finite with lower end below upper end"
+        )));
+    }
+    if !a.iter().all(|v| v.is_finite()) {
+        return Err(SaddleError::NonFinite("feast_symmetric A"));
+    }
+    let sym =
+        |m: ArrayView2<f64>| Array2::from_shape_fn((n, n), |(i, j)| 0.5 * (m[(i, j)] + m[(j, i)]));
+    let b = match b {
+        Some(b) if b.nrows() != n || b.ncols() != n => {
+            return Err(SaddleError::Shape(
+                "feast_symmetric needs B of the size of A".into(),
+            ));
+        }
+        Some(b) => {
+            spd_logdet(b)?;
+            sym(b)
+        }
+        None => Array2::eye(n),
+    };
+    let a = sym(a);
+    let mut m0 = FEAST_SUBSPACE.min(n);
+    loop {
+        match feast_subspace(a.view(), b.view(), emin, emax, m0)? {
+            Some(spectrum) => return Ok(spectrum),
+            None => m0 = (2 * m0).min(n),
+        }
+    }
+}
+
+/// FEAST with an `m0`-column subspace, or `None` when the interval fills it
+/// and `m0 < n`.
+fn feast_subspace(
+    a: ArrayView2<f64>,
+    b: ArrayView2<f64>,
+    emin: f64,
+    emax: f64,
+    m0: usize,
+) -> Result<Option<FeastSpectrum>, SaddleError> {
+    let n = a.nrows();
+    let rule = rgmin::quadrature::gauss_legendre(FEAST_NODES)
+        .map_err(|e| SaddleError::Invalid(e.to_string()))?;
+    let centre = 0.5 * (emin + emax);
+    let radius = 0.5 * (emax - emin);
+    let norm_a = frobenius(a);
+    let norm_b = frobenius(b);
+    let mut rng = crate::stats::Rng::new(0);
+    let mut y = Array2::from_shape_fn((n, m0), |_| rng.normal());
+    let mut inside = Vec::new();
+    let mut loops = 0;
+    let mut converged = n == 0;
+    while !converged && loops < FEAST_MAX_LOOPS {
+        loops += 1;
+        let filtered = feast_filter(a, b, matmul(b, y.view()).view(), centre, radius, &rule)?;
+        let (theta, ritz) = feast_ritz(a, b, filtered.view())?;
+        inside = (0..theta.len())
+            .filter(|&k| emin <= theta[k] && theta[k] <= emax)
+            .collect();
+        if inside.len() >= m0 && m0 < n {
+            return Ok(None);
+        }
+        let mut worst = 0.0_f64;
+        for &k in &inside {
+            let xk = ritz.column(k);
+            let mut r = matmul(a, xk.insert_axis(Axis(1)));
+            let bx = matmul(b, xk.insert_axis(Axis(1)));
+            r.scaled_add(-theta[k], &bx);
+            let scale = (norm_a + theta[k].abs() * norm_b) * nrm2(xk);
+            worst = worst.max(nrm2(r.column(0)) / scale);
+        }
+        converged = worst <= FEAST_TOL;
+        y = ritz;
+    }
+    feast_certify(
+        a,
+        b,
+        y.select(Axis(1), &inside),
+        emin,
+        emax,
+        loops,
+        converged,
+    )
+    .map(Some)
+}
+
+/// `Q = (1/2) sum_j w_j Re[r e^{i theta_j} (z_j B - A)^{-1}] B Y` on the upper half circle.
+fn feast_filter(
+    a: ArrayView2<f64>,
+    b: ArrayView2<f64>,
+    by: ArrayView2<f64>,
+    centre: f64,
+    radius: f64,
+    rule: &rgmin::quadrature::GaussLegendre,
+) -> Result<Array2<f64>, SaddleError> {
+    let (n, m) = by.dim();
+    let mut q = Array2::zeros((n, m));
+    let mut block = Array2::zeros((2 * n, 2 * n));
+    let mut rhs = Array2::zeros((2 * n, m));
+    rhs.slice_mut(s![..n, ..]).assign(&by);
+    for (&node, &weight) in rule.nodes.iter().zip(&rule.weights) {
+        let (sin, cos) = (0.5 * std::f64::consts::PI * (1.0 + node)).sin_cos();
+        let (shift, height) = (centre + radius * cos, radius * sin);
+        for i in 0..n {
+            for j in 0..n {
+                let m_ij = shift * b[(i, j)] - a[(i, j)];
+                let tb_ij = height * b[(i, j)];
+                block[(i, j)] = m_ij;
+                block[(i, n + j)] = -tb_ij;
+                block[(n + i, j)] = tb_ij;
+                block[(n + i, n + j)] = m_ij;
+            }
+        }
+        let w = solve_dense_matrix(block.view(), rhs.view())?;
+        let half = 0.5 * weight * radius;
+        q.scaled_add(half * cos, &w.slice(s![..n, ..]));
+        q.scaled_add(-half * sin, &w.slice(s![n.., ..]));
+    }
+    Ok(q)
+}
+
+/// Rayleigh-Ritz of the pencil on the columns of `q`, ascending, `B`-orthonormal.
+fn feast_ritz(
+    a: ArrayView2<f64>,
+    b: ArrayView2<f64>,
+    q: ArrayView2<f64>,
+) -> Result<(Array1<f64>, Array2<f64>), SaddleError> {
+    let gram_b = symmetrize_vt_av(q, matmul(b, q).view());
+    let (d, v) = exact_eigh(gram_b.view())?;
+    let top = d.iter().fold(0.0_f64, |acc, &v| acc.max(v));
+    let cut = f64::EPSILON.sqrt() * top;
+    let keep: Vec<usize> = (0..d.len()).filter(|&k| d[k] > cut).collect();
+    if keep.is_empty() {
+        return Err(SaddleError::Solver(
+            "FEAST filtered subspace is empty".into(),
+        ));
+    }
+    let mut whiten = v.select(Axis(1), &keep);
+    for (c, &k) in keep.iter().enumerate() {
+        whiten.column_mut(c).mapv_inplace(|e| e / d[k].sqrt());
+    }
+    let basis = matmul(q, whiten.view());
+    let reduced = symmetrize_vt_av(basis.view(), matmul(a, basis.view()).view());
+    let (theta, rot) = exact_eigh(reduced.view())?;
+    Ok((theta, matmul(basis.view(), rot.view())))
+}
+
+fn feast_certify(
+    a: ArrayView2<f64>,
+    b: ArrayView2<f64>,
+    x: Array2<f64>,
+    emin: f64,
+    emax: f64,
+    loops: usize,
+    converged: bool,
+) -> Result<FeastSpectrum, SaddleError> {
+    let (n, m) = x.dim();
+    let flat = |mat: ArrayView2<f64>| mat.iter().copied().collect::<Vec<_>>();
+    let (a_flat, b_flat) = (flat(a), flat(b));
+    let mut x_cm = flat(x.t());
+    let mut values = vec![0.0; m];
+    let cert_err =
+        |e: rgsafemath_core::ExactGevError| SaddleError::Solver(format!("FEAST certificate: {e}"));
+    let report = rgsafemath_core::sym_gev_subset_refine_colmajor(
+        &a_flat,
+        &b_flat,
+        &mut x_cm,
+        &mut values,
+        n,
+        m,
+        0,
+        0.0,
+    )
+    .map_err(cert_err)?;
+    let mut r_cm = vec![0.0; n * m];
+    rgsafemath_core::sym_gev_exact_residual_colmajor(
+        &a_flat, &b_flat, &x_cm, &values, n, m, &mut r_cm,
+    )
+    .map_err(cert_err)?;
+    let mut order: Vec<usize> = (0..m)
+        .filter(|&k| emin <= values[k] && values[k] <= emax)
+        .collect();
+    order.sort_by(|&i, &j| values[i].total_cmp(&values[j]));
+    let radius = |k: usize| report.weyl_eig_bounds[k];
+    Ok(FeastSpectrum {
+        values: order.iter().map(|&k| values[k]).collect(),
+        vectors: Array2::from_shape_fn((n, order.len()), |(i, c)| x_cm[order[c] * n + i]),
+        residuals: order
+            .iter()
+            .map(|&k| rgsafemath_core::blue_norm2(&r_cm[k * n..(k + 1) * n]))
+            .collect(),
+        radii: order.iter().map(|&k| radius(k)).collect(),
+        enclosures: order
+            .iter()
+            .map(|&k| rgsafemath_core::Interval::point(values[k]).inflate(radius(k)))
+            .collect(),
+        loops,
+        converged,
+    })
+}
+
+fn frobenius(m: ArrayView2<f64>) -> f64 {
+    match m.as_slice() {
+        Some(s) => rgsafemath_core::blue_norm2(s),
+        None => rgsafemath_core::blue_norm2(&m.iter().copied().collect::<Vec<_>>()),
+    }
 }
 
 fn matmul(a: ArrayView2<f64>, b: ArrayView2<f64>) -> Array2<f64> {
