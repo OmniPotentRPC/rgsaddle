@@ -38,6 +38,9 @@ test = [
   "numpy>=1.24",
   "ase==3.29.0",
 ]
+# The GFN2-xTB surface of tests/python/test_descriptor_band_xtb.py. tblite has
+# wheels up to Python 3.14.
+test-xtb = ["tblite==0.8.0; python_version < '3.15'"]
 
 [project.urls]
 Homepage = "https://github.com/OmniPotentRPC/rgsaddle"

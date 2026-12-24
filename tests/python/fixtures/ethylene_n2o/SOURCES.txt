@@ -1,0 +1,11 @@
+Endpoints of the addition of N2O to ethylene, nine atoms. The file holds two
+XYZ frames, the reactant and then the product.
+
+ethylene_n2o.xyz   C2H4 + N2O to 4,5-dihydro-1,2,3-oxadiazole
+
+The coordinates are those of
+examples/eon-pet-neb/data/{min_reactant,min_product}.con
+in https://github.com/lab-cosmo/atomistic-cookbook, rounded to ten decimals
+(BSD 3-Clause License, Copyright (c) 2023, cosmo software cookbook
+developers). They are minima of another potential, so a test relaxes them on
+its own surface first.
