@@ -1,3 +1,0 @@
-The how-to of the descriptor band has a table of two reactions of the Baker set on GFN2-xTB.
-It gives the surface calls, the barrier and the index of the saddle for the descriptor band and for the climbing-image band.
-=bench/descriptor-band/baker_gfn2.py= prints its rows.

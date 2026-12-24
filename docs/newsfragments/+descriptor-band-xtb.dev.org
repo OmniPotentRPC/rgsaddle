@@ -1,3 +1,0 @@
-The Python suite runs the descriptor band on nine atoms with GFN2-xTB, the addition of N2O to ethylene.
-The band and the climbing-image band of =rgsaddle.Band= start from the same path, and a dimer search from each climbing image has to end at the same first-order saddle.
-The extra =test-xtb= installs tblite, and the test is skipped without it.

@@ -1,4 +1,0 @@
-The =arc= of an =IrcReport=, =curvature= in the C report of =rgsaddle_irc_step=, is the length of the path through the accepted points.
-A step of =IrcKind::SellaSphere= added its radius also when its trial was refused and the point stayed, and when it ended inside its sphere, so the arc was longer than the path.
-A =IrcKind::Morokuma= branch that returns to the point before takes the length of that step off again.
-A step may end inside its sphere from an arc of eight radii on, so a branch with refused trials can take other steps now.

@@ -1,1 +1,0 @@
-The header =rgsaddle.h= and the C interface page say that no C++ exception, =longjmp= or Rust panic may leave a callback, and how a host keeps an exception until the call has returned.

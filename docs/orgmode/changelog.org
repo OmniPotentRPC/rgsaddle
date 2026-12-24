@@ -3,6 +3,51 @@
 
 # towncrier release notes start
 
+* 3.1.0 (2026-12-24)
+
+** Added
+
+- =HessianSource= says where a lowest mode and a count of negative curvatures came from: second derivatives of the surface, or differences of gradients with their formula and displacement.
+  =EdgeRequest::with_saddle_hessian= names it for a saddle that carries both, and =edge= uses them as they are.
+  =EdgeRecord= has it for the saddle and both ends in =saddle_hessian= and =end_hessians=, which =EdgeRecord::with_hessians= sets for stages that the caller ran, and =EDGE_FORMAT= is 2.
+
+** Documentation
+
+- The header =rgsaddle.h= and the C interface page say that no C++ exception, =longjmp= or Rust panic may leave a callback, and how a host keeps an exception until the call has returned.
+- The how-to of the descriptor band has a table of two reactions of the Baker set on GFN2-xTB.
+  It gives the surface calls, the barrier and the index of the saddle for the descriptor band and for the climbing-image band.
+  =bench/descriptor-band/baker_gfn2.py= prints its rows.
+- The text of =IdppWeight::Interpolated= gives the weight of a pair by its formula, =1 / d_ab^4= with the interpolated distance =d_ab=, and no longer names the linear synchronous transit as its source.
+- The text of =geodesic= names the step cap where it says how many steps a flat path takes to the straight line.
+  One step reaches the line when the distance in the staging variables is at most twice =GeodesicConfig::max_move=, and a longer way takes the distance divided by that, rounded up.
+
+** Developer
+
+- The Python suite runs the descriptor band on nine atoms with GFN2-xTB, the addition of N2O to ethylene.
+  The band and the climbing-image band of =rgsaddle.Band= start from the same path, and a dimer search from each climbing image has to end at the same first-order saddle.
+  The extra =test-xtb= installs tblite, and the test is skipped without it.
+
+** Fixed
+
+- =edge= counts the negative curvatures of both ends after their relaxation.
+  An end that has one is no minimum: its role is =EndRole::NegativeCurvature=, it has no barrier, and the edge is not joined.
+  A path along a symmetric ridge could end on a saddle, and a relaxation could stop where it started, and both passed for minima.
+  A mode and a count that the saddle of the request carries are computed again unless the request names their source, because a wrong count joined two points that no first-order saddle separates.
+  The force that a loose relaxation leaves gives the turns of a free structure a curvature, and one that a turn explains is not counted.
+- The =arc= of an =IrcReport=, =curvature= in the C report of =rgsaddle_irc_step=, is the length of the path through the accepted points.
+  A step of =IrcKind::SellaSphere= added its radius also when its trial was refused and the point stayed, and when it ended inside its sphere, so the arc was longer than the path.
+  A =IrcKind::Morokuma= branch that returns to the point before takes the length of that step off again.
+  A step may end inside its sphere from an arc of eight radii on, so a branch with refused trials can take other steps now.
+- The energy-weighted springs take =E_max= from every image of the band, as Eq. (6) of Henkelman, Uberuaga and Jonsson, J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672, defines it.
+  Before, only the interior images counted.
+  This changes the constants of a band whose highest image is an end image and lies above =E_ref=: with =EnergyReference::LowerEndpoint=, or with ends carried by =EnergyEnds::Path=.
+  With the default reference, the higher end of the band itself, the constants stay the same.
+- The saddle-index check measures a curvature again with a central difference when it decides the count and the error of the forward difference could change its side of =negative_tol=.
+  Cubic terms could turn a flat mode negative or a shallow negative one positive, so a flat point could pass for an index-1 saddle, and =edge= joined two minima through it.
+  Every negative curvature and the first one that is not negative decide the count.
+  Each that is in doubt takes two gradients more, which =evaluations= contains.
+  A check whose =max_actions= run out before that has =converged= false.
+
 * 3.0.0 (2026-12-23)
 
 ** Breaking
