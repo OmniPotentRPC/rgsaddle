@@ -53,11 +53,10 @@
 
 use std::cell::{Cell, RefCell};
 
-#[cfg(feature = "faer")]
-use faer::Mat;
 use ndarray::{Array1, Array2, ArrayView1};
 use rgmin::{LbfgsH0, LbfgsPairs, Method, Sqnm, SqnmConfig, SqnmPlane};
 
+use crate::eigensolve::faer_eigh;
 use crate::error::SaddleError;
 use crate::force::ForceGate;
 use crate::idpp::{IdppConfig, IdppWeight, PathInitializer, initialize_path};
@@ -2028,20 +2027,12 @@ fn vibrational_mode(ev: &mut Eval<'_>, pos: &[f64]) -> Result<(usize, Vec<f64>),
             hess[j][i] = mean;
         }
     }
-    let modes = rigid_basis(pos);
-    let (evals, evecs) = eigh_dense(&project_rigid(&hess, &modes));
-    let mut index = 0;
-    for value in &evals {
-        if *value < -1e-6 {
-            index += 1;
-        }
-    }
-    let mode = if evecs.is_empty() {
-        vec![0.0; n]
-    } else {
-        evecs[0].clone()
-    };
-    Ok((index, mode))
+    let internal = project_rigid(&hess, &rigid_basis(pos));
+    let internal = Array2::from_shape_fn((n, n), |(i, j)| internal[i][j]);
+    let (evals, evecs) = faer_eigh(&internal)?;
+    let index = evals.iter().filter(|&&value| value < -1e-6).count();
+    let lowest = evecs.columns().into_iter().next();
+    Ok((index, lowest.map_or_else(Vec::new, |mode| mode.to_vec())))
 }
 
 fn project_rigid(hess: &[Vec<f64>], modes: &[Vec<f64>]) -> Vec<Vec<f64>> {
@@ -2145,37 +2136,6 @@ fn rigid_basis(pos: &[f64]) -> Vec<Vec<f64>> {
     basis
 }
 
-fn eigh_dense(matrix: &[Vec<f64>]) -> (Vec<f64>, Vec<Vec<f64>>) {
-    // The Kani build turns faer off. Those harnesses return before connect.
-    #[cfg(not(feature = "faer"))]
-    {
-        let _ = matrix;
-        panic!("self-adjoint spectrum requires the faer feature");
-    }
-    #[cfg(feature = "faer")]
-    {
-        let n = matrix.len();
-        let mut m = Mat::<f64>::zeros(n, n);
-        for i in 0..n {
-            for j in 0..n {
-                m[(i, j)] = matrix[i][j];
-            }
-        }
-        let eig = m.self_adjoint_eigen(faer::Side::Lower).unwrap();
-        let mut evals = vec![0.0; n];
-        let mut evecs = vec![vec![0.0; n]; n];
-        for k in 0..n {
-            evals[k] = eig.S()[k];
-            let mut col = vec![0.0; n];
-            for i in 0..n {
-                col[i] = eig.U()[(i, k)];
-            }
-            evecs[k] = col;
-        }
-        (evals, evecs)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2222,6 +2182,25 @@ mod tests {
             assert_eq!(scaled.rotations, unit.rotations, "factor {factor:e}");
             assert!((scaled.mode.dot(&unit.mode).abs() - 1.0).abs() < 1.0e-9);
         }
+    }
+
+    #[test]
+    fn a_hessian_that_overflows_is_an_error() {
+        // The forces on the two sides of a coordinate are finite. Their
+        // difference is not.
+        let mut energy_force = |pos: &[f64]| {
+            Ok((
+                0.0,
+                pos.iter()
+                    .map(|x| f64::MAX.copysign(*x))
+                    .collect::<Vec<_>>(),
+            ))
+        };
+        let mut ev = Eval {
+            f: &mut energy_force,
+        };
+        let error = vibrational_mode(&mut ev, &[0.0; 6]).unwrap_err();
+        assert!(matches!(error, SaddleError::NonFinite(_)), "{error}");
     }
 
     /// The interior image of a band with one of them: the first point a
