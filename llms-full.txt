@@ -4149,7 +4149,8 @@ when `enabled` is 1.
 `rgsaddle_band_set_zoom` still refuses every non-uniform spring.
 
 ## PAFI, OH-TST and lambda integration run in rgflux
-Rates and free energies belong to rgflux (https://github.com/OmniPotentRPC/rgflux).
+For a new program that only computes rates and free energies, use the [C interface of rgflux](https://rgflux.rgoswami.me/howto/c-abi) directly.
+For a program that already calls rgsaddle, keep its existing entry points and install [rgflux](https://github.com/OmniPotentRPC/rgflux).
 From ABI minor 78 the `rgsaddle_pafi_*`, `rgsaddle_ohtst_*` and `rgsaddle_hyperplane_*` calls keep their names, layouts and results, and forward to that library.
 The first of them loads it at run time, so a program that never makes these calls needs no rgflux.
 Build it with `cargo build --release --features capi` in an rgflux checkout, or install it where the loader of the platform looks.
@@ -4838,7 +4839,9 @@ The test first checks that the band forces match within 1e-9 eV/Å. It then asse
 The Rust sessions are the source of the mechanics. The Python classes in `rgsaddle.ase` follow the call shape of ASE's nudged elastic band, minimum-mode atoms, and Sella's `run(fmax, steps)`. Where the numbers differ, the difference is the one the tests lock in.
 
 ## From 2.1 to 3.0
-Rates and free energies belong to [rgflux](https://github.com/OmniPotentRPC/rgflux), and the copies of them that this crate compiled are gone.
+For a free energy profile, start with the [PAFI example in rgflux](https://rgflux.rgoswami.me/tutorials/pafi).
+For a rate on an optimized dividing plane, follow the [OH-TST example](https://rgflux.rgoswami.me/tutorials/oh-tst).
+Rust callers can find the integration functions and their types in [the rgflux module reference](https://rgflux.rgoswami.me/rustdoc/rgflux/ohtst/).
 No `rgsaddle_*` symbol was added or removed (ABI major 2, minor 78), so a host that makes none of the calls below only links the new library.
 The library no longer exports the `minimage_*` names, which none of its headers declared; a host that used them links minimage itself.
 `cargo cinstall` installs the shared library as `librgsaddle.so.3`, because cargo-c names it after the major version of the crate.
