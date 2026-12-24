@@ -82,8 +82,9 @@ That is the downward search of Yin, Wang, Chen, Zhang, and Zhang, Phys. Rev. Let
 The step that pushes reports ~Running~ with the index it left; a later attempt pushes twice as far, and after ~max_attempts~ (2) the session reports the index it has.
 ~set_position~ to a new point, ~reset~ and ~set_saddle_check~ start the attempts again.
 
-On the frozen-layer Morse slab of =tests/band_fixed_atoms.rs=, Lanczos started on the stationary point of index 3 that the symmetric band converges to, with the band tangent as its mode and ~force_tol~ 1e-4, certifies index 3, pushes once, and converges on the first-order saddle at -50.6761672669 with index 1, in 1292 evaluations, 126 of them for the two certificates and the push.
-At ~force_tol~ 1e-3 the dimer and Lanczos both stop after two pushes at index 2, near -50.67580, with curvatures -1.147 and -0.0076: the force falls under the tolerance on that soft second mode before the search leaves it.
+On the frozen-layer Morse slab of =tests/band_fixed_atoms.rs=, Lanczos started on the stationary point of index 3 that the symmetric band converges to, with the band tangent as its mode and ~force_tol~ 1e-4, certifies index 3, pushes once, and converges on the first-order saddle at -50.6761673034 with index 1, in 1415 evaluations, 144 of them for the two certificates and the push.
+At ~force_tol~ 1e-3 Lanczos stops after two pushes at index 2, at -50.6758189 with the curvatures -1.145 and -0.0078: the force falls under the tolerance on that soft second mode before the search leaves it.
+The dimer takes two pushes as well and stops at index 1, at -50.6760992.
 The band's escape, whose climb steps on a quasi-Newton model, reaches the first-order saddle at 1e-3 from the same band (=howto/band=).
 
 ** Sweep every Hessian mode of a minimum

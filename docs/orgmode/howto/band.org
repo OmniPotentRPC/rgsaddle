@@ -221,11 +221,11 @@ On the slab of =tests/band_fixed_atoms.rs= the band and its start map onto thems
 At ~force_tol~ 1e-4 FIRE with and without the refinement, L-BFGS, and FIRE and ODE12r with the exponential metric stop at -50.6503755.
 A central-difference Hessian on the 84 free coordinates there has the eigenvalues -1.3788, -0.1643 and -0.0592, then 0.0379.
 The lowest is even under the mirror and carries the hop; the other two are odd, so the symmetric band never feels them, and 82% and 62% of their weight sits on the top substrate layer.
-At ~force_tol~ 1e-3 the check reports index 3 for FIRE, L-BFGS, quick-min, ODE12r and the trust-region band in 58 to 60 image evaluations, with the curvatures -1.3798, -0.1640, -0.0590 and 0.0379 for FIRE, which takes 141 force rows with the check and 81 without it.
-With the escape, FIRE at ~force_tol~ 1e-4 pushes once and converges at -50.6761677129, index 1, curvature -0.9133, the image 0.559 Å off the mirror.
-It takes 264 force rows: the 153 of the run without the escape, 5 for the push, 36 for the climb and 70 for the second certificate.
-ODE12r with the exponential metric reaches -50.6761677247 the same way in 214 rows.
-At ~force_tol~ 1e-3 the escape reaches the first-order saddle from FIRE, L-BFGS, quick-min, ODE12r, the trust-region band, FIRE with the metric and plain CI-NEB, in 198 to 510 force rows.
+At ~force_tol~ 1e-3 the check reports index 3 for FIRE, L-BFGS, quick-min, ODE12r and the trust-region band in 64 to 68 image evaluations, with the curvatures -1.3766, -0.1644, -0.0596 and 0.0376 for FIRE, which takes 145 force rows with the check and 77 without it.
+With the escape, FIRE at ~force_tol~ 1e-4 pushes once and converges at -50.6761677108, index 1, curvature -0.9133, the image 0.559 Å off the mirror.
+It takes 273 force rows: the 158 of the run without the escape, 5 for the push, 36 for the climb and 74 for the second certificate.
+ODE12r with the exponential metric reaches -50.6761677123 the same way in 223 rows.
+At ~force_tol~ 1e-3 the escape reaches the first-order saddle from FIRE, L-BFGS, quick-min, ODE12r, the trust-region band, FIRE with the metric and plain CI-NEB, in 210 to 517 force rows.
 
 * Image threads and repeated evaluations
 ~BandSession::set_image_threads(threads)~ evaluates the band on a pool
