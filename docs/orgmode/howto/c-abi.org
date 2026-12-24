@@ -215,7 +215,8 @@ when ~enabled~ is 1.
 ~rgsaddle_band_set_zoom~ still refuses every non-uniform spring.
 
 * PAFI, OH-TST and lambda integration run in rgflux
-Rates and free energies belong to rgflux (https://github.com/OmniPotentRPC/rgflux).
+For a new program that only computes rates and free energies, use the [[https://rgflux.rgoswami.me/howto/c-abi][C interface of rgflux]] directly.
+For a program that already calls rgsaddle, keep its existing entry points and install [[https://github.com/OmniPotentRPC/rgflux][rgflux]].
 From ABI minor 78 the ~rgsaddle_pafi_*~, ~rgsaddle_ohtst_*~ and ~rgsaddle_hyperplane_*~ calls keep their names, layouts and results, and forward to that library.
 The first of them loads it at run time, so a program that never makes these calls needs no rgflux.
 Build it with ~cargo build --release --features capi~ in an rgflux checkout, or install it where the loader of the platform looks.
