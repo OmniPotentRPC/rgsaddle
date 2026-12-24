@@ -49,9 +49,10 @@
 //! from the window's own ends. [`crate::spring::EnergyEnds::Path`]
 //! carries that reactant and product pair when a window no longer has
 //! those images at its ends, and those two energies are copied onto
-//! the window. The highest interior image and each segment's higher
-//! image stay images of the window. [`crate::spring::EnergyReference`] still chooses the higher
-//! or the lower of that pair.
+//! the window. The highest image and each segment's higher image stay
+//! images of the window, its ends included.
+//! [`crate::spring::EnergyReference`] still chooses the higher or the
+//! lower of that pair.
 //! [`EnergyWeightedDensity::Fixed`], the default, keeps `k_min` and
 //! `k_max`. [`EnergyWeightedDensity::SegmentCount`] multiplies both
 //! by `n / n_0` when a window is built. `n_0` is the segment count of

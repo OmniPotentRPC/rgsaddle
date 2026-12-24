@@ -85,8 +85,8 @@ own ends.
 when a window no longer has those images at its ends, and AutoNEB
 copies those two energies onto the window before the window is built.
 =EnergyReference= still chooses the higher or the lower of that pair.
-The highest interior image and each segment's higher image stay
-images of the window.
+The highest image and each segment's higher image stay images of the
+window, its end images included.
 An insertion therefore gets constants from the new images, not a
 copy of the cut segment.
 The energy-weighted rule is that of Henkelman, Uberuaga and Jonsson,

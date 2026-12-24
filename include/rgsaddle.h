@@ -1136,8 +1136,8 @@ rgsaddle_status_t rgsaddle_energy_weighted_spring_ks(const double *energies, int
 /**
  * Energy-weighted spring constants whose E_ref is the higher or lower of
  * reactant and product. out_ks receives n_images - 1 values. The highest
- * interior image and each segment's higher image still come from
- * energies. reference is
+ * image and each segment's higher image still come from energies, the
+ * end images included. reference is
  * rgsaddle_energy_reference_t. A non-finite reactant or product is
  * RGSADDLE_NON_FINITE. The other failures match
  * rgsaddle_energy_weighted_spring_ks. Added at ABI minor 77.

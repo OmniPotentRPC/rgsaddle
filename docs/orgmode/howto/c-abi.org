@@ -188,8 +188,8 @@ That pair is the energy-weighted rule of Henkelman, Uberuaga and
 Jonsson, J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672, with
 =E_ref= the higher-energy endpoint, max(E_0, E_n).
 ~reference~ still chooses the higher or the lower of that pair.
-The highest interior image and each segment's higher image still come
-from the energy array.
+The highest image and each segment's higher image still come from the
+energy array, its end images included.
 A non-finite reactant or product returns ~RGSADDLE_NON_FINITE~.
 The Rust function is ~energy_weighted_constants_from_ends~, and
 ~EnergyEnds::at_path~ names that pair.
