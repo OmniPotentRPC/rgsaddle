@@ -878,7 +878,6 @@ impl BandSurface for MullerBrown {
     run("ci-neb", ci_neb, &initial, out)?;
     run("oci-neb", oci_neb, &initial, out)?;
     Ok(())
-}
 ```
 
 ## The host loop
@@ -921,9 +920,24 @@ The climbing image is image 3 in both runs, at (-0.82200, 0.62431) with energy -
 ## Force calls
 (../../source/figures/band-tutorial/force_calls.png)
 
-The first step evaluates 20 images and every later step 9, the interior images. The two runs take identical steps until step 52; the climbing image arms at step 51, after 470 force calls. From there OCI-NEB estimates the lowest mode at the climbing image and climbs that image alone. Its gradient is under `force_tol` (0.001) after 483 force calls, and the run stops.
+Open `ci-neb_trace.csv` and `oci-neb_trace.csv` side by side.
+Each force call evaluates one image.
+The first row records 20 calls.
+A step over the nine interior images usually adds nine calls, but step 19 adds 18.
+Use the cumulative `force_calls` column to compare the runs.
 
-The CI-NEB climbing image is under 0.001 for good from step 147, after 1334 force calls. The run continues to 16418 calls because its stopping test is different: CI-NEB stops when the projected force on every image is under `force_tol`, and OCI-NEB stops when the climbing image's own gradient is. After step 52 the OCI-NEB surface calls carry the climbing image alone, so the other images stay where that band step left them. That is why the two energy profiles differ away from the climbing image. Use CI-NEB when the whole path matters, and the default when the saddle is what you need.
+Both runs select image 3 at step 45, after 497 calls.
+Their traces agree through step 46.
+At step 47 CI-NEB has made 515 calls and OCI-NEB has made 508.
+OCI-NEB estimates the lowest mode and continues with the climbing image alone.
+Its gradient norm falls below `force_tol` (0.001) at step 49, after 510 calls.
+The final report at step 50 records 513 calls.
+
+In CI-NEB the gradient norm at the highest image stays below 0.001 from step 135, after 1370 calls.
+At that step the largest projected force in the band is still 1.03.
+CI-NEB needs 16889 calls to bring that force below 0.001 across the band.
+The two methods find the same saddle to the precision shown in the figure, but the other images have different energies because OCI-NEB stops moving them.
+Use CI-NEB for the full path and OCI-NEB for the saddle.
 
 ## Make the figures
 ```console
