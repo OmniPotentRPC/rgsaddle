@@ -943,7 +943,7 @@ pub fn check_cauchy_stress<S: PointSurface>(
         .map(|(a, b)| a * b)
         .sum();
     let factor = (norm > 0.0)
-        .then(|| overlap / norm)
+        .then_some(overlap / norm)
         .filter(|&factor| entries().all(|entry| excess(factor, entry) <= 0.0));
     if let Some(factor) = factor {
         let shown = if (1.0e-3..1.0e4).contains(&factor.abs()) {
