@@ -1,6 +1,6 @@
 #![cfg(feature = "capi")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 include!(concat!(
@@ -8,136 +8,81 @@ include!(concat!(
     "/tests/common/cdylib.rs"
 ));
 
-#[test]
-fn cxx_session_wrapper_uses_the_official_abi() {
+/// Compiles `tests/c/<name>.cpp` with warnings as errors against
+/// `librgsaddle.so` in `libdir` and returns the program.
+fn compile_cxx(name: &str, libdir: &Path) -> PathBuf {
     let compiler = std::env::var("CXX").unwrap_or_else(|_| "c++".into());
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let out = std::env::temp_dir().join(format!("rgsaddle_cxx_smoke_{}", std::process::id()));
-    let libdir = cdylib_dir();
-    assert!(
-        libdir.join("librgsaddle.so").exists(),
-        "build the C ABI library before testing"
-    );
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let program = std::env::temp_dir().join(format!("rgsaddle_cxx_{name}_{}", std::process::id()));
     let build = Command::new(compiler)
-        .arg("-std=c++17")
-        .arg("-Wall")
-        .arg("-Wextra")
-        .arg("-Werror")
-        .arg(root.join("tests/c/wrap_smoke.cpp"))
+        .args(["-std=c++17", "-Wall", "-Wextra", "-Werror"])
+        .arg(root.join(format!("tests/c/{name}.cpp")))
         .arg("-I")
         .arg(root.join("include"))
         .arg("-L")
-        .arg(&libdir)
+        .arg(libdir)
         .arg("-lrgsaddle")
         .arg("-o")
-        .arg(&out)
+        .arg(&program)
         .output()
-        .expect("compile the C++ session smoke test");
+        .expect("run the C++ compiler");
     assert!(
         build.status.success(),
-        "C++ compile failed: {}",
+        "{name}.cpp failed to build: {}",
         String::from_utf8_lossy(&build.stderr)
     );
-    let run = Command::new(&out)
-        .env("LD_LIBRARY_PATH", &libdir)
+    program
+}
+
+/// Runs `command` against the library in `libdir`. It has to succeed and to
+/// print `mark`.
+fn run_cxx(command: &mut Command, libdir: &Path, mark: &str) {
+    let run = command
+        .env("LD_LIBRARY_PATH", libdir)
         .output()
-        .expect("run C++ session smoke test");
+        .expect("run the C++ program");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
-        run.status.success(),
-        "C++ smoke failed: {}",
-        String::from_utf8_lossy(&run.stderr)
+        run.status.success() && stdout.contains(mark),
+        "{command:?} failed: {}\nstdout: {stdout}\nstderr: {stderr}",
+        run.status
     );
-    assert!(String::from_utf8_lossy(&run.stdout).contains("RGSADDLE_CXX_WRAP_OK"));
-    std::fs::remove_file(out).expect("remove temporary smoke executable");
+}
+
+#[test]
+fn cxx_session_wrapper_uses_the_official_abi() {
+    let libdir = cdylib_dir();
+    let program = compile_cxx("wrap_smoke", &libdir);
+    run_cxx(&mut Command::new(&program), &libdir, "RGSADDLE_CXX_WRAP_OK");
+    std::fs::remove_file(program).expect("remove the C++ program");
 }
 
 #[test]
 fn cxx_landscape_limit_is_an_error_and_hessian_sees_x() {
-    let compiler = std::env::var("CXX").unwrap_or_else(|_| "c++".into());
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let out = std::env::temp_dir().join(format!(
-        "rgsaddle_cxx_landscape_host_{}",
-        std::process::id()
-    ));
     let libdir = cdylib_dir();
-    let build = Command::new(compiler)
-        .arg("-std=c++17")
-        .arg("-Wall")
-        .arg("-Wextra")
-        .arg("-Werror")
-        .arg(root.join("tests/c/landscape_host.cpp"))
-        .arg("-I")
-        .arg(root.join("include"))
-        .arg("-L")
-        .arg(&libdir)
-        .arg("-lrgsaddle")
-        .arg("-o")
-        .arg(&out)
-        .output()
-        .expect("compile the landscape host test");
-    assert!(
-        build.status.success(),
-        "C++ compile failed: {}",
-        String::from_utf8_lossy(&build.stderr)
+    let program = compile_cxx("landscape_host", &libdir);
+    run_cxx(
+        &mut Command::new(&program),
+        &libdir,
+        "RGSADDLE_LANDSCAPE_HOST_OK",
     );
-    let run = Command::new(&out)
-        .env("LD_LIBRARY_PATH", &libdir)
-        .output()
-        .expect("run the landscape host test");
-    assert!(
-        run.status.success(),
-        "landscape host failed: {}\n{}",
-        String::from_utf8_lossy(&run.stderr),
-        String::from_utf8_lossy(&run.stdout)
-    );
-    assert!(String::from_utf8_lossy(&run.stdout).contains("RGSADDLE_LANDSCAPE_HOST_OK"));
-    std::fs::remove_file(out).expect("remove temporary landscape host executable");
+    std::fs::remove_file(program).expect("remove the C++ program");
 }
 
 #[test]
 fn cxx_landscape_guard_matches_the_symbol_minor() {
-    let compiler = std::env::var("CXX").unwrap_or_else(|_| "c++".into());
     let cc = std::env::var("CC").unwrap_or_else(|_| "gcc".into());
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let out = std::env::temp_dir().join(format!(
-        "rgsaddle_cxx_landscape_guard_{}",
-        std::process::id()
-    ));
     let mock_c = std::env::temp_dir().join(format!("rgsaddle_mock_abi65_{}.c", std::process::id()));
     let mock_so =
         std::env::temp_dir().join(format!("rgsaddle_mock_abi65_{}.so", std::process::id()));
     let libdir = cdylib_dir();
-    let build = Command::new(compiler)
-        .arg("-std=c++17")
-        .arg("-Wall")
-        .arg("-Wextra")
-        .arg("-Werror")
-        .arg(root.join("tests/c/landscape_guard.cpp"))
-        .arg("-I")
-        .arg(root.join("include"))
-        .arg("-L")
-        .arg(&libdir)
-        .arg("-lrgsaddle")
-        .arg("-o")
-        .arg(&out)
-        .output()
-        .expect("compile the landscape guard test");
-    assert!(
-        build.status.success(),
-        "C++ compile failed: {}",
-        String::from_utf8_lossy(&build.stderr)
+    let program = compile_cxx("landscape_guard", &libdir);
+    run_cxx(
+        &mut Command::new(&program),
+        &libdir,
+        "RGSADDLE_LANDSCAPE_GUARD_OK",
     );
-    let run = Command::new(&out)
-        .env("LD_LIBRARY_PATH", &libdir)
-        .output()
-        .expect("run the landscape guard test");
-    assert!(
-        run.status.success(),
-        "landscape guard failed: {}\n{}",
-        String::from_utf8_lossy(&run.stderr),
-        String::from_utf8_lossy(&run.stdout)
-    );
-    assert!(String::from_utf8_lossy(&run.stdout).contains("RGSADDLE_LANDSCAPE_GUARD_OK"));
 
     // Also verify that rgsaddle::Landscape refuses a library reporting ABI 2.65.
     std::fs::write(
@@ -158,23 +103,64 @@ fn cxx_landscape_guard_matches_the_symbol_minor() {
         "mock shim compile failed: {}",
         String::from_utf8_lossy(&mock_build.stderr)
     );
-    let refused = Command::new(&out)
-        .arg("--expect-refused")
-        .env("LD_LIBRARY_PATH", &libdir)
-        .env("LD_PRELOAD", &mock_so)
-        .output()
-        .expect("run the landscape guard refusal test");
-    assert!(
-        refused.status.success(),
-        "landscape guard did not refuse 1.65: {}\n{}",
-        String::from_utf8_lossy(&refused.stderr),
-        String::from_utf8_lossy(&refused.stdout)
-    );
-    assert!(
-        String::from_utf8_lossy(&refused.stdout).contains("RGSADDLE_LANDSCAPE_GUARD_REFUSED_OK")
+    run_cxx(
+        Command::new(&program)
+            .arg("--expect-refused")
+            .env("LD_PRELOAD", &mock_so),
+        &libdir,
+        "RGSADDLE_LANDSCAPE_GUARD_REFUSED_OK",
     );
 
     let _ = std::fs::remove_file(mock_c);
     let _ = std::fs::remove_file(mock_so);
-    std::fs::remove_file(out).expect("remove temporary landscape guard executable");
+    std::fs::remove_file(program).expect("remove the C++ program");
+}
+
+/// The descriptor band needs the feature `descriptor-core`. A test binary
+/// without it links a library of its own.
+#[test]
+fn cxx_descriptor_band_wrapper_steps_the_hcn_model() {
+    let mut features = active_features();
+    let own_target = if cfg!(feature = "descriptor-core") {
+        None
+    } else {
+        features.push("descriptor-core");
+        Some("with-descriptor")
+    };
+    let libdir = build_fresh_cdylib(&features, own_target);
+    let program = compile_cxx("descriptor_band_wrap", &libdir);
+    run_cxx(
+        &mut Command::new(&program),
+        &libdir,
+        "RGSADDLE_DESCRIPTOR_BAND_WRAP_OK",
+    );
+    std::fs::remove_file(program).expect("remove the C++ program");
+}
+
+/// The constructor from a framed `RgDescConfig` message needs the feature
+/// `descriptor`, which compiles the Cap'n Proto schema.
+#[cfg(feature = "descriptor")]
+#[test]
+fn cxx_descriptor_band_from_a_plan_steps_like_the_specification() {
+    let plan = rgdesc_conf::ResolvedDescriptorConf {
+        family: rgdesc_conf::DescriptorFamily::MorsePair,
+        morse: rgdesc_core::MorsePairConfig {
+            alpha: 1.5,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let message = rgdesc_conf::to_capnp_bytes(&plan).expect("encode the plan");
+    let plan_file =
+        std::env::temp_dir().join(format!("rgsaddle_descriptor_plan_{}", std::process::id()));
+    std::fs::write(&plan_file, message).expect("write the plan");
+    let libdir = cdylib_dir();
+    let program = compile_cxx("descriptor_band_message", &libdir);
+    run_cxx(
+        Command::new(&program).arg(&plan_file),
+        &libdir,
+        "RGSADDLE_DESCRIPTOR_BAND_MESSAGE_OK",
+    );
+    std::fs::remove_file(plan_file).expect("remove the plan");
+    std::fs::remove_file(program).expect("remove the C++ program");
 }

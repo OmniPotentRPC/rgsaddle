@@ -177,7 +177,6 @@ impl Spline {
 
 /// Nodes and weights of the composite Simpson rule with `2 pairs`
 /// subintervals on `[a, b]`.
-#[cfg(any(test, feature = "ohtst"))]
 pub fn simpson_rule(a: f64, b: f64, pairs: usize) -> impl Iterator<Item = (f64, f64)> {
     let intervals = 2 * pairs;
     let h = (b - a) / intervals as f64;

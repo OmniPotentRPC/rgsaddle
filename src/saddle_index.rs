@@ -555,6 +555,41 @@ pub(crate) fn certify<S: PointSurface>(
     }
 }
 
+/// [`certify`] off the excluded modes of `surface`. `gradient` belongs to
+/// `x`, `mode` joins the start vectors, and `held` has one entry per
+/// coordinate or none.
+pub(crate) fn certify_free<S: PointSurface>(
+    check: &SaddleIndexCheck,
+    surface: &S,
+    x: ArrayView1<f64>,
+    mut gradient: Array1<f64>,
+    mode: Option<ArrayView1<f64>>,
+    held: Vec<bool>,
+) -> Result<Certificate, SaddleError> {
+    for (g, &h) in gradient.iter_mut().zip(&held) {
+        if h {
+            *g = 0.0;
+        }
+    }
+    let rows = surface.excluded_modes(x)?;
+    if rows.nrows() > 0 && rows.ncols() != x.len() {
+        return Err(SaddleError::Shape(
+            "excluded modes must match the position".into(),
+        ));
+    }
+    certify(
+        check,
+        surface,
+        Probe {
+            x,
+            gradient: gradient.view(),
+            held,
+            excluded: rows.outer_iter().map(|r| r.to_owned()).collect(),
+            hints: mode.map(|m| vec![m.to_owned()]).unwrap_or_default(),
+        },
+    )
+}
+
 /// Where the escape starts the index-1 search again.
 pub(crate) struct Push {
     pub(crate) start: Array1<f64>,
@@ -695,37 +730,14 @@ pub fn saddle_index<S: PointSurface>(
         Vec::new()
     };
     let mut calls = 0;
-    let mut gradient = match gradient {
+    let gradient = match gradient {
         Some(g) => checked(g.to_owned(), n, "gradient")?,
         None => {
             calls += 1;
             checked(surface.eval(x)?.1, n, "gradient")?
         }
     };
-    for (g, &h) in gradient.iter_mut().zip(&held) {
-        if h {
-            *g = 0.0;
-        }
-    }
-    let rows = surface.excluded_modes(x)?;
-    if rows.nrows() > 0 && rows.ncols() != n {
-        return Err(SaddleError::Shape(
-            "excluded modes must match the position".into(),
-        ));
-    }
-    let excluded = rows.outer_iter().map(|r| r.to_owned()).collect();
-    let hints = mode.map(|m| vec![m.to_owned()]).unwrap_or_default();
-    let mut certificate = certify(
-        check,
-        surface,
-        Probe {
-            x,
-            gradient: gradient.view(),
-            held,
-            excluded,
-            hints,
-        },
-    )?;
+    let mut certificate = certify_free(check, surface, x, gradient, mode, held)?;
     certificate.index.evaluations += calls;
     Ok(certificate.index)
 }

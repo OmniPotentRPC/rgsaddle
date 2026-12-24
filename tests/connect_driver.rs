@@ -107,18 +107,20 @@ fn pair(index: usize) -> (Vec<f64>, Vec<f64>) {
 
 /// Agreement between a reported LJ38 saddle energy and its pin.
 ///
-/// The driver stops once the force norm is under `forcetol` (0.001), so
-/// the reported point sits near the saddle, not on it. A residual
-/// gradient `g` puts it about `½ gᵀ H⁻¹ g` from the saddle energy: at
-/// the `|g|` near 8.5e-4 these pairs stop at, that offset is 1.2e-8
-/// for pair 0 and 1.5e-8 for pair 39 (softest vibrational curvature
-/// 4.5 and 1.3). The Lanczos stop is judged against the curvature
-/// scale of each estimate, so the iteration at which a mode estimate
-/// ends moves with that scale and the driver stops at a slightly
-/// different point inside this ball around the same saddle. A pin is
-/// only meaningful to the size of that offset. The saddle kind, both
-/// indices, and the force norm are still checked exactly, and the
-/// tolerance is far below the 0.1 gap to the index-3 point.
+/// A pin is the energy of the saddle itself: Newton steps on an
+/// independent copy of the potential took the reported point to a
+/// gradient of 2e-13. The driver stops once the force norm is under
+/// `forcetol` (0.001), so the reported point sits near the saddle, not
+/// on it. A residual gradient `g` puts it about `½ gᵀ H⁻¹ g` from the
+/// saddle energy: at the `|g|` near 8.7e-4 these pairs stop at, that
+/// offset is 7.4e-9 for pair 0 and 6.2e-9 for pair 39 (softest
+/// vibrational curvature 4.5 and 4.9). The Lanczos stop is judged
+/// against the curvature scale of each estimate, so the iteration at
+/// which a mode estimate ends moves with that scale and the driver
+/// stops at a slightly different point inside this ball around the same
+/// saddle. The saddle kind, both indices, and the force norm are still
+/// checked exactly, and the tolerance is far below the 0.1 gap to the
+/// index-3 point.
 const LJ38_SADDLE_ENERGY_TOL: f64 = 2e-8;
 
 #[test]
@@ -131,7 +133,7 @@ fn lj38_pair_00_is_index_1() {
     assert!(report.force_norm <= 1e-3);
     assert!(report.evaluations < 1_000, "calls {}", report.evaluations);
     assert!(
-        (report.energy - (-170.079076703090)).abs() < LJ38_SADDLE_ENERGY_TOL,
+        (report.energy - (-170.079076715219)).abs() < LJ38_SADDLE_ENERGY_TOL,
         "energy {}",
         report.energy
     );
@@ -147,11 +149,59 @@ fn lj38_pair_39_is_not_the_index_3_point() {
     assert!(report.force_norm <= 1e-3, "|g| {}", report.force_norm);
     assert!(report.evaluations < 2_000, "calls {}", report.evaluations);
     assert!(
-        (report.energy - (-167.855473185910)).abs() < LJ38_SADDLE_ENERGY_TOL,
+        (report.energy - (-167.304768910711)).abs() < LJ38_SADDLE_ENERGY_TOL,
         "energy {}",
         report.energy
     );
     assert!((report.energy - (-167.541922837218)).abs() > 0.1);
+}
+
+/// Gradient of `1/2 sum_{a<b} (r_ab - d_ab)^2 / d_ab^4`, where `d_ab`
+/// lies the fraction `xi` between the distances of the two ends.
+fn pair_gradient(x: &[f64], left: &[f64], right: &[f64], xi: f64) -> Vec<f64> {
+    let atom = |x: &[f64], i: usize| [x[3 * i], x[3 * i + 1], x[3 * i + 2]];
+    let mut gradient = vec![0.0; x.len()];
+    for a in 0..x.len() / 3 {
+        for b in 0..a {
+            let step = |x: &[f64]| {
+                let (p, q) = (atom(x, a), atom(x, b));
+                [p[0] - q[0], p[1] - q[1], p[2] - q[2]]
+            };
+            let r = bench_norm(&step(x));
+            let d = (1.0 - xi) * bench_norm(&step(left)) + xi * bench_norm(&step(right));
+            for (k, component) in step(x).into_iter().enumerate() {
+                let slope = (r - d) / d.powi(4) * component / r;
+                gradient[3 * a + k] += slope;
+                gradient[3 * b + k] -= slope;
+            }
+        }
+    }
+    gradient
+}
+
+#[test]
+fn the_climb_starts_from_a_relaxed_band() {
+    let (left, right) = pair(0);
+    let config = ConnectConfig::optbench(1);
+    let mut band = Vec::new();
+    let stopped = connect(
+        |x| {
+            band.push(x.to_vec());
+            if band.len() == config.band_images {
+                return Err(SaddleError::Surface("stop".into()));
+            }
+            lj(x)
+        },
+        &left,
+        &right,
+        &config,
+    );
+    assert!(stopped.is_err());
+    for (row, image) in band.iter().enumerate() {
+        let xi = (row + 1) as f64 / (band.len() + 1) as f64;
+        let gradient = bench_norm(&pair_gradient(image, &left, &right, xi));
+        assert!(gradient < 1e-3, "image {row} gradient {gradient}");
+    }
 }
 
 extern "C" fn toy_surface(user: *mut c_void, req: *mut RgsaddleSurfaceRequest) -> i32 {

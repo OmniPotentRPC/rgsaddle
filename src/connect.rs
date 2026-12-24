@@ -13,9 +13,12 @@
 //! IDPP band. Goswami, Gunde, and Jónsson, Front. Chem. 14 (2026),
 //! doi:10.3389/fchem.2026.1807063, climb the highest image; Goswami,
 //! MethodsX 16, 103899 (2026), doi:10.1016/j.mex.2026.103899, is the
-//! energy-weighted band this search is measured against. The initial path is the image-dependent pair potential of
-//! Smidstrup, Pedersen, Stokbro, and Jónsson, J. Chem. Phys. 140, 214106
-//! (2014), doi:10.1063/1.4878664. The climb is Lanczos min-mode following
+//! energy-weighted band this search is measured against. The images of
+//! the initial path relax on interpolated pair distances as in Smidstrup,
+//! Pedersen, Stokbro, and Jónsson, J. Chem. Phys. 140, 214106 (2014),
+//! doi:10.1063/1.4878664, with the pair weight of the linear synchronous
+//! transit of Halgren and Lipscomb, Chem. Phys. Lett. 49, 225 (1977),
+//! doi:10.1016/0009-2614(77)80574-5. The climb is Lanczos min-mode following
 //! (Malek and Mousseau, Phys. Rev. E 62, 7723 (2000),
 //! doi:10.1103/PhysRevE.62.7723; Olsen, Kroes, Henkelman, Arnaldsson,
 //! and Jónsson, J. Chem. Phys. 121, 9776 (2004), doi:10.1063/1.1809574)
@@ -36,13 +39,13 @@
 //!
 //! Otherwise the search is the two-image equal-energy walk of
 //! Sommer-Jörgensen and Goedecker, J. Chem. Phys. 160, 064110 (2024),
-//! with the SQNM step of Schaefer, Ghasemi, Roy, and Goedecker,
-//! J. Chem. Phys. 142, 034112 (2015). A split quenches the new nodes
-//! before the next segment, in the sense of OPTIM NEWCONNECT
-//! (Carr, Trygubenko, and Wales, J. Chem. Phys. 122, 234903 (2005),
-//! doi:10.1063/1.1931587)
-//! and pele `DoubleEndedConnect`. That chain's stationary point is
-//! kept only when a counted, rigid-projected Hessian has index 1.
+//! doi:10.1063/5.0186903, with the SQNM step of Schaefer, Ghasemi, Roy,
+//! and Goedecker, J. Chem. Phys. 142, 034112 (2015),
+//! doi:10.1063/1.4905665. A split quenches the new nodes before the next
+//! segment, in the sense of OPTIM NEWCONNECT (Carr, Trygubenko, and
+//! Wales, J. Chem. Phys. 122, 234903 (2005), doi:10.1063/1.1931587) and
+//! pele `DoubleEndedConnect`. That chain's stationary point is kept only
+//! when a counted, rigid-projected Hessian has index 1.
 //!
 //! The callback returns energy and the Cartesian gradient. Finite
 //! differences that decide a step or an index are included in
@@ -53,16 +56,15 @@ use std::cell::{Cell, RefCell};
 #[cfg(feature = "faer")]
 use faer::Mat;
 use ndarray::{Array1, Array2, ArrayView1};
-use rgmin::{LbfgsH0, LbfgsPairs, Method};
+use rgmin::{LbfgsH0, LbfgsPairs, Method, Sqnm, SqnmConfig, SqnmPlane};
 
 use crate::error::SaddleError;
 use crate::force::ForceGate;
-use crate::idpp::{PathInitializer, initialize_path};
+use crate::idpp::{IdppConfig, IdppWeight, PathInitializer, initialize_path};
 use crate::kabsch::kabsch_rotation;
 use crate::minmode::{
     MinModeConfig, MinModeKind, MinModeSession, MinModeStatus, PointSurface, translated_gradient,
 };
-use crate::sqnm::ConstrainedOpt;
 use crate::vec3::{dot_slice as dot, norm_slice as norm};
 
 type SurfaceFn<'a> = dyn FnMut(&[f64]) -> Result<(f64, Vec<f64>), SaddleError> + 'a;
@@ -75,11 +77,11 @@ type SurfaceFn<'a> = dyn FnMut(&[f64]) -> Result<(f64, Vec<f64>), SaddleError> +
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ConnectConfig {
-    /// The alpha0.
+    /// First step length over the gradient of the SQNM steps, positive.
     pub alpha0: f64,
-    /// The nhistx.
+    /// Moves whose curvature the SQNM steps use, at least 1.
     pub nhistx: usize,
-    /// The trustradius.
+    /// Longest move of one atom in one SQNM step.
     pub trustradius: f64,
     /// The forcetol.
     pub forcetol: f64,
@@ -107,7 +109,7 @@ pub struct ConnectConfig {
     pub minimize_fmax: f64,
     /// The minimize nsteps.
     pub minimize_nsteps: usize,
-    /// The minimize maxrise.
+    /// Largest rise of the energy that a quench keeps, not negative.
     pub minimize_maxrise: f64,
     /// The n loops.
     pub n_loops: usize,
@@ -116,10 +118,11 @@ pub struct ConnectConfig {
     /// Interior images on the IDPP band that seeds the min-mode climb.
     pub band_images: usize,
     /// Optional initial path builder for the band that seeds the min-mode
-    /// climb. `None` uses `connect`'s built-in steepest-descent IDPP band;
+    /// climb. `None` is [`PathInitializer::Idpp`] with the default
+    /// [`IdppConfig`] and [`IdppWeight::Interpolated`];
     /// `Some(initializer)` passes the caller's [`PathInitializer`] (and any
-    /// embedded [`crate::idpp::IdppConfig`] or [`crate::idpp::TricsStartConfig`])
-    /// directly to [`crate::idpp::initialize_path`].
+    /// embedded [`IdppConfig`] or [`crate::idpp::TricsStartConfig`])
+    /// directly to [`initialize_path`].
     pub path_initializer: Option<PathInitializer>,
     /// Relative change of the lowest Lanczos Ritz value that ends an
     /// estimate. 0.05 is the improved Lanczos tolerance (quit early
@@ -342,9 +345,10 @@ fn tally(update: impl FnOnce(&mut ConnectProfile)) {
 /// [`ConnectConfig::optbench`]`(0)`) is valid and returns `Ok` rather
 /// than an error: COMPASS segments stop before taking an SQNM step
 /// while the initial probe and fallback checks still produce a report.
-/// Non-positive or non-finite [`ConnectConfig::forcetol`], non-finite
-/// endpoint coordinates, and endpoint slices that do not share a
-/// positive multiple-of-3 length are rejected.
+/// Non-positive or non-finite [`ConnectConfig::forcetol`], step settings
+/// that [`Sqnm::new`] refuses, non-finite endpoint coordinates, and
+/// endpoint slices that do not share a positive multiple-of-3 length are
+/// rejected.
 pub fn connect(
     mut energy_gradient: impl FnMut(&[f64]) -> Result<(f64, Vec<f64>), SaddleError>,
     left: &[f64],
@@ -364,6 +368,9 @@ pub fn connect(
             "connect needs a positive finite force tolerance".into(),
         ));
     }
+    // Only the fallback takes these steps, after the climb has been paid.
+    Sqnm::new(left.len(), sqnm_config(settings))
+        .map_err(|error| SaddleError::Invalid(format!("connect: {error}")))?;
     PROFILE.with(|slot| *slot.borrow_mut() = ConnectProfile::default());
     PHASE.with(|slot| slot.set(Phase::Other));
     let mut evaluations = 0usize;
@@ -631,12 +638,15 @@ impl Eval<'_> {
 /// Smidstrup, Pedersen, Stokbro, and Jónsson, J. Chem. Phys. 140,
 /// 214106 (2014): the surrogate keeps interpolated pair distances, so
 /// the guess does not stack atoms. Its relaxation is not a surface
-/// call. The highest image is the climb of Henkelman, Uberuaga, and
-/// Jónsson, J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672,
-/// and of Goswami, Gunde, and Jónsson, Front. Chem. 14 (2026). The
-/// seed is the improved tangent. A miss tries the linear midpoint,
-/// which is the displacement used by the Lanczos saddle search, and
-/// then the COMPASS chain.
+/// call. The built-in band weighs a pair with the interpolated
+/// distance: over 1530 searches between 38-atom Lennard-Jones minima the
+/// saddles lie 0.10 ± 0.02 lower in the mean than from the band of
+/// [`IdppWeight::Current`], after as many calls. The highest image is
+/// the climb of Henkelman, Uberuaga, and Jónsson, J. Chem. Phys. 113,
+/// 9901 (2000), doi:10.1063/1.1329672, and of Goswami, Gunde, and
+/// Jónsson, Front. Chem. 14 (2026). The seed is the improved tangent. A
+/// miss tries the linear midpoint, which is the displacement used by
+/// the Lanczos saddle search, and then the COMPASS chain.
 fn climb_idpp_band(
     energy_force: &mut SurfaceFn<'_>,
     left: &[f64],
@@ -647,29 +657,18 @@ fn climb_idpp_band(
         return Ok(None);
     }
     let interiors = settings.band_images.clamp(1, 32);
-    let path = match &settings.path_initializer {
-        None => {
-            let mut path = Vec::with_capacity(interiors + 2);
-            path.push(left.to_vec());
-            for image in 1..=interiors {
-                let fraction = image as f64 / (interiors as f64 + 1.0);
-                let linear = linear_mix(left, right, fraction);
-                let target =
-                    mix_distances(&upper_distances(left), &upper_distances(right), fraction);
-                path.push(relax_idpp(&linear, &target));
-            }
-            path.push(right.to_vec());
-            path
-        }
-        Some(initializer) => {
-            let left = ArrayView1::from(left);
-            let right = ArrayView1::from(right);
-            initialize_path(left, right, interiors + 2, None, initializer)?
-                .outer_iter()
-                .map(|row| row.to_vec())
-                .collect()
-        }
-    };
+    let built_in =
+        PathInitializer::Idpp(IdppConfig::default().with_weight(IdppWeight::Interpolated));
+    let path: Vec<Vec<f64>> = initialize_path(
+        ArrayView1::from(left),
+        ArrayView1::from(right),
+        interiors + 2,
+        None,
+        settings.path_initializer.as_ref().unwrap_or(&built_in),
+    )?
+    .outer_iter()
+    .map(|row| row.to_vec())
+    .collect();
 
     // The endpoints are already known. Only the interior images are
     // candidates, so their energies are the ones that pick the climb.
@@ -1125,99 +1124,6 @@ fn linear_mix(left: &[f64], right: &[f64], fraction: f64) -> Vec<f64> {
         .collect()
 }
 
-fn mix_distances(left: &[f64], right: &[f64], fraction: f64) -> Vec<f64> {
-    left.iter()
-        .zip(right)
-        .map(|(start, end)| (1.0 - fraction) * start + fraction * end)
-        .collect()
-}
-
-fn upper_distances(pos: &[f64]) -> Vec<f64> {
-    let n = pos.len() / 3;
-    let mut distances = Vec::with_capacity(n.saturating_sub(1) * n / 2);
-    for i in 0..n {
-        for j in (i + 1)..n {
-            let mut acc = 0.0;
-            for k in 0..3 {
-                let delta = pos[3 * i + k] - pos[3 * j + k];
-                acc += delta * delta;
-            }
-            distances.push(acc.sqrt());
-        }
-    }
-    distances
-}
-
-/// Smidstrup, Pedersen, Stokbro, and Jónsson, J. Chem. Phys. 140,
-/// 214106 (2014): `S = sum_{i<j} d_ij^{-4} (r_ij - d_ij)^2`.
-fn idpp_gradient(pos: &[f64], target: &[f64]) -> (f64, Vec<f64>) {
-    let n = pos.len() / 3;
-    let mut energy = 0.0;
-    let mut gradient = vec![0.0; pos.len()];
-    let mut pair = 0usize;
-    for i in 0..n {
-        for j in (i + 1)..n {
-            let desired = target.get(pair).copied().unwrap_or(1.0).max(1e-8);
-            pair += 1;
-            let mut delta = [0.0; 3];
-            let mut r2 = 0.0;
-            for k in 0..3 {
-                delta[k] = pos[3 * i + k] - pos[3 * j + k];
-                r2 += delta[k] * delta[k];
-            }
-            // Coincident atoms have no distance direction. A deterministic
-            // axis and a tiny stand-in length keep the repulsion finite
-            // and independent of a random draw.
-            let (distance, unit) = if r2 <= 1e-16 {
-                let mut unit = [0.0; 3];
-                unit[(i + j) % 3] = 1.0;
-                (1.0e-8, unit)
-            } else {
-                let distance = r2.sqrt();
-                (distance, delta.map(|value| value / distance))
-            };
-            let weight = desired.powi(-4);
-            let gap = distance - desired;
-            energy += weight * gap * gap;
-            let radial = 2.0 * weight * gap;
-            for k in 0..3 {
-                let component = radial * unit[k];
-                gradient[3 * i + k] += component;
-                gradient[3 * j + k] -= component;
-            }
-        }
-    }
-    (energy, gradient)
-}
-
-/// Steepest descent on the IDPP surrogate. Stops at a max atom force of
-/// 0.001 or 80 steps. The cap per atom is 0.1. None of these calls is a
-/// surface evaluation.
-fn relax_idpp(start: &[f64], target: &[f64]) -> Vec<f64> {
-    if target.is_empty() {
-        return start.to_vec();
-    }
-    let mut position = start.to_vec();
-    for _ in 0..80 {
-        let (_energy, gradient) = idpp_gradient(&position, target);
-        let mut largest = 0.0_f64;
-        for atom in gradient.chunks(3) {
-            largest = largest.max(norm(atom));
-        }
-        if largest < 1.0e-3 {
-            break;
-        }
-        for (atom, step) in position.chunks_mut(3).zip(gradient.chunks(3)) {
-            let scale = norm(step);
-            let cap = if scale > 0.1 { 0.1 / scale } else { 1.0 };
-            for k in 0..3 {
-                atom[k] -= cap * step[k];
-            }
-        }
-    }
-    position
-}
-
 fn search_pair(
     energy_force: &mut SurfaceFn<'_>,
     left: &[f64],
@@ -1439,13 +1345,8 @@ fn optimization_loop(
     tally(|profile| profile.sqnm_segments += 1);
     let _phase = PhaseGuard::enter(Phase::Sqnm);
     let n = pair[0].pos.len();
-    let mut opt = ConstrainedOpt::new(
-        2 * n,
-        settings.alpha0,
-        f64::INFINITY,
-        settings.nhistx,
-        Some(settings.trustradius),
-    );
+    let mut opt = Sqnm::new(2 * n, sqnm_config(settings)).map_err(solver)?;
+    let mut capped = false;
     let mut images = pair;
     let moving_side = if images[1].energy < images[0].energy {
         1
@@ -1471,7 +1372,6 @@ fn optimization_loop(
     let mut dstep = startd * (settings.distance_step_min * settings.distance_step_max).sqrt();
     let mut old = images.clone();
     let mut it = 0usize;
-    let mut ndim = 0usize;
     let (saddle_found, barrier_energy) = loop {
         if it > 0 {
             for &side in &moving_sides.clone() {
@@ -1485,13 +1385,13 @@ fn optimization_loop(
             &mut expecting_equal,
             &mut distance_reached,
             &mut opt,
+            &mut capped,
             it,
             &mut extrema,
             &mut dstep,
-            &mut ndim,
             &mut constant_distance_desired,
             settings,
-        ) {
+        )? {
             StepResult::Stop {
                 saddle,
                 barrier,
@@ -1529,6 +1429,19 @@ fn optimization_loop(
     .inspect(|outcome| tally(|profile| profile.sqnm_steps += outcome.iterations))
 }
 
+/// The step of both the two-image walk and the quenches. The walk follows
+/// a constraint that moves, where the energy may rise.
+fn sqnm_config(settings: &Settings) -> SqnmConfig {
+    SqnmConfig::new(settings.alpha0)
+        .with_history(settings.nhistx)
+        .with_max_rise(settings.minimize_maxrise)
+        .with_max_move(settings.trustradius)
+}
+
+fn solver(error: rgmin::Error) -> SaddleError {
+    SaddleError::Solver(error.to_string())
+}
+
 enum StepResult {
     Stop {
         saddle: bool,
@@ -1546,14 +1459,14 @@ fn optimization_step(
     moving_sides: &mut Vec<usize>,
     expecting_equal: &mut bool,
     distance_reached: &mut bool,
-    opt: &mut ConstrainedOpt,
+    opt: &mut Sqnm,
+    capped: &mut bool,
     it: usize,
     extrema: &mut Vec<[Img; 2]>,
     dstep: &mut f64,
-    ndim: &mut usize,
     constant_distance_desired: &mut f64,
     settings: &Settings,
-) -> StepResult {
+) -> Result<StepResult, SaddleError> {
     let n = images[0].pos.len();
     let energy = [images[0].energy, images[1].energy];
     let pos = [images[0].pos.clone(), images[1].pos.clone()];
@@ -1575,7 +1488,7 @@ fn optimization_step(
         if (energy[moving] >= energy[frozen] || (*expecting_equal && well_defined))
             && !*distance_reached
         {
-            opt.reset_history();
+            opt.reset();
             *moving_sides = vec![0, 1];
             *constant_distance_desired = dist.min(settings.target_distance_saddle);
         }
@@ -1586,7 +1499,7 @@ fn optimization_step(
     }
     if moving_sides.len() > 1 && !well_defined {
         *moving_sides = vec![if energy[1] < energy[0] { 1 } else { 0 }];
-        opt.reset_history();
+        opt.reset();
     }
     let mut violation_energy = 0.0;
     let mut require_projection = false;
@@ -1594,7 +1507,7 @@ fn optimization_step(
         violation_energy = energy[1] - energy[0];
         if violation_energy.abs() > settings.energy_difference_threshold {
             require_projection = true;
-            opt.reset_history();
+            opt.reset();
         }
     } else {
         let frozen = 1 - moving_sides[0];
@@ -1632,9 +1545,7 @@ fn optimization_step(
         extrema.push(images.clone());
     }
     let perp_norm = norm(&perp);
-    if perp_norm < settings.forcetol.min(settings.forcetol_per_distance * dist)
-        && !opt.trustradius_applied
-    {
+    if perp_norm < settings.forcetol.min(settings.forcetol_per_distance * dist) && !*capped {
         *dstep = (*dstep * 1.25).min(settings.distance_step_max * dist);
     } else {
         *dstep = (*dstep / 1.25).max(settings.distance_step_min * dist);
@@ -1648,64 +1559,66 @@ fn optimization_step(
         && energy_max > energy_est + settings.energy_difference_threshold
     {
         *distance_reached = true;
-        return StepResult::Stop {
+        return Ok(StepResult::Stop {
             saddle: false,
             barrier: energy_est,
             past_cap: false,
-        };
+        });
     }
     if moving_sides.len() == 1 && *distance_reached {
-        return StepResult::Stop {
+        return Ok(StepResult::Stop {
             saddle: false,
             barrier: energy_est,
             past_cap: false,
-        };
+        });
     }
     if moving_sides.len() > 1
         && perp_norm < settings.forcetol
         && perp_norm < settings.forcetol_per_distance * dist
         && *distance_reached
     {
-        return StepResult::Stop {
+        return Ok(StepResult::Stop {
             saddle: cosp > settings.saddle_cosp,
             barrier: energy_est,
             past_cap: false,
-        };
+        });
     }
     if it >= settings.nsteps {
         // Python increments `it` before leaving, so the caller sees it > nsteps.
-        return StepResult::Stop {
+        return Ok(StepResult::Stop {
             saddle: false,
             barrier: energy_est,
             past_cap: true,
-        };
+        });
     }
-    let projection_w = energy_cols;
-    let projection_b: Vec<f64> = if projection_w.is_empty() {
-        Vec::new()
-    } else {
-        let packed = cat(&pos[0], &pos[1]);
-        vec![dot(&projection_w[0], &packed) - violation_energy]
-    };
-    let constraint = dist_grad;
     let packed = cat(&pos[0], &pos[1]);
-    let out = opt.step(
-        &packed,
-        energy[0] + energy[1],
-        &moving_force,
-        &projection_w,
-        &projection_b,
-        Some(&constraint),
-        0.0,
-        0.0,
-    );
-    *ndim = out.ndim;
-    let projected = out.position;
+    // To first order the two energies agree on this plane.
+    let planes: Vec<SqnmPlane> = energy_cols
+        .iter()
+        .map(|slope| {
+            SqnmPlane::new(
+                slope.as_slice().into(),
+                dot(slope, &packed) - violation_energy,
+            )
+        })
+        .collect();
+    let out = opt
+        .step_constrained(
+            packed.as_slice().into(),
+            neg(&moving_force).as_slice().into(),
+            &planes,
+            Some(dist_grad.as_slice().into()),
+        )
+        .map_err(solver)?;
+    *capped = out.capped;
+    let projected = out.origin.to_vec();
     let mut r = [projected[..n].to_vec(), projected[n..].to_vec()];
     let mut dstep_applied = false;
-    if !require_projection {
-        let d2 = out.displacement2.expect("constraint step");
-        let v1 = neg(&out.displacement);
+    // The response is there because the call named the distance.
+    if let Some(d2) = out.response.map(|d2| d2.to_vec())
+        && !require_projection
+    {
+        let v1 = out.step.to_vec();
         let v2 = scale(&neg(&d2), 1.0 / norm(&d2));
         let temp = [add(&r[0], &v1[..n]), add(&r[1], &v1[n..])];
         let v2s = [&v2[..n], &v2[n..]];
@@ -1741,7 +1654,7 @@ fn optimization_step(
             }
         } else if scl2_current.abs() > stepx {
             dstep_applied = true;
-            opt.reset_history();
+            opt.reset();
             scl = stepx / scl2_current.abs();
         }
         let mut scl3 = 1.0;
@@ -1763,7 +1676,7 @@ fn optimization_step(
         r[0] = add(&r[0], &step[..n]);
         r[1] = add(&r[1], &step[n..]);
     } else {
-        opt.reset_history();
+        opt.reset();
         dstep_applied = true;
     }
     if !*distance_reached && !dstep_applied {
@@ -1776,7 +1689,7 @@ fn optimization_step(
         .iter()
         .map(|&side| (side, r[side].clone()))
         .collect();
-    StepResult::Moved { positions }
+    Ok(StepResult::Moved { positions })
 }
 
 fn record_extrema(
@@ -1896,13 +1809,7 @@ fn select(segments: &[Segment], nodes: &[Img], threshold: f64) -> (usize, Vec<us
 fn minimize(ev: &mut Eval<'_>, pos: &[f64], settings: &Settings) -> Result<Img, SaddleError> {
     tally(|profile| profile.quenches += 1);
     let _phase = PhaseGuard::enter(Phase::Quench);
-    let mut opt = ConstrainedOpt::new(
-        pos.len(),
-        settings.alpha0,
-        settings.minimize_maxrise,
-        settings.nhistx,
-        Some(settings.trustradius),
-    );
+    let mut opt = Sqnm::new(pos.len(), sqnm_config(settings)).map_err(solver)?;
     let mut x = pos.to_vec();
     let mut it = 0;
     loop {
@@ -1910,8 +1817,9 @@ fn minimize(ev: &mut Eval<'_>, pos: &[f64], settings: &Settings) -> Result<Img, 
         if max_atom(&img.force) < settings.minimize_fmax || it == settings.minimize_nsteps {
             return Ok(img);
         }
-        let step = opt.step(&x, img.energy, &img.force, &[], &[], None, 0.0, 0.0);
-        x = sub(&step.position, &step.displacement);
+        let gradient = neg(&img.force);
+        let step = opt.step(x.as_slice().into(), img.energy, gradient.as_slice().into());
+        x = step.map_err(solver)?.point().to_vec();
         it += 1;
     }
 }
@@ -2316,18 +2224,37 @@ mod tests {
         }
     }
 
+    /// The interior image of a band with one of them: the first point a
+    /// connect evaluates.
+    fn band_image(left: &[f64], right: &[f64], config: ConnectConfig) -> Vec<f64> {
+        let mut seen = None;
+        let stopped = connect(
+            |pos| {
+                seen = Some(pos.to_vec());
+                Err(SaddleError::Surface("stop".into()))
+            },
+            left,
+            right,
+            &config.with_band_images(1),
+        );
+        assert!(stopped.is_err());
+        seen.expect("connect must evaluate the interior band image")
+    }
+
     #[test]
-    fn idpp_separates_a_crossed_pair() {
+    fn the_built_in_band_separates_a_crossed_pair() {
         // The endpoints are 2 apart. The linear midpoint stacks both
-        // atoms. The interpolated distance is still 2.
+        // atoms. The interpolated distance is still 2. The relaxation
+        // stops once the gradient norm sqrt(2) |r - 2| / 2^4 is under
+        // 1e-3.
         let left = [0.0, 0.0, 0.0, 2.0, 0.0, 0.0];
         let right = [2.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-        let linear = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-        let target = upper_distances(&left);
-        let relaxed = relax_idpp(&linear, &target);
-        let distance = upper_distances(&relaxed)[0];
-        assert!((distance - 2.0).abs() < 0.05, "relaxed distance {distance}");
-        let _ = right;
+        let image = band_image(&left, &right, ConnectConfig::optbench(1));
+        let separation = norm(&sub(&image[..3], &image[3..]));
+        assert!(
+            (separation - 2.0).abs() < 1e-3 * 16.0 / 2.0_f64.sqrt(),
+            "separation {separation}"
+        );
     }
 
     #[test]
@@ -2362,8 +2289,7 @@ mod tests {
 
     #[test]
     fn connect_honors_custom_idpp_config() {
-        use crate::idpp::{IdppConfig, PathInitializer, idpp_path};
-        use ndarray::ArrayView1;
+        use crate::idpp::idpp_path;
 
         let left = [0.0, 0.0, 0.0, 2.0, 0.02, 0.0];
         let right = [2.0, 1.0, 0.0, 0.0, 1.02, 0.0];
@@ -2372,21 +2298,10 @@ mod tests {
             .with_max_move(0.01);
         let default = IdppConfig::default();
 
-        let capture_interior = |idpp: &IdppConfig| -> Vec<f64> {
-            let mut seen: Option<Vec<f64>> = None;
-            let cfg = super::ConnectConfig::optbench(1)
-                .with_band_images(1)
-                .with_path_initializer(PathInitializer::Idpp(idpp.clone()));
-            let _ = super::connect(
-                |pos| {
-                    seen = Some(pos.to_vec());
-                    Err(super::SaddleError::Surface("stop".into()))
-                },
-                &left,
-                &right,
-                &cfg,
-            );
-            seen.expect("connect must evaluate the interior band image")
+        let capture_interior = |idpp: &IdppConfig| {
+            let initializer = PathInitializer::Idpp(idpp.clone());
+            let config = ConnectConfig::optbench(1).with_path_initializer(initializer);
+            band_image(&left, &right, config)
         };
 
         let custom_img = capture_interior(&custom);
@@ -2442,7 +2357,7 @@ mod tests {
 
     #[test]
     fn connect_rejects_invalid_idpp_config_before_surface_calls() {
-        use crate::idpp::{IdppConfig, PathInitializer, TricsSeed, TricsStartConfig};
+        use crate::idpp::{TricsSeed, TricsStartConfig};
 
         let left = [0.0, 0.0, 0.0, 2.0, 0.02, 0.0];
         let right = [2.0, 1.0, 0.0, 0.0, 1.02, 0.0];

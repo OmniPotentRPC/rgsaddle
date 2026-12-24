@@ -1,9 +1,13 @@
 """Fixed-plane thermodynamic integration through the callback binding."""
 
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 import rgsaddle
 from rgsaddle import THERMODYNAMIC_DERIVATIVE, hyperplane_thermodynamic_integration
@@ -15,7 +19,15 @@ DOC = (
     "Fixed-plane lambda TI through a Python sampler. "
     "The callback receives point, normal, lambda, thermal, seed, thermalize, "
     "stride and samples, and returns float64 C-contiguous "
-    "V_full - V_harmonic observations."
+    "V_full - V_harmonic observations. The integration runs in the rgflux library "
+    "that RGFLUX_LIBRARY names, and RuntimeError says why when none can be loaded."
+)
+
+# RGSADDLE_REQUIRE_RGFLUX=1 runs these tests without the variable as well,
+# so a job that has to have the library fails when it is missing.
+needs_rgflux = pytest.mark.skipif(
+    not os.environ.get("RGFLUX_LIBRARY") and os.environ.get("RGSADDLE_REQUIRE_RGFLUX") != "1",
+    reason="RGFLUX_LIBRARY names no library",
 )
 
 
@@ -23,6 +35,7 @@ def test_thermodynamic_derivative_name_is_stable() -> None:
     assert THERMODYNAMIC_DERIVATIVE == CORE_DERIVATIVE == "potential.full_minus_harmonic"
 
 
+@needs_rgflux
 def test_constant_derivative_integrates_exactly() -> None:
     value = 1.75
 
@@ -53,6 +66,41 @@ def test_constant_derivative_integrates_exactly() -> None:
     assert abs(free_energy - value) < 2.0e-14
     assert error == 0.0
     assert evaluations == 400
+
+
+@needs_rgflux
+def test_a_refused_setting_says_why() -> None:
+    axis = np.array([1.0, 0.0])
+    with pytest.raises(
+        ValueError, match="^INVALID_PARAMETER: .*finite positive temperature"
+    ):
+        hyperplane_thermodynamic_integration(
+            lambda *_: np.zeros(2000), 0.0 * axis, axis, thermal=-1.0
+        )
+
+
+def test_a_missing_rgflux_library_is_named() -> None:
+    # A process of its own: a library that was loaded stays loaded.
+    script = (
+        "import numpy as np\n"
+        "from rgsaddle import hyperplane_thermodynamic_integration\n"
+        "axis = np.array([1.0, 0.0])\n"
+        "try:\n"
+        "    hyperplane_thermodynamic_integration(lambda *_: axis, 0.0 * axis, axis)\n"
+        "except RuntimeError as error:\n"
+        "    print(error)\n"
+    )
+    missing = "/nonexistent/librgflux.so"
+    run = subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "RGFLUX_LIBRARY": missing},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert run.stdout.startswith(
+        f"no rgflux library: {missing} (named by RGFLUX_LIBRARY): "
+    )
 
 
 def _flat(text: str) -> str:

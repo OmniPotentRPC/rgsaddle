@@ -26,19 +26,19 @@ pub struct RgsaddleGeodesicConfig {
     pub version: RgsaddleVersion,
     /// Must be 0.
     pub flags: u64,
-    /// Largest image displacement of a finished pass.
+    /// Largest image displacement of the pass that ends the run.
     pub step_tol: f64,
-    /// L2 norm of one image's length gradient at which that image stops.
+    /// Norm under which the gradient of the path energy counts as zero.
     pub grad_tol: f64,
-    /// Largest Euclidean displacement of one L-BFGS step.
+    /// Farthest one L-BFGS step moves an image.
     pub max_move: f64,
     /// Insert images when the lower bound is under this fraction of the length.
     pub lower_ratio: f64,
     /// Insert images when the upper bound exceeds this multiple of the length.
     pub upper_ratio: f64,
-    /// Forward and reverse passes, and restarts after an insertion.
+    /// Passes over the interior images, counted anew after an insertion.
     pub max_sweeps: i64,
-    /// L-BFGS iterations for one image inside one pass.
+    /// L-BFGS steps of one pass. Each step moves all interior images.
     pub max_iterations: i64,
     /// L-BFGS vector pairs.
     pub memory: i64,

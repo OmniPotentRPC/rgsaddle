@@ -161,10 +161,13 @@ fn center_cloud(pos: ArrayView1<'_, f64>) -> Vec<f64> {
 /// [`rgdesc_core::oas_sample_count`].
 fn frozen_atom_count(frozen_coordinates: &[bool]) -> usize {
     frozen_coordinates
-        .chunks_exact(3)
-        .filter(|chunk| chunk.iter().all(|&frozen| frozen))
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|atom| atom.iter().all(|&frozen| frozen))
         .count()
 }
+
 /// E(3)-invariant Kabsch-aligned chord `R(neighbor -> curr) * neighbor_c - curr_c`
 /// for isolated molecules (`Cell::None` with no frozen coordinates).
 ///
@@ -1240,7 +1243,9 @@ impl DescriptorBandState {
                     broken_rotation: [false; 3],
                 };
                 if let Some(slice) = tau_int.as_slice_mut() {
-                    rigid_ws.project(slice, &req);
+                    rigid_ws
+                        .project(slice, &req)
+                        .map_err(|e| SaddleError::Invalid(e.to_string()))?;
                 }
             }
             let tau_int_norm = safe_norm(tau_int.view());
@@ -2239,7 +2244,8 @@ impl DescriptorSpaceOptimizer {
         })
     }
 
-    /// Construct from a framed binary Cap'n Proto `DescriptorPlanConfig` (`rgdesc.capnp`).
+    /// Construct from a framed binary Cap'n Proto `RgDescConfig` message
+    /// (`descriptor.capnp` of rgconf).
     ///
     /// # Errors
     ///

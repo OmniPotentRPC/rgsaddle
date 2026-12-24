@@ -10,7 +10,7 @@ Citation keys in brackets refer to =docs/design/oh-tst-lit.bib=, which Section 1
 :PROPERTIES:
 :CUSTOM_ID: status
 :END:
-=rgsaddle::ohtst= implements this design, and =docs/orgmode/howto/oh-tst.org= is its guide. The plane optimizer runs on rgmin's product manifold and takes from it items 1 to 4 and 7 of Section 4.6:
+=rgflux::ohtst= implements this design, and =docs/orgmode/howto/oh-tst.org= of rgflux is its guide. The files named in the sections below are those of the base revision; =pafi.rs=, =bennett.rs= and =defect_pair.rs= are in rgflux now. The plane optimizer runs on rgmin's product manifold and takes from it items 1 to 4 and 7 of Section 4.6:
 
 - the offset \(d\) is a Euclidean factor of weight one, not \(\mathrm{SPD}(1)\);
 - the normal lies on =ManifoldKind::sphere_excluding= of the sampler's held modes, or on =sphere_within= the span of a rotation basis \(W\) (Section 4.5);

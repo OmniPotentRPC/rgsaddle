@@ -17,8 +17,8 @@ There is no run-to-completion C entry point. Units are the caller's. Positions a
 * Use the headers from meson
 The top-level =meson.build= provides the headers as the dependency =rgsaddle-headers= (also =rgsaddle=), from a wrap or from an installed =rgsaddle-headers.pc=. It does not build the library. =howto/meson= has the wrap, the migration from a packagefiles overlay, and the run-time loading.
 
-* Use the Fortran module
-Enable meson's optional =fortran= feature (~-Dfortran=enabled~) to build the =rgsaddle= Fortran 2008 module, =librgsaddle_fortran=, =rgsaddle-fortran.pc=, and the =rgsaddleFortran= CMake package over ABI 1.72. See @@rst::doc:`the Fortran how-to <howto/fortran>`@@ for the move-only handle lifecycle, column-major coordinate layout, thread-safe and re-entrant callbacks, and runnable band, min-mode, PAFI, and OH-TST programs.
+* Use the Fortran modules
+Enable meson's optional =fortran= feature (~-Dfortran=enabled~) to build the Fortran 2008 modules =rgsaddle= and =rgsaddle_descriptor=, =librgsaddle_fortran=, =rgsaddle-fortran.pc=, and the =rgsaddleFortran= CMake package over ABI 2.78. See @@rst::doc:`the Fortran how-to <howto/fortran>`@@ for the move-only handle lifecycle, column-major coordinate layout, thread-safe and re-entrant callbacks, and runnable band, min-mode, PAFI, OH-TST, and descriptor band programs.
 
 * Grow the band with AutoNEB
 =howto/autoneb= is the AutoNEB loop: insert where the resolution is worst, relax a local window, and climb. The tuning sits on =BandConfig::autoneb=. A uniform spring is rescaled inside the search. An energy-weighted spring is resolved again on each window. A host-supplied weighted list is refused, because an inserted image has no constant of its own.
@@ -42,7 +42,7 @@ trigger factor is 0.
 =BandConfig::with_string(StringConfig::default())= opts out of springs and tangent projection for the simplified string method of E, Ren, and Vanden-Eijnden (2007), evolving interior images under the full potential force and reparametrizing to equal arc length on the not-a-knot cubic spline or the polyline; see @@rst::doc:`the band how-to <howto/band>`@@.
 
 * Interpolate a geodesic initial path
-=howto/geodesic= minimizes the redundant coordinate length of Zhu, Thompson, and Martinez, J. Chem. Phys. 150, 164103 (2019), doi:10.1063/1.5090303. The chart is caller supplied. =MorsePairChart= is their Eq. (7). The endpoints stay fixed. This is an initial path, not a band step: it does not evaluate a potential.
+=howto/geodesic= minimizes the redundant coordinate length of Zhu, Thompson, and Martinez, J. Chem. Phys. 150, 164103 (2019), doi:10.1063/1.5090303. The chart is caller supplied. =MorsePairChart= is their Eq. (7). The endpoints stay fixed and the images end evenly spaced. This is an initial path, not a band step: it does not evaluate a potential.
 
 * Descriptor-space NEB
 Enable the optional =descriptor= feature for =DescriptorChart= and =DescriptorSpaceOptimizer=, backed by =rgdesc= and configured over the C ABI (minor 76) from single-source =rgconf= Cap'n Proto =RgDescConfig= bytes via =rgsaddle_descriptor_band_create_from_capnp=. See @@rst::doc:`the descriptor-space NEB how-to <howto/descriptor-band>`@@.
@@ -68,7 +68,7 @@ Enable the optional =descriptor= feature for =DescriptorChart= and =DescriptorSp
 * Rates and free energies
 Fixed-energy tunneling paths and harmonic quantum rates from 0.8 live in [[https://rginstanton.rgoswami.me/guide.html][rginstanton]]. @@rst::doc:`Move a search from ASE or eOn <howto/migrate>`@@ maps the retired ~lineb~ APIs.
 
-PAFI, OH-TST, Bennett-Chandler shooting and the defect-pair rate catalogue live in rgflux, which drives the =PointSurface=, =Hyperplane= and =HyperplaneSampler= types of this crate. Their guides are in the rgflux documentation, https://github.com/OmniPotentRPC/rgflux.
+PAFI, OH-TST, Bennett-Chandler shooting and the defect-pair rate catalogue live in rgflux, which drives the =PointSurface=, =Hyperplane= and =HyperplaneSampler= types of this crate. Their guides are in the rgflux documentation, https://github.com/OmniPotentRPC/rgflux. The C, Fortran and Python calls of this library for PAFI, OH-TST and lambda integration load rgflux at run time; @@rst::doc:`the C interface how-to <howto/c-abi>`@@ says how the library is found.
 
 The guides that moved there from this documentation:
 

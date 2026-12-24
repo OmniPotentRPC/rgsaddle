@@ -15,7 +15,28 @@ export CXX="${CXX:-g++}"
 cd "$root"
 
 rustup toolchain install stable --profile minimal
+
+# The module rgsaddle_descriptor needs the C functions of the feature
+# `descriptor`. Its programs link a copy of that library. Every other program
+# links the library with `capi` alone, which the second build leaves behind.
+descriptor_lib_dir="$work/descriptor-lib"
+mkdir -p "$descriptor_lib_dir"
+cargo +stable build --locked --features capi,descriptor
+cp target/debug/librgsaddle.so "$descriptor_lib_dir/"
 cargo +stable build --locked --features capi
+case "$(nm -D --defined-only target/debug/librgsaddle.so)" in
+  *rgsaddle_descriptor_band_create*)
+    echo "the library built with capi alone exports the descriptor band" >&2
+    exit 1
+    ;;
+esac
+
+# The PAFI and OH-TST programs run in the rgflux that third_party/rgflux
+# pins, unless the caller names another one.
+if [[ -z "${RGFLUX_LIBRARY:-}" ]]; then
+  RGFLUX_LIBRARY="$(ci/build_rgflux.sh)"
+fi
+export RGFLUX_LIBRARY
 
 export FFLAGS="${FFLAGS:--std=f2008 -Wall -Wextra -fcheck=all}"
 meson setup "$build_dir" -Dfortran=enabled --werror --prefix="$prefix_dir" --libdir=lib
@@ -28,7 +49,8 @@ pc_file="$prefix_dir/lib/pkgconfig/rgsaddle-fortran.pc"
 cmake_file="$prefix_dir/lib/cmake/rgsaddleFortran/rgsaddleFortranConfig.cmake"
 mod_dir="$prefix_dir/include/rgsaddle/fortran"
 
-if [[ ! -f "$mod_dir/rgsaddle.mod" || ! -f "$pc_file" || ! -f "$cmake_file" ]]; then
+if [[ ! -f "$mod_dir/rgsaddle.mod" || ! -f "$mod_dir/rgsaddle_descriptor.mod" ||
+  ! -f "$pc_file" || ! -f "$cmake_file" ]]; then
   echo "failed to install the Fortran package" >&2
   exit 1
 fi
@@ -83,6 +105,14 @@ declare -a tests=(
   test_ohtst
   test_handles
   test_callbacks
+  test_layout
+  test_descriptor_band
+  test_descriptor_layout
+)
+declare -a assign_tests=(
+  test_assign
+  test_assign_only
+  test_descriptor_assign
 )
 
 pass=0
@@ -106,8 +136,9 @@ compile_and_run() {
 run_assign() {
   local fc="$1"
   local exe="$2"
+  shift 2
   local kind rc
-  for kind in band minmode pafi ohtst; do
+  for kind in "$@"; do
     set +e
     "$exe" "$kind"
     rc=$?
@@ -121,14 +152,55 @@ run_assign() {
   done
 }
 
+uses_descriptor() {
+  grep -q '^ *use rgsaddle_descriptor' "$1"
+}
+
+# The link line of the C library for a program with this source file.
 link_runtime() {
-  printf '%s\n' -L"$lib_dir" -lrgsaddle -Wl,-rpath,"$lib_dir"
+  local dir="$lib_dir"
+  if uses_descriptor "$1"; then
+    dir="$descriptor_lib_dir"
+  fi
+  printf '%s\n' -L"$dir" -lrgsaddle -Wl,-rpath,"$dir"
+}
+
+# The modules from source, for a compiler that cannot read gfortran's .mod.
+module_sources() {
+  echo "$root/fortran/rgsaddle.f90"
+  if uses_descriptor "$1"; then
+    echo "$root/fortran/rgsaddle_descriptor.f90"
+  fi
+}
+
+# The files of one program: helper modules, C objects and its own source.
+sources() {
+  case "$1" in
+    test_layout | test_descriptor_layout)
+      echo "$test_dir/layout_support.f90" "$work/layout_probe.o"
+      ;;
+    test_*assign*) ;;
+    *) echo "$test_dir/support.f90" ;;
+  esac
+  echo "$test_dir/$1.f90"
+}
+
+# Prints the arguments of run_assign for one program.
+assign_kinds() {
+  case "$1" in
+    test_descriptor_assign) echo empty live ;;
+    *) echo band minmode pafi ohtst ;;
+  esac
 }
 
 if ! command -v gfortran >/dev/null 2>&1; then
   echo "missing gfortran" >&2
   exit 1
 fi
+
+# Sizes and offsets of the C structures, for the two layout programs.
+"${CC:-gcc}" -std=c11 -Wall -Wextra -Werror -I"$root/include" \
+  -c "$test_dir/layout_probe.c" -o "$work/layout_probe.o"
 
 mkdir -p "$work/gfortran-mods"
 for name in "${tests[@]}"; do
@@ -137,27 +209,22 @@ for name in "${tests[@]}"; do
     -std=f2008 -Wall -Wextra -Werror -fcheck=all \
     -J"$work/gfortran-mods" \
     $pc_cflags \
-    "$test_dir/support.f90" "$test_dir/$name.f90" \
-    $(link_runtime) \
+    $(sources "$name") \
+    $(link_runtime "$test_dir/$name.f90") \
     $pc_libs
 done
-# shellcheck disable=SC2046
-gfortran -std=f2008 -Wall -Wextra -Werror -fcheck=all \
-  -J"$work/gfortran-mods" \
-  $pc_cflags \
-  "$test_dir/test_assign.f90" \
-  $(link_runtime) \
-  $pc_libs \
-  -o "$work/test_assign.gfortran.x"
-run_assign gfortran "$work/test_assign.gfortran.x"
-gfortran -std=f2008 -Wall -Wextra -Werror -fcheck=all \
-  -J"$work/gfortran-mods" \
-  $pc_cflags \
-  "$test_dir/test_assign_only.f90" \
-  $(link_runtime) \
-  $pc_libs \
-  -o "$work/test_assign_only.gfortran.x"
-run_assign gfortran "$work/test_assign_only.gfortran.x"
+for name in "${assign_tests[@]}"; do
+  # shellcheck disable=SC2046
+  gfortran -std=f2008 -Wall -Wextra -Werror -fcheck=all \
+    -J"$work/gfortran-mods" \
+    $pc_cflags \
+    $(sources "$name") \
+    $(link_runtime "$test_dir/$name.f90") \
+    $pc_libs \
+    -o "$work/$name.gfortran.x"
+  # shellcheck disable=SC2046
+  run_assign gfortran "$work/$name.gfortran.x" $(assign_kinds "$name")
+done
 
 mkdir -p "$work/doc-examples" "$work/doc-mods"
 python3 - "$root/docs/orgmode/howto/fortran.org" "$work/doc-examples" <<'PY'
@@ -182,7 +249,7 @@ for doc_src in "$work/doc-examples"/*.f90; do
     -J"$work/doc-mods" \
     $pc_cflags \
     "$doc_src" \
-    $(link_runtime) \
+    $(link_runtime "$doc_src") \
     $pc_libs
 done
 
@@ -254,62 +321,59 @@ fi
 if command -v flang-20 >/dev/null 2>&1; then
   mkdir -p "$work/flang-mods"
   for name in "${tests[@]}"; do
+    # shellcheck disable=SC2046
     compile_and_run flang-20 "$name" \
       -std=f2018 \
       -module-dir "$work/flang-mods" \
-      "$root/fortran/rgsaddle.f90" \
-      "$test_dir/support.f90" "$test_dir/$name.f90" \
-      $(link_runtime)
+      $(module_sources "$test_dir/$name.f90") \
+      $(sources "$name") \
+      $(link_runtime "$test_dir/$name.f90")
   done
-  flang-20 -std=f2018 \
-    -module-dir "$work/flang-mods" \
-    "$root/fortran/rgsaddle.f90" \
-    "$test_dir/test_assign.f90" \
-    $(link_runtime) \
-    -o "$work/test_assign.flang-20.x"
-  run_assign flang-20 "$work/test_assign.flang-20.x"
-  flang-20 -std=f2018 \
-    -module-dir "$work/flang-mods" \
-    "$root/fortran/rgsaddle.f90" \
-    "$test_dir/test_assign_only.f90" \
-    $(link_runtime) \
-    -o "$work/test_assign_only.flang-20.x"
-  run_assign flang-20 "$work/test_assign_only.flang-20.x"
+  for name in "${assign_tests[@]}"; do
+    # shellcheck disable=SC2046
+    flang-20 -std=f2018 \
+      -module-dir "$work/flang-mods" \
+      $(module_sources "$test_dir/$name.f90") \
+      $(sources "$name") \
+      $(link_runtime "$test_dir/$name.f90") \
+      -o "$work/$name.flang-20.x"
+    # shellcheck disable=SC2046
+    run_assign flang-20 "$work/$name.flang-20.x" $(assign_kinds "$name")
+  done
 fi
 
 if command -v ifx >/dev/null 2>&1; then
   mkdir -p "$work/ifx-mods"
   for name in "${tests[@]}"; do
+    # shellcheck disable=SC2046
     compile_and_run ifx "$name" \
       -stand f18 \
       -module "$work/ifx-mods" \
-      "$root/fortran/rgsaddle.f90" \
-      "$test_dir/support.f90" "$test_dir/$name.f90" \
-      $(link_runtime)
+      $(module_sources "$test_dir/$name.f90") \
+      $(sources "$name") \
+      $(link_runtime "$test_dir/$name.f90")
   done
-  ifx -stand f18 \
-    -module "$work/ifx-mods" \
-    "$root/fortran/rgsaddle.f90" \
-    "$test_dir/test_assign.f90" \
-    $(link_runtime) \
-    -o "$work/test_assign.ifx.x"
-  run_assign ifx "$work/test_assign.ifx.x"
-  ifx -stand f18 \
-    -module "$work/ifx-mods" \
-    "$root/fortran/rgsaddle.f90" \
-    "$test_dir/test_assign_only.f90" \
-    $(link_runtime) \
-    -o "$work/test_assign_only.ifx.x"
-  run_assign ifx "$work/test_assign_only.ifx.x"
+  for name in "${assign_tests[@]}"; do
+    # shellcheck disable=SC2046
+    ifx -stand f18 \
+      -module "$work/ifx-mods" \
+      $(module_sources "$test_dir/$name.f90") \
+      $(sources "$name") \
+      $(link_runtime "$test_dir/$name.f90") \
+      -o "$work/$name.ifx.x"
+    # shellcheck disable=SC2046
+    run_assign ifx "$work/$name.ifx.x" $(assign_kinds "$name")
+  done
 fi
 
 # The packaged archive, not only the pkg-config link line.
 mkdir -p "$work/archive-mods"
+# shellcheck disable=SC2046
 gfortran -std=f2008 -Wall -Wextra -Werror -fcheck=all \
   -J"$work/archive-mods" -I"$mod_dir" \
   "$test_dir/support.f90" "$work/smoke.f90" \
   "$fortran_lib" \
-  $(link_runtime) \
+  $(link_runtime "$work/smoke.f90") \
   -o "$work/smoke.archive.x"
 if "$work/smoke.archive.x"; then
   pass=$((pass + 1))

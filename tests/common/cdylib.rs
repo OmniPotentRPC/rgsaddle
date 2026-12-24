@@ -4,7 +4,7 @@
 /// `cargo test` compiles integration tests against the `rlib` without
 /// uplifting `librgsaddle.so` into `target/<profile>`, so a prior
 /// `cargo build --features capi` would leave a stale `capi` only shared
-/// library behind when `cargo test --features capi,ohtst` runs. Invoking
+/// library behind when `cargo test --features capi,verify` runs. Invoking
 /// `cargo build --lib` with the active feature set refreshes
 /// `librgsaddle.so` before the C compiler links against it.
 ///
@@ -15,7 +15,8 @@
 /// to the shared library avoids that replacement while sharing dependencies.
 fn cdylib_dir() -> std::path::PathBuf {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    DIR.get_or_init(build_fresh_cdylib).clone()
+    DIR.get_or_init(|| build_fresh_cdylib(&active_features(), None))
+        .clone()
 }
 
 fn active_features() -> Vec<&'static str> {
@@ -28,9 +29,6 @@ fn active_features() -> Vec<&'static str> {
     }
     if cfg!(feature = "highs") {
         features.push("highs");
-    }
-    if cfg!(feature = "ohtst") {
-        features.push("ohtst");
     }
     if cfg!(feature = "lammps") {
         features.push("lammps");
@@ -52,6 +50,15 @@ fn active_features() -> Vec<&'static str> {
     }
     if cfg!(feature = "pafi-repro") {
         features.push("pafi-repro");
+    }
+    if cfg!(feature = "descriptor-core") {
+        features.push("descriptor-core");
+    }
+    if cfg!(feature = "descriptor") {
+        features.push("descriptor");
+    }
+    if cfg!(feature = "conf") {
+        features.push("conf");
     }
     features
 }
@@ -80,7 +87,12 @@ fn locate_profile_dir(exe: &std::path::Path) -> std::path::PathBuf {
     );
 }
 
-fn build_fresh_cdylib() -> std::path::PathBuf {
+/// Links `librgsaddle.so` with `features` and returns its directory.
+///
+/// `own_target` names a directory below the outer target directory for a
+/// library whose features differ from those of the test binary, so that it
+/// does not replace the library the other tests link against.
+fn build_fresh_cdylib(features: &[&str], own_target: Option<&str>) -> std::path::PathBuf {
     let exe = std::env::current_exe().expect("test executable");
     let profile_dir = locate_profile_dir(&exe);
     let profile_name = profile_dir
@@ -92,7 +104,7 @@ fn build_fresh_cdylib() -> std::path::PathBuf {
     let is_target_root = |p: &std::path::Path| {
         p.join(".rustc_info.json").is_file() || p.join("CACHEDIR.TAG").is_file()
     };
-    let (target_dir, target_triple) = if is_target_root(parent) {
+    let (mut target_dir, target_triple) = if is_target_root(parent) {
         (parent.to_path_buf(), None)
     } else if let Some(grandparent) = parent.parent().filter(|p| is_target_root(p)) {
         (
@@ -105,8 +117,10 @@ fn build_fresh_cdylib() -> std::path::PathBuf {
     } else {
         (parent.to_path_buf(), None)
     };
+    if let Some(name) = own_target {
+        target_dir.push(name);
+    }
 
-    let features = active_features();
     let mut nested_profile_dir = target_dir.clone();
     if let Some(triple) = &target_triple {
         nested_profile_dir.push(triple);

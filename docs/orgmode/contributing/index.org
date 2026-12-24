@@ -26,9 +26,22 @@ CMAKE_POLICY_VERSION_MINIMUM=3.5 cargo clippy --locked --all-targets --all-featu
 cargo fmt --check
 #+end_src
 
+The PAFI, OH-TST and lambda integration calls run in rgflux, which this library loads at run time.
+The tests of the loading build a stand-in library with ~cc~ and need nothing else.
+The tests of the numbers need rgflux: they skip without ~RGFLUX_LIBRARY~, and ~RGSADDLE_REQUIRE_RGFLUX=1~ makes that a failure, as in CI.
+~ci/build_rgflux.sh~ builds the library at the commit that ~third_party/rgflux/PIN~ names and prints its path:
+
+#+begin_src sh
+export RGFLUX_LIBRARY="$(ci/build_rgflux.sh)" RGSADDLE_REQUIRE_RGFLUX=1
+cargo test --locked --features capi
+#+end_src
+
+~third_party/rgflux/rgflux.h~ is the header at that commit, and ~src/capi/rgflux.rs~ mirrors its table of functions.
+A new pin changes ~PIN~ and the header together, and the script refuses a header that differs from the pinned one.
+
 Optional features are checked with their dependencies enabled.
 The ~faer~ feature is part of the default set.
-It is the dense self-adjoint spectrum used by connect and SQNM.
+It is the dense self-adjoint spectrum used by connect.
 The Kani workflow's prove step builds with ~--no-default-features --features capi~ so that job does not compile ~pulp~.
 The ~kani-github-action~ default command is a bare ~cargo-kani~, which would enable ~faer~.
 The workflow overrides that command and does not pass ~--ignore-global-asm~.
@@ -40,8 +53,8 @@ They import optbench and take a checkout plus a long run, so they are not part o
 
 A git dependency names a full 40-character ~rev~, never a ~tag~ or ~branch~, with the exact version of the crate at that commit, such as ~version = "=0.5.2"~.
 Cargo keys a git source by its reference, so a dependent that pins the same commit another way locks a second copy.
-~ci/consumer~ is such a dependent: it takes this checkout by path and pins linkcell, minimage, rgmin, and rgpot-core from crates.io. The rgpot-core pin is the crates.io version ~"=3.7.0"~.
-Bump its version pins together with ~Cargo.toml~.
+~ci/consumer~ is such a dependent: it takes this checkout by path and linkcell, minimage, rgmin, and rgpot-core from crates.io.
+Its requirements change together with those of ~Cargo.toml~.
 The CI test job runs the check and compiles the consumer:
 
 #+begin_src sh
@@ -63,8 +76,7 @@ These commands reproduce the job:
 #+begin_src sh
 msrv=$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "rgsaddle") | .rust_version')
 rustup toolchain install "$msrv" --profile minimal --component clippy
-cargo +"$msrv" clippy --locked --features capi -- -D warnings
-cargo +"$msrv" clippy --locked --all-targets --features capi,ohtst -- -D warnings
+cargo +"$msrv" clippy --locked --all-targets --features capi -- -D warnings
 cargo +"$msrv" clippy --locked --all-targets --features readcon -- -D warnings
 cargo +"$msrv" clippy --locked --all-targets --features readcon,readcon-db -- -D warnings
 cargo +"$msrv" clippy --locked --all-targets --features capi,verify -- -D warnings

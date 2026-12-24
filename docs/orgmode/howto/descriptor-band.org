@@ -42,7 +42,7 @@ $\lambda_{\mathrm{eff}} = \lambda$, or
 $\lambda_{\mathrm{eff}} = \lambda \, \lVert J \rVert_F^2 / n_{\mathrm{free}}$
 over the $n_{\mathrm{free}}$ unfrozen coordinates with =with_scale_normalized_damping=.
 
-=DescriptorChart= implements =rgsaddle::geodesic::CoordinateChart=, so
+=DescriptorChart= implements =rgsaddle::GeodesicChart=, so
 =geodesic_path= initializes bands directly along descriptor-space geodesics.
 For descriptors with exact second-order derivatives (=supports_second_order=),
 =DescriptorChart= also exposes exact isometric-graph Levi-Civita Riemannian
@@ -277,13 +277,17 @@ A rejected minimum-mode config returns that error as well.
 surface.
 No climb starts when this construction fails.
 
-* C ABI (ABI minor 76)
+* C, C++ and Fortran
 
-From C or C++, either construct a band directly with the Cap'n-Proto-free
-=rgsaddle_descriptor_band_create= (using =RgsaddleDescriptorSpec= with
-=RGSADDLE_DESC_SOAP=, =RGSADDLE_DESC_ACE=, =RGSADDLE_DESC_MORSE_PAIR=, or
-=RGSADDLE_DESC_INV_DIST=), or serialize =RgDescConfig= with Cap'n Proto and pass
-the binary wire bytes to =rgsaddle_descriptor_band_create_from_capnp=:
+The C functions are in the ABI from minor 76 on.
+=rgsaddle_descriptor_band_create= takes an =rgsaddle_descriptor_spec_t= whose
+=kind= is =RGSADDLE_DESC_SOAP=, =RGSADDLE_DESC_ACE=, =RGSADDLE_DESC_MORSE_PAIR=
+or =RGSADDLE_DESC_INV_DIST=.
+It is in a library built with =--features capi,descriptor-core=.
+=rgsaddle_descriptor_band_create_from_capnp= takes the bytes of a framed Cap'n
+Proto =RgDescConfig= message.
+It is in a library built with =--features capi,descriptor=, and that build runs
+the =capnp= program.
 
 #+begin_src c
 rgsaddle_descriptor_band_t *band = NULL;
@@ -296,6 +300,28 @@ Advance the session with =rgsaddle_descriptor_band_step=, read back the current
 positions and energies with =rgsaddle_descriptor_band_positions= and
 =rgsaddle_descriptor_band_energies=, and release the handle with
 =rgsaddle_descriptor_band_free=.
+
+The C++ class =rgsaddle::DescriptorBand= in =include/rgsaddle/session.hpp= owns
+the handle and turns a failing status into =std::runtime_error=.
+=descriptor_band_config()= returns the default settings, and
+=descriptor_spec()= a Morse pair specification:
+
+#+begin_src cpp
+auto config = rgsaddle::descriptor_band_config();
+config.force_tol = 5e-3;
+rgsaddle::DescriptorBand band(config, rgsaddle::descriptor_spec(), n_images, n_atoms,
+                              positions, atomic_numbers);
+for (int step = 0; step < 400; ++step) {
+    if (band.step(surface, user).converged) {
+        break;
+    }
+}
+const std::vector<double> energies = band.energies();
+#+end_src
+
+The Fortran module =rgsaddle_descriptor= has the same calls on the type
+=descriptor_band_handle=.
+See @@rst::doc:`the Fortran how-to <fortran>`@@.
 
 * Python bindings and trajectory adapters
 

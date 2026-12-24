@@ -43,11 +43,11 @@ so the action only installs Kani. `--ignore-global-asm` is not used:
 the proofs do not reach `pulp`, and hiding its assembly would not be
 a proof of code this build does not contain.
 
-Connect and SQNM call faer for a dense self-adjoint spectrum. These
-guards return on a null pointer or a non-positive length before
-`from_raw_parts`, so they do not enter a session or those spectra.
-With the feature off those functions still compile, and they panic if
-reached, so a harness that entered them would fail.
+Connect calls faer for a dense self-adjoint spectrum. These guards
+return on a null pointer or a non-positive length before
+`from_raw_parts`, so they do not enter a session or that spectrum.
+With the feature off the function still compiles, and it panics if
+reached, so a harness that entered it would fail.
 
 `cap_max_abs` is two harnesses, null and short. The other 29 entry
 points keep both obligations in one harness. That is 31 proofs of 30

@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Zip};
-use rgmin::{Accept, Control, Method, Solver};
+use rgmin::{Accept, Conjugacy, ConjugacyContext, Control, Method, Solver};
 
 use crate::error::SaddleError;
 use crate::force::ForceGate;
@@ -2476,7 +2476,7 @@ impl MinModeSession {
         let mode = checked_mode(mode)?;
         // The solver's cached force at this point was inverted along the
         // old mode; a turn past the Householder cone also retires the pairs.
-        let turned = crate::vec3::acute_unit_angle_slice(
+        let turned = rgsafemath_core::acute_angle_rad(
             self.mode.as_slice().unwrap(),
             mode.as_slice().unwrap(),
         );
@@ -2502,7 +2502,7 @@ impl MinModeSession {
     /// also drops the L-BFGS pairs and the FIRE velocity. Inside the
     /// cone the history stays: it is the same mode, turned.
     fn retire_translation_memory(&mut self, turned: f64) {
-        if turned > MODE_RESET_ANGLE {
+        if !turned.is_finite() || turned > MODE_RESET_ANGLE {
             self.solver.forget();
             self.lbfgs_shadow.clear();
             self.clear_cg();
@@ -2859,7 +2859,7 @@ impl MinModeSession {
         };
         let old = self.mode.clone();
         let (curvature, rotations) = self.refresh_mode(&counted, g0.view())?;
-        self.pending_turn = crate::vec3::acute_unit_angle_slice(
+        self.pending_turn = rgsafemath_core::acute_angle_rad(
             old.as_slice().unwrap(),
             self.mode.as_slice().unwrap(),
         );
@@ -3211,7 +3211,10 @@ impl MinModeSession {
     /// Polak-Ribiere, the same conjugacy Kästner and Sherwood, J. Chem.
     /// Phys. 128, 014106 (2008), doi:10.1063/1.2815812, use for the
     /// dimer rotation, with the Barzilai-Borwein length when the last
-    /// perpendicular secant is positive and `1/|λ|` otherwise. The atom
+    /// perpendicular secant is positive and `1/|λ|` otherwise. The
+    /// coefficient is `rgmin::Conjugacy::PolakRibierePlus` and the length
+    /// `rgmin::bb1_length`; the step stays here, because the reflected
+    /// force has no energy a line search of rgmin could test. The atom
     /// cap is the trust radius. A step that raises the energy is halved,
     /// up to four times.
     fn translate_cg<S: PointSurface>(
@@ -3227,12 +3230,12 @@ impl MinModeSession {
         perp_in_place(&mut g_perp, mode);
         let mut direction = -&g_perp;
         if let (Some(prev), Some(dir)) = (&self.cg_prev_perp, &self.cg_dir) {
-            let delta = &g_perp - prev;
-            let denom = prev.dot(prev);
-            if denom > 1e-24 {
-                let beta = (g_perp.dot(&delta) / denom).max(0.0);
-                direction = &direction + &(dir * beta);
-            }
+            let beta = Conjugacy::PolakRibierePlus.beta(&ConjugacyContext {
+                current_gradient: g_perp.view(),
+                previous_gradient: prev.view(),
+                previous_direction: dir.view(),
+            });
+            direction.scaled_add(beta, dir);
         }
         perp_in_place(&mut direction, mode);
         let alpha = self
@@ -3270,9 +3273,7 @@ impl MinModeSession {
         let mut g_new = arrived.clone();
         perp_in_place(&mut g_new, mode);
         let secant = &g_new - &g_perp;
-        let sy = step_perp.dot(&secant);
-        let ss = step_perp.dot(&step_perp);
-        self.cg_alpha = (sy > 1e-12 && ss > 0.0).then_some(ss / sy);
+        self.cg_alpha = rgmin::bb1_length(step_perp.view(), secant.view());
         self.cg_prev_perp = Some(g_new);
         self.cg_dir = Some(direction);
         Ok((
@@ -3718,7 +3719,7 @@ impl MinModeSession {
             // The solver cached the inverted force at this point under the
             // previous mode; the step must see the latest one. The mode's
             // sign is arbitrary, so the angle reads |cos|.
-            let turned = crate::vec3::acute_unit_angle_slice(
+            let turned = rgsafemath_core::acute_angle_rad(
                 previous_mode.as_slice().unwrap(),
                 self.mode.as_slice().unwrap(),
             );
@@ -3749,7 +3750,7 @@ impl MinModeSession {
                 });
                 let previous_mode = self.mode.clone();
                 let (arrived, arrived_rotations) = self.refresh_mode(&counted, gradient.view())?;
-                let turned = crate::vec3::acute_unit_angle_slice(
+                let turned = rgsafemath_core::acute_angle_rad(
                     previous_mode.as_slice().unwrap(),
                     self.mode.as_slice().unwrap(),
                 );
@@ -3886,7 +3887,7 @@ impl MinModeSession {
             // confirmation pays only for the required Hessian actions.
             let (mode, accepted_curvature, accepted_rotations, ready) =
                 self.mode_into_krylov(&counted, x.view(), centre.gradient.view())?;
-            let turned = crate::vec3::acute_unit_angle_slice(
+            let turned = rgsafemath_core::acute_angle_rad(
                 self.mode.as_slice().unwrap(),
                 mode.as_slice().unwrap(),
             );
@@ -5159,6 +5160,28 @@ mod tests {
         assert!(session.position()[1].abs() < 1e-2, "{}", session.position());
     }
 
+    /// The curvatures across the mode are 80 and 2. Only the length that
+    /// the last move measured serves both, and close to the saddle the
+    /// product of that move and its change of gradient is tiny.
+    #[test]
+    fn cg_translate_measures_its_length_close_to_the_saddle() {
+        for unit in [1.0, 1e-6] {
+            let config = MinModeConfig::default()
+                .with_force_tol(1e-3 * unit)
+                .with_max_move(0.2 * unit)
+                .with_rotation_angle_tol(0.0);
+            let start = array![0.002, 0.15, 0.1] * unit;
+            let mut session = MinModeSession::new(config, start, array![1.0, 0.0, 0.0]).unwrap();
+            session.set_cg_translate(true);
+            let report = session.run(&StiffWell, 40).unwrap();
+            assert_eq!(
+                report.status,
+                super::MinModeStatus::Converged,
+                "{unit:e}: {report:?}"
+            );
+        }
+    }
+
     #[test]
     fn projected_lbfgs_on_a_stiff_well_converges() {
         let config = MinModeConfig::default()
@@ -5262,8 +5285,11 @@ mod tests {
             // the converged mode, times the curvature and the length, is
             // inside force_tol.
             assert!(curvature < 0.0, "{kind:?}: {curvature}");
-            let cosine = cut_mode.dot(&full_mode).abs().min(1.0);
-            let sine = (1.0 - cosine * cosine).sqrt();
+            let sine = rgsafemath_core::acute_angle_rad(
+                cut_mode.as_slice().unwrap(),
+                full_mode.as_slice().unwrap(),
+            )
+            .sin();
             assert!(2.0 * 1e-3 * sine <= 1e-3, "{kind:?}: sin {sine}");
         }
     }
