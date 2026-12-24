@@ -6,6 +6,8 @@
  *
  * Sessions live in Rust. This header wraps the C ABI in include/rgsaddle.h.
  * It does not reimplement NEB, dimer, IRC, or Sella in C++.
+ * The callbacks of the step calls reach the library as they are, so they
+ * must not throw; rgsaddle.h says how a callback reports a failure.
  * Hosts that already dlopen dest librgsaddle (gpr_optim DestRgsaddleClient)
  * can switch to this header when they link the library directly.
  */

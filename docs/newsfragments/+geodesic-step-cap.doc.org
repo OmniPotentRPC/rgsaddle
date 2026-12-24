@@ -1,0 +1,2 @@
+The text of =geodesic= names the step cap where it says how many steps a flat path takes to the straight line.
+One step reaches the line when the distance in the staging variables is at most twice =GeodesicConfig::max_move=, and a longer way takes the distance divided by that, rounded up.

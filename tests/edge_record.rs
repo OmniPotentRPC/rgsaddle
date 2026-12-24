@@ -15,9 +15,9 @@ use rgmin::{
 };
 use rgsaddle::{
     ChargedEvaluations, ConnectConfig, EDGE_FORMAT, EdgeFailure, EdgeRecord, EdgeRequest,
-    EdgeStage, EdgeStatus, EndRole, FiniteDifference, IrcConfig, IrcDirection, KnownMinimum,
-    PointSurface, ReactionCoordinate, SaddleError, SaddleIndexCheck, default_same_minimum, edge,
-    edge_with_quench, exact_eigh, structure_distance,
+    EdgeStage, EdgeStatus, EndRole, FiniteDifference, HessianSource, IrcConfig, IrcDirection,
+    KnownMinimum, PointSurface, ReactionCoordinate, SaddleError, SaddleIndexCheck,
+    default_same_minimum, edge, edge_with_quench, exact_eigh, structure_distance,
 };
 
 const ROOT2: f64 = std::f64::consts::SQRT_2;
@@ -424,15 +424,8 @@ fn one_minimum_twice_is_a_duplicate_and_costs_nothing() {
 #[test]
 fn a_rhombus_joins_a_tetrahedron_and_its_mirror_image() {
     let free: Vec<usize> = (0..12).collect();
-    let flat = array![
-        0.56, 0.0, 0.0, -0.56, 0.0, 0.0, 0.0, 0.97, 0.0, 0.0, -0.97, 0.0
-    ];
-    let rhombus = at(lennard_jones, polished(lennard_jones, flat, &free));
-    // The largest curvatures are near 500 in these units, a hundred times
-    // those the default step of the Hessian action is made for.
-    let check = SaddleIndexCheck::default()
-        .with_difference(FiniteDifference::Central)
-        .with_dr(1e-4);
+    let rhombus = at(lennard_jones, rhombus());
+    let check = lennard_jones_check();
     let request = EdgeRequest::saddle(rhombus.clone()).with_saddle_check(check);
     let record = edge(&Surface::new(lennard_jones), &request, default_same_minimum).unwrap();
     assert_eq!(record.status, EdgeStatus::Joined, "{:?}", record.failure);
@@ -690,7 +683,40 @@ fn a_point_that_is_no_saddle_of_first_order_has_no_path() {
     assert_eq!(surface.calls(), 0);
 }
 
-/// A saddle that carries its mode and its count is not checked again.
+/// `(x^3 / 3 - x y^2) + (x^2 + y^2)^2 / 4 + z^2 / 2`: at the origin the
+/// gradient and the Hessian of the plane vanish, and three minima of energy
+/// -1/12 lie at the distance 1 around it.
+fn monkey(r: ArrayView1<f64>) -> (f64, Array1<f64>) {
+    let (x, y, z) = (r[0], r[1], r[2]);
+    let plane = x * x + y * y;
+    (
+        x * x * x / 3.0 - x * y * y + plane * plane / 4.0 + z * z / 2.0,
+        array![x * x - y * y + plane * x, (plane - 2.0 * x) * y, z],
+    )
+}
+
+/// The cubic terms make the forward difference along a flat direction
+/// negative. The point has no negative curvature, so no path leaves it.
+#[test]
+fn a_flat_point_with_cubic_terms_joins_nothing() {
+    for seed in 0..16 {
+        let request = EdgeRequest::saddle(at(monkey, Array1::zeros(3)))
+            .with_saddle_check(SaddleIndexCheck::default().with_seed(seed));
+        let surface = Surface::new(monkey);
+        let record = edge(&surface, &request, near).unwrap();
+        assert_eq!(record.status, EdgeStatus::Disconnected, "seed {seed}");
+        assert!(matches!(
+            record.saddle.unwrap().negative,
+            NegativeSpectrum::Computed { count: 0, .. }
+        ));
+        assert!(record.path.is_none());
+        assert_eq!(record.barriers, [None, None]);
+        assert_eq!(record.evals.total(), surface.calls());
+    }
+}
+
+/// A saddle that carries its mode and its count is not checked again when
+/// the request names their source.
 #[test]
 fn a_known_spectrum_is_used_as_it_is() {
     let mode = array![1.0, 0.0, 0.0, 1.0, 0.0, 0.0] / ROOT2;
@@ -699,10 +725,315 @@ fn a_known_spectrum_is_used_as_it_is() {
         .and_then(|saddle| saddle.with_negative_count(1, 1e-3))
         .unwrap();
     let surface = Surface::new(coupled);
-    let record = edge(&surface, &EdgeRequest::saddle(saddle.clone()), near).unwrap();
+    let request = EdgeRequest::saddle(saddle.clone()).with_saddle_hessian(HessianSource::Analytic);
+    let record = edge(&surface, &request, near).unwrap();
     assert_eq!(record.status, EdgeStatus::Joined);
     assert_eq!(record.evals.search, 0);
     assert_eq!(record.saddle, Some(saddle));
+    assert_eq!(record.saddle_hessian, Some(HessianSource::Analytic));
+}
+
+/// The source of a count with the default settings.
+const FORWARD: HessianSource = HessianSource::Difference {
+    scheme: FiniteDifference::Forward,
+    dr: 1e-3,
+};
+
+fn negative(point: &StationaryPoint) -> usize {
+    match point.negative {
+        NegativeSpectrum::Computed { count, .. } => count,
+        _ => panic!("no count at {:?}", point.point),
+    }
+}
+
+/// `(x^4 + y^4) / 4 - (x^2 + y^2) / 2 + z^2 / 2`. The origin has the
+/// curvatures -1, -1 and 1, and the points `x = ±1` and `y = ±1` on the axes
+/// have 2, -1 and 1. The minima are at `x, y = ±1`.
+fn four_wells(r: ArrayView1<f64>) -> (f64, Array1<f64>) {
+    let (x, y, z) = (r[0], r[1], r[2]);
+    let well = |q: f64| (0.25 * q * q - 0.5) * q * q;
+    (
+        well(x) + well(y) + 0.5 * z * z,
+        array![(x * x - 1.0) * x, (y * y - 1.0) * y, z],
+    )
+}
+
+/// A count that came with the saddle is used only when the request names its
+/// source. The curvature of the ends is counted either way.
+#[test]
+fn a_count_without_its_source_is_computed_again() {
+    let stamped = at(four_wells, Array1::zeros(3))
+        .with_lowest(-1.0, array![1.0, 0.0, 0.0])
+        .and_then(|saddle| saddle.with_negative_count(1, 1e-3))
+        .unwrap();
+    let request = EdgeRequest::saddle(stamped.clone());
+    let surface = Surface::new(four_wells);
+    let record = edge(&surface, &request, near).unwrap();
+    assert_eq!(record.status, EdgeStatus::Disconnected);
+    assert_eq!(negative(record.saddle.as_ref().unwrap()), 2);
+    assert_eq!(record.saddle_hessian, Some(FORWARD));
+    assert!(record.path.is_none());
+    assert_eq!(record.barriers, [None, None]);
+    assert_eq!(record.evals.total(), surface.calls());
+
+    let request = request.with_saddle_hessian(HessianSource::Analytic);
+    let record = edge(&Surface::new(four_wells), &request, near).unwrap();
+    assert_eq!(record.saddle, Some(stamped));
+    assert_eq!(record.saddle_hessian, Some(HessianSource::Analytic));
+    assert_eq!(record.evals.search, 0);
+    assert_eq!(record.ends, [EndRole::NegativeCurvature; 2]);
+    assert_eq!(record.end_hessians, [Some(FORWARD); 2]);
+    assert_eq!(record.status, EdgeStatus::Disconnected);
+    assert_eq!(record.barriers, [None, None]);
+}
+
+/// `x^4 / 4 - x^2 / 2 + (1 - 2 x^2) y^2 / 2 + 2 y^4 + z^2 / 2`. The origin
+/// is a saddle of first order with the mode `x`. The valley along `x` is a
+/// ridge from `x^2 = 1/2` on: at `x = ±1` the curvature along `y` is -1. The
+/// minima are at `x^2 = 3/2`, `y = ±1/2`.
+fn forked(r: ArrayView1<f64>) -> (f64, Array1<f64>) {
+    let (x, y, z) = (r[0], r[1], r[2]);
+    let (x2, y2) = (x * x, y * y);
+    (
+        (0.25 * x2 - 0.5) * x2 + 0.5 * (1.0 - 2.0 * x2) * y2 + 2.0 * y2 * y2 + 0.5 * z * z,
+        array![
+            (x2 - 1.0 - 2.0 * y2) * x,
+            (1.0 - 2.0 * x2 + 8.0 * y2) * y,
+            z
+        ],
+    )
+}
+
+/// The mode of the saddle has no component along `y`, so nothing leads the
+/// path and the relaxation off the ridge.
+#[test]
+fn a_path_that_ends_on_a_ridge_reaches_no_minimum() {
+    let ridge = |x| at(forked, array![x, 0.0, 0.0]);
+    let saddle = ridge(0.0)
+        .with_lowest(-1.0, array![1.0, 0.0, 0.0])
+        .and_then(|saddle| saddle.with_negative_count(1, 1e-3))
+        .unwrap();
+    let request = EdgeRequest::saddle(saddle)
+        .with_saddle_hessian(HessianSource::Analytic)
+        .with_known(vec![KnownMinimum::new(3, ridge(1.0))]);
+    let surface = Surface::new(forked);
+    let record = edge(&surface, &request, near).unwrap();
+    assert_eq!(record.status, EdgeStatus::Disconnected);
+    assert_eq!(record.ends, [EndRole::NegativeCurvature; 2]);
+    assert_eq!(record.barriers, [None, None]);
+    assert!(record.failure.is_none() && record.path.is_some());
+    assert_eq!(record.at_minimum, [true, true]);
+    assert_eq!(record.evals.total(), surface.calls());
+    for end in record.minima.iter().flatten() {
+        assert_eq!(negative(end), 1);
+        let LowestCurvature::Computed { eigenvalue, mode } = &end.lowest else {
+            panic!("a counted end has its lowest mode");
+        };
+        // A difference over 1e-3 takes `8 (1e-3)^2` from the quartic term.
+        let curvature = 1.0 - 2.0 * end.point[0].powi(2);
+        assert!((eigenvalue - curvature).abs() < 1e-5, "{eigenvalue}");
+        assert!(mode[1].abs() > 0.99, "{mode}");
+    }
+}
+
+/// `x^4 / 4 - c x^2 / 2 + (y^2 + z^2) / 2` with `c = 1e-4`. The minima at
+/// `x = ±0.01` lie `c^2 / 4` below the saddle at the origin, and no force in
+/// between reaches the tolerance of the relaxation.
+fn shallow(r: ArrayView1<f64>) -> (f64, Array1<f64>) {
+    let (x, y, z) = (r[0], r[1], r[2]);
+    let x2 = x * x;
+    (
+        (0.25 * x2 - 0.5e-4) * x2 + 0.5 * (y * y + z * z),
+        array![(x2 - 1e-4) * x, y, z],
+    )
+}
+
+/// The path and the relaxation stop where they start, on the saddle. That is
+/// no minimum, so the edge is no duplicate.
+#[test]
+fn a_relaxation_that_stops_on_the_saddle_finds_no_minimum() {
+    let request = EdgeRequest::saddle(at(shallow, Array1::zeros(3)))
+        .with_saddle_check(SaddleIndexCheck::default().with_negative_tol(1e-8));
+    let surface = Surface::new(shallow);
+    let record = edge(&surface, &request, near).unwrap();
+    assert_eq!(negative(record.saddle.as_ref().unwrap()), 1);
+    assert_eq!(record.ends, [EndRole::NegativeCurvature; 2]);
+    assert_eq!(record.status, EdgeStatus::Disconnected);
+    assert_eq!(record.evals.total(), surface.calls());
+}
+
+/// A surface that has its own Hessian action needs no gradient for a count.
+/// The relaxation keeps the mirror planes of the ridge.
+#[test]
+fn a_surface_with_its_own_hessian_counts_without_a_gradient() {
+    struct Exact(Surface);
+    impl PointSurface for Exact {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            self.0.eval(x)
+        }
+
+        fn hessian_vector(
+            &self,
+            r: ArrayView1<f64>,
+            v: ArrayView1<f64>,
+        ) -> Result<Option<Array1<f64>>, SaddleError> {
+            let (x, y) = (r[0], r[1]);
+            Ok(Some(array![
+                (3.0 * x * x - 1.0 - 2.0 * y * y) * v[0] - 4.0 * x * y * v[1],
+                -4.0 * x * y * v[0] + (1.0 - 2.0 * x * x + 24.0 * y * y) * v[1],
+                v[2]
+            ]))
+        }
+    }
+    let surface = Exact(Surface::new(forked));
+    let request = EdgeRequest::saddle(at(forked, Array1::zeros(3)));
+    let record = edge_with_quench(&surface, &request, near, |_: &Exact, start| {
+        let on_the_axis = array![start[0], 0.0, 0.0];
+        Ok(at(forked, polished(forked, on_the_axis, &[0])))
+    })
+    .unwrap();
+    assert_eq!(negative(record.saddle.as_ref().unwrap()), 1);
+    assert_eq!(record.ends, [EndRole::NegativeCurvature; 2]);
+    assert_eq!(record.saddle_hessian, Some(HessianSource::Analytic));
+    assert_eq!(record.end_hessians, [Some(HessianSource::Analytic); 2]);
+    // The one evaluation that `at` charges for each end.
+    assert_eq!((record.evals.search, record.evals.quench), (0, 2));
+    assert_eq!(record.evals.path, surface.0.calls());
+}
+
+/// An end whose count fails stays in the record, but it is no minimum.
+#[test]
+fn an_unresolved_end_has_no_role() {
+    let saddle = coupled_at(0.0, 0.5)
+        .with_lowest(-4.0, array![1.0, 0.0, 0.0, 1.0, 0.0, 0.0] / ROOT2)
+        .and_then(|saddle| saddle.with_negative_count(1, 1e-3))
+        .unwrap();
+    let check = SaddleIndexCheck::default()
+        .with_residual_tol(1e-13)
+        .with_max_actions(2);
+    let request = EdgeRequest::saddle(saddle)
+        .with_saddle_hessian(FORWARD)
+        .with_saddle_check(check);
+    let surface = Surface::new(coupled);
+    let record = edge(&surface, &request, near).unwrap();
+    assert_eq!(record.status, EdgeStatus::Failed);
+    let failure = record.failure.as_ref().unwrap();
+    assert_eq!(
+        (failure.stage, failure.direction),
+        (EdgeStage::Quench, Some(IrcDirection::Reverse))
+    );
+    assert!(matches!(failure.error, SaddleError::Solver(_)), "{failure}");
+    assert_eq!(record.ends, [EndRole::NotConverged; 2]);
+    assert_eq!(record.barriers, [None, None]);
+    assert_eq!(record.end_hessians, [None, None]);
+    let end = record.minima[0].as_ref().unwrap();
+    assert_eq!(end.stop, StopReason::Converged);
+    assert_eq!(end.negative, NegativeSpectrum::NotComputed);
+    assert_eq!(record.evals.quench, end.evals);
+    assert_eq!(record.evals.total(), surface.calls());
+    assert!(record.minima[1].is_none());
+}
+
+/// Settings of a count on Lennard-Jones atoms. The largest curvatures are
+/// near 500 in these units, a hundred times those the default step of the
+/// Hessian action is made for.
+fn lennard_jones_check() -> SaddleIndexCheck {
+    SaddleIndexCheck::default()
+        .with_difference(FiniteDifference::Central)
+        .with_dr(1e-4)
+}
+
+/// The regular tetrahedron, all of whose six pairs have the depth 1, with
+/// the atoms 0 and 1 on the side of `side` along z.
+fn tetrahedron(side: f64) -> Array1<f64> {
+    let half = 0.5 * 2.0_f64.powf(1.0 / 6.0);
+    let z = side.signum() * half / ROOT2;
+    array![half, 0.0, z, -half, 0.0, z, 0.0, half, -z, 0.0, -half, -z]
+}
+
+/// The planar saddle between a tetrahedron and its mirror image.
+fn rhombus() -> Array1<f64> {
+    let flat = array![
+        0.56, 0.0, 0.0, -0.56, 0.0, 0.0, 0.0, 0.97, 0.0, 0.0, -0.97, 0.0
+    ];
+    polished(lennard_jones, flat, &(0..12).collect::<Vec<_>>())
+}
+
+/// The curvatures below -1e-3 of the complete Hessian, the lowest first.
+fn below(model: Model, x: &Array1<f64>) -> Vec<f64> {
+    let free: Vec<usize> = (0..x.len()).collect();
+    let (values, _) = spectrum(model, x, &free);
+    values.iter().copied().filter(|v| *v < -1e-3).collect()
+}
+
+fn sign_bound(point: &StationaryPoint) -> f64 {
+    match point.negative {
+        NegativeSpectrum::Computed { sign_bound, .. } => sign_bound,
+        _ => panic!("no count at {:?}", point.point),
+    }
+}
+
+/// The force that a loose relaxation leaves gives the turns of a free
+/// structure a curvature. A structure smaller than its minimum pushes
+/// outwards, and its three turns have a negative one. The saddle keeps its
+/// one negative mode and the ends stay minima.
+#[test]
+fn a_turn_of_a_loosely_relaxed_structure_is_no_negative_mode() {
+    let saddle = rhombus() * (1.0 - 2e-4);
+    let turns = below(lennard_jones, &saddle);
+    assert_eq!(turns.len(), 4, "{turns:?}");
+    let request = EdgeRequest::saddle(at(lennard_jones, saddle))
+        .with_saddle_check(lennard_jones_check().with_residual_tol(1e-4));
+    let record = edge_with_quench(
+        &Surface::new(lennard_jones),
+        &request,
+        default_same_minimum,
+        |_: &Surface, start| {
+            let end = tetrahedron(start[2] - start[8]) * (1.0 - 5e-4);
+            Ok(at(lennard_jones, end))
+        },
+    )
+    .unwrap();
+    assert_eq!(record.status, EdgeStatus::Joined, "{:?}", record.failure);
+    assert_eq!(record.ends, [EndRole::New; 2]);
+
+    // The bound is twice the largest curvature of a turn.
+    let saddle = record.saddle.as_ref().unwrap();
+    assert_eq!(negative(saddle), 1);
+    let bound = sign_bound(saddle);
+    assert!((bound + 2.0 * turns[1]).abs() < 1e-3, "{bound} {turns:?}");
+    for found in record.minima.iter().flatten() {
+        let turns = below(lennard_jones, &found.point);
+        assert_eq!(turns.len(), 3, "{turns:?}");
+        assert_eq!(negative(found), 0);
+        let bound = sign_bound(found);
+        assert!((bound + 2.0 * turns[0]).abs() < 1e-3, "{bound} {turns:?}");
+    }
+}
+
+/// A straight chain of three atoms bends in two directions. Bent a little in
+/// one of them, with bonds of the same length, the bend in the other is a
+/// turn around its axis. Both stay in the count.
+#[test]
+fn a_nearly_straight_chain_keeps_both_of_its_bends() {
+    let chain = polished(
+        lennard_jones,
+        array![-1.12, 0.0, 0.0, 0.0, 0.0, 0.0, 1.12, 0.0, 0.0],
+        &(0..9).collect::<Vec<_>>(),
+    );
+    let bond = chain[6] - chain[3];
+    for bend in [0.0, 1e-6, 1e-3, 5e-2] {
+        for scale in [1.0, 1.0 - 1e-4] {
+            let half = (bond * bond - 9.0 * bend * bend).sqrt();
+            let bent = scale * array![-half, bend, 0.0, 0.0, -2.0 * bend, 0.0, half, bend, 0.0];
+            let request = EdgeRequest::saddle(at(lennard_jones, bent))
+                .with_saddle_check(lennard_jones_check());
+            let record = edge(&Surface::new(lennard_jones), &request, near).unwrap();
+            assert_eq!(record.status, EdgeStatus::Disconnected);
+            let count = negative(record.saddle.as_ref().unwrap());
+            assert_eq!(count, 2, "bend {bend}, scale {scale}");
+        }
+    }
 }
 
 #[test]
@@ -849,11 +1180,22 @@ fn a_request_that_does_not_fit_is_refused_before_the_first_evaluation() {
         let error = edge(&surface, &request, near).unwrap_err();
         assert!(matches!(error, SaddleError::Shape(_)), "{error}");
     }
-    let still = saddle.with_lowest(-4.0, array![1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    let still = saddle
+        .with_lowest(-4.0, array![1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        .unwrap();
+    let counted = still.clone().with_negative_count(1, 1e-3).unwrap();
+    let wide = HessianSource::Difference {
+        scheme: FiniteDifference::Central,
+        dr: 0.0,
+    };
     for request in [
         one.clone().with_masses(array![1.0, -1.0]),
+        one.clone().with_saddle_hessian(HessianSource::Analytic),
+        EdgeRequest::saddle(still.clone()).with_saddle_hessian(FORWARD),
+        EdgeRequest::saddle(counted).with_saddle_hessian(wide),
+        two.clone().with_saddle_hessian(FORWARD),
         one.with_saddle_check(SaddleIndexCheck::default().with_block(0)),
-        EdgeRequest::saddle(still.unwrap()).with_frozen(vec![1, 0, 0, 0, 0, 0]),
+        EdgeRequest::saddle(still).with_frozen(vec![1, 0, 0, 0, 0, 0]),
         two.clone().with_frozen(vec![1, 0, 0, 0, 0, 0]),
         two.clone().with_pbc([true, false, false]),
         two.with_connect(ConnectConfig::default().with_forcetol(0.0)),
@@ -880,6 +1222,11 @@ fn a_record_of_stages_the_caller_ran_forms_its_barriers_and_status() {
         Some(point(-1.0, StopReason::StepTolerance)),
     ];
     let half = [ends[0].clone(), None];
+    let count = |end: &Option<StationaryPoint>, count| {
+        let end = end.clone().unwrap();
+        Some(end.with_negative_count(count, 1e-3).unwrap())
+    };
+    let counted = [count(&ends[0], 0), count(&ends[1], 1)];
     let known = |index| EndRole::Known { index };
     let new = |saddle, minima: &[Option<StationaryPoint>; 2], roles| {
         EdgeRecord::new(
@@ -949,6 +1296,13 @@ fn a_record_of_stages_the_caller_ran_forms_its_barriers_and_status() {
             EdgeStatus::Disconnected,
             [Some(1.25), None],
         ),
+        (
+            Some(saddle(1)),
+            &counted,
+            [EndRole::New, EndRole::NegativeCurvature],
+            EdgeStatus::Disconnected,
+            [Some(1.25), None],
+        ),
     ] {
         let record = new(top, minima, roles).unwrap();
         assert_eq!((record.format, record.evals.total()), (EDGE_FORMAT, 12));
@@ -965,6 +1319,9 @@ fn a_record_of_stages_the_caller_ran_forms_its_barriers_and_status() {
         (&half, [EndRole::New; 2]),
         (&capped, [EndRole::New; 2]),
         (&ends, [EndRole::SameBasin, EndRole::New]),
+        (&counted, [EndRole::New; 2]),
+        (&counted, [EndRole::NegativeCurvature; 2]),
+        (&ends, [EndRole::New, EndRole::NegativeCurvature]),
     ] {
         let error = new(Some(saddle(1)), minima, roles).unwrap_err();
         assert!(matches!(error, SaddleError::Invalid(_)), "{error}");
@@ -991,8 +1348,11 @@ fn a_record_of_stages_the_caller_ran_forms_its_barriers_and_status() {
     )
     .unwrap()
     .with_path(path.clone(), [true, false])
+    .with_hessians(Some(FORWARD), [Some(HessianSource::Analytic), None])
     .with_failure(EdgeFailure::path(IrcDirection::Forward, 3, error));
     assert_eq!(record.status, EdgeStatus::Failed);
+    assert_eq!(record.saddle_hessian, Some(FORWARD));
+    assert_eq!(record.end_hessians, [Some(HessianSource::Analytic), None]);
     assert_eq!(
         (record.path, record.at_minimum),
         (Some(path), [true, false])

@@ -1,0 +1,3 @@
+=HessianSource= says where a lowest mode and a count of negative curvatures came from: second derivatives of the surface, or differences of gradients with their formula and displacement.
+=EdgeRequest::with_saddle_hessian= names it for a saddle that carries both, and =edge= uses them as they are.
+=EdgeRecord= has it for the saddle and both ends in =saddle_hessian= and =end_hessians=, which =EdgeRecord::with_hessians= sets for stages that the caller ran, and =EDGE_FORMAT= is 2.

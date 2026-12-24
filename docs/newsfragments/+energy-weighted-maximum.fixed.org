@@ -1,0 +1,4 @@
+The energy-weighted springs take =E_max= from every image of the band, as Eq. (6) of Henkelman, Uberuaga and Jonsson, J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672, defines it.
+Before, only the interior images counted.
+This changes the constants of a band whose highest image is an end image and lies above =E_ref=: with =EnergyReference::LowerEndpoint=, or with ends carried by =EnergyEnds::Path=.
+With the default reference, the higher end of the band itself, the constants stay the same.
