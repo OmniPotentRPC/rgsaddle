@@ -2,11 +2,12 @@
 //!
 //! One rotation serves every caller in the crate: the neighbour fit of a
 //! free band, the mass-weighted alignment of the line-integral band, and
-//! the structure distance of the ART search. The rotation is the
-//! quaternion of the largest eigenvalue of the 4x4 matrix of Horn,
-//! J. Opt. Soc. Am. A 4, 629 (1987), doi:10.1364/JOSAA.4.000629, which is
-//! the proper rotation of Kabsch, Acta Cryst. A 32, 922 (1976),
-//! doi:10.1107/S0567739476001873. A reflection is never returned.
+//! the structure distance of the ART search. It is
+//! [`rgmin::rotation_about_origin`], the quaternion of the largest
+//! eigenvalue of the 4x4 matrix of Horn, J. Opt. Soc. Am. A 4, 629 (1987),
+//! doi:10.1364/JOSAA.4.000629, which is the proper rotation of Kabsch,
+//! Acta Cryst. A 32, 922 (1976), doi:10.1107/S0567739476001873. A
+//! reflection is never returned.
 //!
 //! The functions take centered clouds and leave the choice of centre to
 //! the caller, so the same code fits plain and mass-weighted coordinates.
@@ -31,29 +32,15 @@
 //! ```
 
 use ndarray::Array2;
+use rgmin::SuperpositionError;
 
-#[cfg(test)]
-use std::cell::Cell;
-
-use crate::cell_log::m3_eye as identity;
 use crate::error::SaddleError;
-use crate::internal::jacobi4;
 
-// Hits of the all-zero spectrum return on this thread. Jacobi keeps the
-// identity basis for that matrix, so a placement check does not show the
-// branch was taken. Other tests meet the same spectrum, so a process-wide
-// counter would count their hits as well.
-#[cfg(test)]
-thread_local! {
-    pub(crate) static ZERO_SPECTRUM_HITS: Cell<usize> = const { Cell::new(0) };
-}
-
-/// Relative gap for a tied quaternion eigenvalue.
+/// Relative gap under which the rotation coordinates of [`crate::internal`]
+/// treat two eigenvalues of [`kabsch_f`] as tied.
 ///
-/// The Kabsch matrix scales with the square of the coordinates, so an
-/// absolute gap treats every eigenvalue of a small cloud as tied. This
-/// is the same fraction the internal-coordinate chart uses for its
-/// rotation coordinates.
+/// The matrix scales with the square of the coordinates, so an absolute
+/// gap treats every eigenvalue of a small cloud as tied.
 pub const QUATERNION_TIE: f64 = 1e-10;
 
 /// The 4x4 quaternion matrix of two centered `(atoms, 3)` clouds.
@@ -61,9 +48,8 @@ pub const QUATERNION_TIE: f64 = 1e-10;
 /// With `R = pos.T @ refpos` (Sella's convention), the eigenvector of the
 /// largest eigenvalue is the quaternion of the rotation that best takes
 /// `pos` onto `refpos`. Read as a rotation of the body, it is the inverse
-/// Kabsch rotation: a turn of `pos` about `+axis` reads negative.
-/// [`kabsch_rotation`] and the rotation coordinates of
-/// [`crate::internal`] both start from this matrix.
+/// Kabsch rotation: a turn of `pos` about `+axis` reads negative. The
+/// rotation coordinates of [`crate::internal`] start from this matrix.
 pub fn kabsch_f(pos: &Array2<f64>, refpos: &Array2<f64>) -> [[f64; 4]; 4] {
     let mut r = [[0.0; 3]; 3];
     for i in 0..pos.nrows() {
@@ -92,16 +78,22 @@ pub fn kabsch_f(pos: &Array2<f64>, refpos: &Array2<f64>) -> [[f64; 4]; 4] {
 ///
 /// `source` and `target` hold `atoms` Cartesian triples each, already
 /// centered by the caller (on the centroid, or on the centre of mass for
-/// mass-weighted coordinates). The result is `R[row][col]`, and
-/// `R source` is the least-squares placement on `target`.
+/// mass-weighted coordinates). The clouds stay where they are: weighted
+/// coordinates about the centre of mass do not add up to zero, and a
+/// second centring would give another rotation. The result is
+/// `R[row][col]`, and `R source` is the least-squares placement on
+/// `target`.
 ///
-/// The quaternion is an eigenvector of the Kabsch matrix. The tie window
-/// is [`QUATERNION_TIE`] times the largest absolute eigenvalue. Inside
-/// that window the fit keeps the rotation of least residual, and, when
-/// those residuals tie, the quaternion in that subspace closest to the
-/// identity. An all-zero spectrum has no orientation and returns the
-/// identity. A collinear cloud leaves rotation about its axis
-/// undetermined, and that choice does not twist a pure translation.
+/// Where several rotations have the least residual the fit keeps the one
+/// closest to the identity. A cloud on a line leaves the turn about its
+/// axis undetermined, and that choice does not twist a pure translation.
+/// Clouds with all points at the origin have no orientation and return the
+/// identity.
+///
+/// # Errors
+///
+/// [`SaddleError::Shape`] when a cloud does not hold `atoms` triples and
+/// [`SaddleError::NonFinite`] when a coordinate or the fit is not finite.
 pub fn kabsch_rotation(
     source: &[f64],
     target: &[f64],
@@ -112,143 +104,15 @@ pub fn kabsch_rotation(
             "a Kabsch fit needs one Cartesian triple per atom in each cloud".into(),
         ));
     }
-    let rows =
-        |flat: &[f64]| Array2::from_shape_fn((atoms, 3), |(atom, axis)| flat[3 * atom + axis]);
-    let (values, vectors) = jacobi4(kabsch_f(&rows(source), &rows(target)));
-    if !values.iter().all(|value| value.is_finite()) {
-        return Err(SaddleError::NonFinite("quaternion spectrum"));
-    }
-    let spectrum = values
-        .iter()
-        .fold(0.0_f64, |scale, value| scale.max(value.abs()));
-    if spectrum == 0.0 {
-        #[cfg(test)]
-        ZERO_SPECTRUM_HITS.with(|hits| hits.set(hits.get() + 1));
-        return Ok(identity());
-    }
-    let max_value = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let gap = QUATERNION_TIE * spectrum;
-    let tied: Vec<usize> = values
-        .iter()
-        .enumerate()
-        .filter_map(|(index, value)| (*value + gap >= max_value).then_some(index))
-        .collect();
-    let moment = source
-        .iter()
-        .chain(target.iter())
-        .map(|value| value * value)
-        .sum::<f64>();
-    // Narrower than the squared miss of a half turn whose out-of-line
-    // height still sits in the eigenvalue window, and wider than the
-    // roundoff of a collinear degeneracy.
-    let slack = 1.0e-20 * moment;
-    let mut best_residual = f64::INFINITY;
-    let mut scored = Vec::with_capacity(tied.len());
-    for index in tied {
-        let quaternion = unit_quaternion(&vectors, index)?;
-        let rotation = rotation_from_quaternion(quaternion)?;
-        let residual = squared_residual(&rotation, source, target, atoms);
-        if !residual.is_finite() {
-            return Err(SaddleError::NonFinite("rigid rotation"));
-        }
-        best_residual = best_residual.min(residual);
-        scored.push((index, residual, rotation, quaternion));
-    }
-    let minimizers: Vec<_> = scored
-        .iter()
-        .filter(|item| item.1 <= best_residual + slack)
-        .collect();
-    if minimizers.is_empty() {
-        return Err(SaddleError::NonFinite("rigid rotation"));
-    }
-    if minimizers.len() == 1 {
-        return Ok(minimizers[0].2);
-    }
-    let mut mixed = [0.0; 4];
-    for item in &minimizers {
-        let weight = vectors[0][item.0];
-        for row in 0..4 {
-            mixed[row] += weight * vectors[row][item.0];
-        }
-    }
-    let norm = mixed
-        .iter()
-        .map(|component| component * component)
-        .sum::<f64>()
-        .sqrt();
-    if norm.is_finite() && norm > 1.0e-12 {
-        if mixed[0] < 0.0 {
-            for component in &mut mixed {
-                *component = -*component;
-            }
-        }
-        for component in &mut mixed {
-            *component /= norm;
-        }
-        let rotation = rotation_from_quaternion(mixed)?;
-        let residual = squared_residual(&rotation, source, target, atoms);
-        if residual <= best_residual + slack {
-            return Ok(rotation);
-        }
-    }
-    let mut best_index = 0;
-    for (offset, item) in minimizers.iter().enumerate().skip(1) {
-        if item.3[0] > minimizers[best_index].3[0] {
-            best_index = offset;
-        }
-    }
-    Ok(minimizers[best_index].2)
+    rgmin::rotation_about_origin(source, target, None).map_err(fit_error)
 }
 
-fn unit_quaternion(vectors: &[[f64; 4]; 4], index: usize) -> Result<[f64; 4], SaddleError> {
-    let mut quaternion = [
-        vectors[0][index],
-        vectors[1][index],
-        vectors[2][index],
-        vectors[3][index],
-    ];
-    if quaternion[0] < 0.0 {
-        for component in &mut quaternion {
-            *component = -*component;
-        }
+/// The error of a rotation that could not be formed.
+pub(crate) fn fit_error(error: SuperpositionError) -> SaddleError {
+    match error {
+        SuperpositionError::NotFinite => SaddleError::NonFinite("quaternion spectrum"),
+        other => SaddleError::Solver(format!("quaternion spectrum: {other}")),
     }
-    let norm = quaternion
-        .iter()
-        .map(|component| component * component)
-        .sum::<f64>()
-        .sqrt();
-    if !(norm.is_finite() && norm > 0.0) {
-        return Err(SaddleError::NonFinite("rigid rotation"));
-    }
-    for component in &mut quaternion {
-        *component /= norm;
-    }
-    Ok(quaternion)
-}
-
-fn rotation_from_quaternion(quaternion: [f64; 4]) -> Result<[[f64; 3]; 3], SaddleError> {
-    let (q0, q1, q2, q3) = (quaternion[0], quaternion[1], quaternion[2], quaternion[3]);
-    let rotation = [
-        [
-            q0 * q0 + q1 * q1 - q2 * q2 - q3 * q3,
-            2.0 * (q1 * q2 - q0 * q3),
-            2.0 * (q1 * q3 + q0 * q2),
-        ],
-        [
-            2.0 * (q1 * q2 + q0 * q3),
-            q0 * q0 - q1 * q1 + q2 * q2 - q3 * q3,
-            2.0 * (q2 * q3 - q0 * q1),
-        ],
-        [
-            2.0 * (q1 * q3 - q0 * q2),
-            2.0 * (q2 * q3 + q0 * q1),
-            q0 * q0 - q1 * q1 - q2 * q2 + q3 * q3,
-        ],
-    ];
-    if !rotation.iter().flatten().all(|value| value.is_finite()) {
-        return Err(SaddleError::NonFinite("rigid rotation"));
-    }
-    Ok(rotation)
 }
 
 fn squared_residual(rotation: &[[f64; 3]; 3], source: &[f64], target: &[f64], atoms: usize) -> f64 {
@@ -350,6 +214,71 @@ mod tests {
             assert!((det - 1.0).abs() < 1e-12, "angle {angle}: det {det}");
             let distance = kabsch_rmsd(&reference, &moving, 5).unwrap();
             assert!(distance < 1e-12, "angle {angle}: distance {distance}");
+        }
+    }
+
+    /// The two largest eigenvalues of the quaternion matrix are a multiple of
+    /// the squared bend `b^2` apart, and the matrix is rounded at the squared
+    /// length `l^2`. A fit from the matrix alone leaves the turn about the
+    /// chain open by up to `EPSILON (l / b)^2`, which is 2e-3 here, and the
+    /// distance by `b` times that. A fit of the points leaves `EPSILON l / b`
+    /// of the turn, and `EPSILON l` of the distance.
+    #[test]
+    fn an_almost_straight_chain_is_turned_back_about_its_axis() {
+        let bend = 1e-6;
+        let chain = [
+            -1.5, bend, 0.0, -0.5, -bend, 0.0, 0.5, -bend, 0.0, 1.5, bend, 0.0,
+        ];
+        for angle in [0.4, 1.2, 2.5] {
+            let turned = turn(&chain, [1.0, 0.0, 0.0], angle);
+            let distance = kabsch_rmsd(&chain, &turned, 4).unwrap();
+            assert!(distance < 1e-14, "angle {angle}: distance {distance}");
+        }
+    }
+
+    /// Weighted coordinates about the centre of mass do not add up to zero, and
+    /// the fit leaves them where they are. The torque `sum (R s) x t` is the
+    /// gradient of its residual in the rotation.
+    #[test]
+    fn mass_weighted_clouds_are_fitted_about_the_centre_of_mass() {
+        let masses = [16.0_f64, 1.0, 1.0, 12.0, 35.5];
+        let total: f64 = masses.iter().sum();
+        let weighted = |cloud: &[f64]| -> Vec<f64> {
+            let mut centre = [0.0; 3];
+            for (point, mass) in cloud.chunks(3).zip(masses) {
+                for axis in 0..3 {
+                    centre[axis] += mass * point[axis] / total;
+                }
+            }
+            cloud
+                .chunks(3)
+                .zip(masses)
+                .flat_map(|(p, mass)| [0, 1, 2].map(|axis| mass.sqrt() * (p[axis] - centre[axis])))
+                .collect()
+        };
+        let reference = cloud(5);
+        let moving: Vec<f64> = turn(&reference, [0.6, 0.0, 0.8], 0.9)
+            .iter()
+            .enumerate()
+            .map(|(i, value)| value + 0.05 * ((i * 7 % 5) as f64 - 2.0))
+            .collect();
+        let (source, target) = (weighted(&moving), weighted(&reference));
+        let offset: f64 = source.chunks(3).map(|p| p[0]).sum();
+        assert!(offset.abs() > 0.1, "{offset}");
+
+        let rotation = kabsch_rotation(&source, &target, 5).unwrap();
+        let mut torque = [0.0; 3];
+        let mut size = 0.0;
+        for (s, t) in source.chunks(3).zip(target.chunks(3)) {
+            let placed = rotation.map(|row| row[0] * s[0] + row[1] * s[1] + row[2] * s[2]);
+            let part = crate::vec3::cross3(placed, [t[0], t[1], t[2]]);
+            for axis in 0..3 {
+                torque[axis] += part[axis];
+            }
+            size += crate::vec3::norm3(placed) * crate::vec3::norm3([t[0], t[1], t[2]]);
+        }
+        for component in torque {
+            assert!(component.abs() < 1e-14 * size, "{torque:?} against {size}");
         }
     }
 

@@ -1,0 +1,2 @@
+The descriptor band returns the error when the rigid fit of two neighbouring images fails.
+It went on with the plain difference of the images, which depends on the turn between them.

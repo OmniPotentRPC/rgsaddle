@@ -13,10 +13,10 @@
 //! at the arrival point.
 
 use ndarray::{Array1, Array2, ArrayView1};
-use rgmin::Manifold;
 use rgmin::vecops::{axpy, dot, nrm2, sum};
+use rgmin::{Manifold, SmallEigenError};
 
-use crate::kabsch::kabsch_f;
+use crate::kabsch::{QUATERNION_TIE, fit_error, kabsch_f};
 
 const RESTORE_ITERS: usize = 12;
 const RESTORE_TOL: f64 = 1e-12;
@@ -174,8 +174,7 @@ impl Rotation {
     /// Cartesian gradient of the rotation coordinate, length `x`.
     pub fn gradient(&self, x: ArrayView1<f64>) -> Result<Array1<f64>, crate::SaddleError> {
         check_cart(x)?;
-        let (lam, q) = self.f_eigen(x)?;
-        let f = self.f_matrix(x)?;
+        let (spectrum, q) = self.spectrum(x)?;
         let a = asinc(q[0]);
         let da = asinc_deriv(q[0]);
         let axis = self.axis.index() + 1;
@@ -183,7 +182,7 @@ impl Rotation {
         for (local, &atom) in self.indices.iter().enumerate() {
             for dim in 0..3 {
                 let df = self.df_dpos(local, dim);
-                let dq = eigvec_jvp(&f, lam, &q, &df);
+                let dq = eigvec_jvp(&spectrum, &q, &df);
                 let dval = 2.0 * (dq[axis] * a + q[axis] * da * dq[0]);
                 let slot = 3 * atom + dim;
                 if slot >= x.len() {
@@ -209,19 +208,23 @@ impl Rotation {
 
     /// Sign-fixed Kabsch quaternion for the reference fragment.
     pub fn quaternion(&self, x: ArrayView1<f64>) -> Result<[f64; 4], crate::SaddleError> {
-        let (_, q) = self.f_eigen(x)?;
-        Ok(q)
+        Ok(self.spectrum(x)?.1)
     }
 
-    fn f_eigen(&self, x: ArrayView1<f64>) -> Result<(f64, [f64; 4]), crate::SaddleError> {
-        let f = self.f_matrix(x)?;
-        Ok(max_kabsch_quaternion(&f))
-    }
-
-    fn f_matrix(&self, x: ArrayView1<f64>) -> Result<[[f64; 4]; 4], crate::SaddleError> {
+    /// Spectrum of the quaternion matrix at `x` and the quaternion of its
+    /// largest eigenvalue. The derivative of that quaternion divides by the
+    /// gaps of this spectrum and leaves out the ones within the same tie.
+    fn spectrum(&self, x: ArrayView1<f64>) -> Result<(FSpectrum, [f64; 4]), crate::SaddleError> {
         let mut pos = self.gather(x)?;
         center_rows(&mut pos);
-        Ok(kabsch_f(&pos, &self.refpos))
+        let (values, vectors) = rgmin::jacobi_symmetric_fixed(&kabsch_f(&pos, &self.refpos), 4)
+            .map_err(|error| match error {
+                SmallEigenError::NotFinite => crate::SaddleError::NonFinite("quaternion spectrum"),
+                other => crate::SaddleError::Solver(format!("quaternion spectrum: {other}")),
+            })?;
+        let quaternion = rgmin::quaternion_from_spectrum(&values, &vectors, QUATERNION_TIE)
+            .map_err(fit_error)?;
+        Ok(((values, vectors), quaternion))
     }
 
     /// `dF / d pos[local, dim]`. `refpos` is centered, so
@@ -496,6 +499,9 @@ fn asinc_deriv(x: f64) -> f64 {
     rgsafemath_core::asinc_deriv_certified(x.clamp(-1.0, 1.0))
 }
 
+/// Ascending eigenvalues of a Kabsch F-matrix and its eigenvectors as columns.
+type FSpectrum = ([f64; 4], [[f64; 4]; 4]);
+
 /// Gap under which two eigenvalues of the Kabsch F-matrix count as equal.
 ///
 /// The F-matrix is quadratic in the coordinates, so its eigenvalues scale
@@ -503,56 +509,16 @@ fn asinc_deriv(x: f64) -> f64 {
 /// the largest eigenvalue magnitude and the same fragment read in any
 /// length unit selects the same eigenspace.
 fn degeneracy_tolerance(evals: &[f64; 4]) -> f64 {
-    1e-10
+    QUATERNION_TIE
         * evals
             .iter()
             .fold(0.0_f64, |scale, value| scale.max(value.abs()))
 }
 
-fn max_kabsch_quaternion(f: &[[f64; 4]; 4]) -> (f64, [f64; 4]) {
-    let (evals, evecs) = jacobi4(*f);
-    let mut imax = 0;
-    for i in 1..4 {
-        if evals[i] > evals[imax] {
-            imax = i;
-        }
-    }
-    let lam = evals[imax];
-    let tol = degeneracy_tolerance(&evals);
-    let mut q = [0.0; 4];
-    for j in 0..4 {
-        if (lam - evals[j]).abs() <= tol {
-            let weight = evecs[0][j];
-            for (qi, row) in q.iter_mut().zip(&evecs) {
-                *qi += weight * row[j];
-            }
-        }
-    }
-    let norm = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if norm > 1e-12 {
-        for qi in &mut q {
-            *qi /= norm;
-        }
-    } else {
-        q = [
-            evecs[0][imax],
-            evecs[1][imax],
-            evecs[2][imax],
-            evecs[3][imax],
-        ];
-    }
-    if q[0] < 0.0 {
-        for v in &mut q {
-            *v = -*v;
-        }
-    }
-    (lam, q)
-}
-
 /// Rightmost-eigenvector JVP: `pinv(λI - F) (dF q - (q^T dF q) q)`.
-fn eigvec_jvp(f: &[[f64; 4]; 4], lam: f64, q: &[f64; 4], df: &[[f64; 4]; 4]) -> [f64; 4] {
-    let (evals, evecs) = jacobi4(*f);
-    let tol = degeneracy_tolerance(&evals);
+fn eigvec_jvp((evals, evecs): &FSpectrum, q: &[f64; 4], df: &[[f64; 4]; 4]) -> [f64; 4] {
+    let lam = evals[3];
+    let tol = degeneracy_tolerance(evals);
     let mut dfq = [0.0; 4];
     for i in 0..4 {
         for (dfij, qj) in df[i].iter().zip(q) {
@@ -599,63 +565,6 @@ fn eigvec_jvp(f: &[[f64; 4]; 4], lam: f64, q: &[f64; 4], df: &[[f64; 4]; 4]) -> 
         dq[i] -= proj * q[i];
     }
     dq
-}
-
-pub(crate) fn jacobi4(mut a: [[f64; 4]; 4]) -> ([f64; 4], [[f64; 4]; 4]) {
-    let mut v = [[0.0; 4]; 4];
-    for (i, row) in v.iter_mut().enumerate() {
-        row[i] = 1.0;
-    }
-    for _ in 0..32 {
-        let mut off = 0.0;
-        for (p, row) in a.iter().enumerate() {
-            for value in row.iter().skip(p + 1) {
-                off += value * value;
-            }
-        }
-        let size = a
-            .iter()
-            .flatten()
-            .map(|value| value * value)
-            .sum::<f64>()
-            .sqrt();
-        if off.sqrt() <= 1e-15 * size.min(1.0) {
-            break;
-        }
-        for p in 0..4 {
-            for q in (p + 1)..4 {
-                let apq = a[p][q];
-                if apq.abs() <= 1e-300 {
-                    continue;
-                }
-                let theta = (a[q][q] - a[p][p]) / (2.0 * apq);
-                let sign = if theta >= 0.0 { 1.0 } else { -1.0 };
-                let t = sign / (theta.abs() + (theta * theta + 1.0).sqrt());
-                let c = 1.0 / (t * t + 1.0).sqrt();
-                let s = t * c;
-                for row in &mut a {
-                    let aip = row[p];
-                    let aiq = row[q];
-                    row[p] = c * aip - s * aiq;
-                    row[q] = s * aip + c * aiq;
-                }
-                let (before_q, from_q) = a.split_at_mut(q);
-                for (api, aqi) in before_q[p].iter_mut().zip(&mut from_q[0]) {
-                    let old_p = *api;
-                    let old_q = *aqi;
-                    *api = c * old_p - s * old_q;
-                    *aqi = s * old_p + c * old_q;
-                }
-                for row in &mut v {
-                    let vip = row[p];
-                    let viq = row[q];
-                    row[p] = c * vip - s * viq;
-                    row[q] = s * vip + c * viq;
-                }
-            }
-        }
-    }
-    ([a[0][0], a[1][1], a[2][2], a[3][3]], v)
 }
 
 /// Pack a 3N Cartesian from `n` atom xyz rows.
@@ -1010,6 +919,35 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    /// A chain with a bend of 1e-6 of its length leaves the turn about its
+    /// axis to the rounding of the F-matrix. The value keeps the rotation
+    /// closest to the identity there, and the gradient belongs to that
+    /// choice. A value that follows the turn has a derivative of about one
+    /// over the bend.
+    #[test]
+    fn the_gradient_next_to_a_straight_chain_belongs_to_the_value() {
+        let bend = 1e-6;
+        let chain = [
+            [-1.5, bend, 0.0],
+            [-0.5, -bend, 0.0],
+            [0.5, -bend, 0.0],
+            [1.5, bend, 0.0],
+        ];
+        let refpos = Array2::from_shape_fn((4, 3), |(i, d)| chain[i][d]);
+        let x = pack_cart(&chain.map(|p| rot_z(p, 0.3)));
+        for axis in [CartAxis::X, CartAxis::Y, CartAxis::Z] {
+            let turn = Rotation::new(vec![0, 1, 2, 3], axis, refpos.clone()).unwrap();
+            let gradient = turn.gradient(x.view()).unwrap();
+            let differences = fd_grad(|x| turn.value(x).unwrap(), &x, 1e-7);
+            for (slot, (got, want)) in gradient.iter().zip(&differences).enumerate() {
+                assert!(
+                    (got - want).abs() < 1e-7,
+                    "{axis:?}, coordinate {slot}: {got} against {want}"
+                );
             }
         }
     }
