@@ -133,6 +133,14 @@ opt-level = 3
 [profile.dev.package.linkcell]
 opt-level = 3
 
+# Without a debug level of its own, a crate that a build script needs takes
+# the one of the tests as soon as the tests need that crate too. cbindgen in
+# the build script of eindir-core shares crates with criterion, so
+# `cargo test` would build eindir-core and rgmin a second time, and the
+# doctests that pass a type of rgmin to this crate would not compile.
+[profile.dev.build-override]
+debug = false
+
 # cargo test inherits dev and would compile this crate at opt-level 0.
 # colour_block_strong_scaling_on_vacancy_cells recovers a 10975-atom
 # vacancy and a 97555-atom vacancy, five times at each thread count.
