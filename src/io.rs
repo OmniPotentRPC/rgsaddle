@@ -8,8 +8,8 @@
 //! the in-memory wipe of FIRE, L-BFGS, and the climbing baseline.
 //!
 //! The `chemfiles` feature is readcon-core's chemfiles import.
-//! `store_band` is the corpus append. It stays behind the `readcon-db`
-//! cfg until that crate pins readcon-core 0.17.1.
+//! `store_band` is the corpus append of the `readcon-db` feature. The
+//! corpus and this module use one readcon-core.
 
 use std::path::Path;
 
@@ -20,6 +20,12 @@ use readcon_core::writer::ConFrameWriter;
 
 use crate::error::SaddleError;
 use crate::mic::Cell;
+
+/// The major CON version of every frame this module writes.
+///
+/// readcon-core writes CON 4 by default. A reader that predates it refuses
+/// such a file, and these frames hold nothing that needs the newer version.
+const CON_VERSION: u32 = 3;
 
 /// One CON frame as a 3N Cartesian, per-atom masses, and a linkcell box.
 ///
@@ -437,6 +443,7 @@ fn build_frame(
     };
 
     let mut builder = ConFrameBuilder::new(lengths, angles);
+    builder.spec_version(CON_VERSION);
     builder.prebox_header("rgsaddle");
     for (i, symbol) in species.symbols.iter().enumerate() {
         builder.add_atom(
@@ -463,7 +470,7 @@ fn build_frame(
     }
     let mut frame = builder.build().map_err(io_error)?;
     if let Some(rows) = lattice {
-        frame.header.set_lattice_vectors(rows);
+        frame.header.set_lattice_vectors(rows).map_err(io_error)?;
     }
     Ok(frame)
 }

@@ -3212,10 +3212,11 @@ impl MinModeSession {
     /// Phys. 128, 014106 (2008), doi:10.1063/1.2815812, use for the
     /// dimer rotation, with the Barzilai-Borwein length when the last
     /// perpendicular secant is positive and `1/|λ|` otherwise. The
-    /// coefficient is `rgmin::Conjugacy::PolakRibierePlus`; the step
-    /// stays here, because the reflected force has no energy a line
-    /// search of rgmin could test. The atom cap is the trust radius. A
-    /// step that raises the energy is halved, up to four times.
+    /// coefficient is `rgmin::Conjugacy::PolakRibierePlus` and the length
+    /// `rgmin::bb1_length`; the step stays here, because the reflected
+    /// force has no energy a line search of rgmin could test. The atom
+    /// cap is the trust radius. A step that raises the energy is halved,
+    /// up to four times.
     fn translate_cg<S: PointSurface>(
         &mut self,
         counted: &Counted<'_, S>,
@@ -3272,9 +3273,7 @@ impl MinModeSession {
         let mut g_new = arrived.clone();
         perp_in_place(&mut g_new, mode);
         let secant = &g_new - &g_perp;
-        let sy = step_perp.dot(&secant);
-        let ss = step_perp.dot(&step_perp);
-        self.cg_alpha = (sy > 1e-12 && ss > 0.0).then_some(ss / sy);
+        self.cg_alpha = rgmin::bb1_length(step_perp.view(), secant.view());
         self.cg_prev_perp = Some(g_new);
         self.cg_dir = Some(direction);
         Ok((
@@ -5159,6 +5158,28 @@ mod tests {
         assert_eq!(report.status, super::MinModeStatus::Converged, "{report:?}");
         assert!(session.position()[0].abs() < 1e-2, "{}", session.position());
         assert!(session.position()[1].abs() < 1e-2, "{}", session.position());
+    }
+
+    /// The curvatures across the mode are 80 and 2. Only the length that
+    /// the last move measured serves both, and close to the saddle the
+    /// product of that move and its change of gradient is tiny.
+    #[test]
+    fn cg_translate_measures_its_length_close_to_the_saddle() {
+        for unit in [1.0, 1e-6] {
+            let config = MinModeConfig::default()
+                .with_force_tol(1e-3 * unit)
+                .with_max_move(0.2 * unit)
+                .with_rotation_angle_tol(0.0);
+            let start = array![0.002, 0.15, 0.1] * unit;
+            let mut session = MinModeSession::new(config, start, array![1.0, 0.0, 0.0]).unwrap();
+            session.set_cg_translate(true);
+            let report = session.run(&StiffWell, 40).unwrap();
+            assert_eq!(
+                report.status,
+                super::MinModeStatus::Converged,
+                "{unit:e}: {report:?}"
+            );
+        }
     }
 
     #[test]

@@ -1,1 +1,0 @@
-=IdppConfig::weight= selects the distance that weighs a pair of an IDPP image: =IdppWeight::Current=, the default and the objective of Smidstrup et al., or =IdppWeight::Interpolated=, the pair term of the linear synchronous transit of Halgren and Lipscomb.

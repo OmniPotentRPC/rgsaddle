@@ -1,6 +1,0 @@
-The trust-region band (=RtrConfig=, =RGSADDLE_METHOD_RTR=) gets on where the redistribution at equal arc length runs against the perpendicular force.
-The radius shortens the increment of a step but not the redistribution, so on an unevenly spaced band every trial could be rejected until the radius was zero, and the session went on reporting a running band.
-Once the radius is under =fd_step=, a step takes the share of the redistribution with the largest model decrease.
-A band without a perpendicular force takes the redistribution alone, where it used to stay unevenly spaced.
-A radius under the spacing of the coordinates is =SaddleError::Stalled= (=RGSADDLE_STALLED=).
-The step after a rejection finds all products and the rejected trial again, so no band reaches the surface twice.

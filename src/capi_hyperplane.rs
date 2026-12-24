@@ -4,13 +4,15 @@
 //! integrates over lambda. Both see their own ABI version: the callback of
 //! the host runs behind one of this library.
 
-use std::ffi::{CString, c_char, c_void};
+use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
-use std::sync::OnceLock;
 
 use crate::capi::rgflux::{ForRgflux, OWN_VERSION, Sampler, forward, loaded};
 use crate::capi::{RGSADDLE_NULL_SURFACE, RgsaddleVersion};
-use crate::projector::THERMODYNAMIC_DERIVATIVE;
+
+/// [`THERMODYNAMIC_DERIVATIVE`](crate::projector::THERMODYNAMIC_DERIVATIVE)
+/// with the terminating NUL.
+const DERIVATIVE_NAME: &CStr = c"potential.full_minus_harmonic";
 
 /// One callback sampling request.
 #[repr(C)]
@@ -165,11 +167,7 @@ pub extern "C" fn rgsaddle_hyperplane_sampler_create(
 /// Stable observable name for `V_full - V_harmonic`.
 #[unsafe(no_mangle)]
 pub extern "C" fn rgsaddle_thermodynamic_derivative_observable() -> *const c_char {
-    static POINTER: OnceLock<CString> = OnceLock::new();
-    let name = POINTER.get_or_init(|| {
-        CString::new(THERMODYNAMIC_DERIVATIVE).expect("thermodynamic derivative name")
-    });
-    name.as_ptr()
+    DERIVATIVE_NAME.as_ptr()
 }
 
 /// Free a callback sampler. Null is accepted.
@@ -234,12 +232,12 @@ pub unsafe extern "C" fn rgsaddle_hyperplane_thermodynamic_integration(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::projector::THERMODYNAMIC_DERIVATIVE;
 
     #[test]
     fn thermodynamic_derivative_observable_is_stable() {
         // SAFETY: returns a process-static NUL-terminated string.
-        let name =
-            unsafe { std::ffi::CStr::from_ptr(rgsaddle_thermodynamic_derivative_observable()) };
+        let name = unsafe { CStr::from_ptr(rgsaddle_thermodynamic_derivative_observable()) };
         assert_eq!(name.to_str().unwrap(), THERMODYNAMIC_DERIVATIVE);
     }
 }

@@ -1,1 +1,0 @@
-The lock file, which the wheels are built from, names =serde_json= 1.0.157, =url= 2.5.9 and =zstd= 0.13.6; the versions before them have security advisories.

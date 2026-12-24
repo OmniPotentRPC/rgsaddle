@@ -1,2 +1,0 @@
-The band in descriptor space has a C++ class, =rgsaddle::DescriptorBand= in =rgsaddle/session.hpp=, and a Fortran module of its own, =rgsaddle_descriptor=.
-A program that uses the Fortran module links against a library built with the features =capi= and =descriptor=; programs on the module =rgsaddle= still need =capi= alone.

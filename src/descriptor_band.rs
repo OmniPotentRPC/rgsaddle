@@ -1243,7 +1243,9 @@ impl DescriptorBandState {
                     broken_rotation: [false; 3],
                 };
                 if let Some(slice) = tau_int.as_slice_mut() {
-                    rigid_ws.project(slice, &req);
+                    rigid_ws
+                        .project(slice, &req)
+                        .map_err(|e| SaddleError::Invalid(e.to_string()))?;
                 }
             }
             let tau_int_norm = safe_norm(tau_int.view());

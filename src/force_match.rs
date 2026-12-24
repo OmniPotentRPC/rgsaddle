@@ -1,6 +1,11 @@
 //! Sella `force_match.pyx`: pair force-field seed Hessian, in Rust.
 //!
-//! Linear coefficients are least-squares against the Cartesian force.
+//! Linear coefficients are least-squares against the Cartesian force, the
+//! force matching of Ercolessi and Adams, Europhys. Lett. 26, 583 (1994),
+//! doi:10.1209/0295-5075/26/8/005. Each value of the nonlinear parameters
+//! has its own linear fit, so the search sees only the nonlinear ones
+//! (Golub and Pereyra, SIAM J. Numer. Anal. 10, 413 (1973),
+//! doi:10.1137/0710036).
 //! Nonlinear `rho` / `r0` follow Sella: joint `brute` (`Ns=10` when
 //! `nnonlin < 5`) then L-BFGS-B with `dFnonlin`, which is
 //! [`rgmin::Lbfgs::minimize_box`] (Byrd, Lu, Nocedal and Zhu, SIAM J. Sci.
@@ -20,8 +25,8 @@
 //!
 //! The matcher is a port of Sella's `force_match.pyx` (Sella is described by
 //! Hermes, Sargsyan, Najm, and Zádor, J. Chem. Theory Comput. 18, 6974
-//! (2022), doi:10.1021/acs.jctc.2c00395). The paper does not describe the
-//! force-matching seed, so no separate reference exists for it.
+//! (2022), doi:10.1021/acs.jctc.2c00395). That paper does not describe the
+//! force-matching seed; the references above are those of its parts.
 
 use ndarray::{Array1, Array2, Array3, ArrayView1};
 use rgmin::vecops::{axpy, dot, nrm2};

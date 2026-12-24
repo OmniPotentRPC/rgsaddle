@@ -73,6 +73,7 @@ pub mod descriptor_band;
 #[cfg(feature = "descriptor-core")]
 pub mod descriptor_ocineb;
 pub mod direction_cover;
+pub mod edge;
 pub mod elastic_dipole;
 pub mod error;
 pub mod geodesic;
@@ -116,7 +117,6 @@ mod differential;
 
 mod dimer;
 pub mod spline;
-mod sqnm;
 pub mod stats;
 pub use arc_path::{ArcPath, PathFrame, PathGeometry};
 pub use art::{
@@ -143,6 +143,11 @@ pub use direction_cover::{
     ArmFailure, ArmId, ArmOutcome, ArmPolicy, ArmRecord, ArmSuggestion, ArmTrial, AtomCoverage,
     CoverBudget, CoverageReport, DirectionCover, DirectionCoverConfig, ProductState, SaddleEntry,
     covering_radius_s2, sphere_cover,
+};
+pub use edge::{
+    ChargedEvaluations, DEFAULT_PATH_STEPS, EDGE_FORMAT, EdgeFailure, EdgeRecord, EdgeRequest,
+    EdgeStage, EdgeStart, EdgeStatus, EndRole, KnownMinimum, ReactionCoordinate,
+    default_same_minimum, edge, edge_with_quench,
 };
 pub use elastic::{
     ElasticMultipole, LocalField, Octupole, Quadrupole, StrainGradient, quadrupole_energy,
