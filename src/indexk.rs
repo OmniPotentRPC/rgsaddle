@@ -418,6 +418,16 @@ struct BlockSession {
     force_gate: ForceGate,
 }
 
+/// Rgmin keeps the historical opening step of 1, for any configured
+/// time step. Another schedule opens at [`MinModeConfig::time_step`].
+fn fire_opening_step(search: &MinModeConfig) -> f64 {
+    if search.fire_variant == rgmin::FireVariant::Rgmin {
+        1.0
+    } else {
+        search.time_step
+    }
+}
+
 impl IndexKSession {
     /// `modes` is an optional warm start, shape `(n, k)`, and may be
     /// omitted. A missing block is the first `k` coordinate axes.
@@ -451,14 +461,7 @@ impl IndexKSession {
         crate::band::check_fire_variant(&config.search.method, config.search.fire_variant)?;
         let negative_tol = config.negative_tol;
         let n = x.len();
-        // Rgmin keeps the historical opening step of 1, for any
-        // configured time step. Another schedule opens at
-        // MinModeConfig::time_step.
-        let opening = if config.search.fire_variant == rgmin::FireVariant::Rgmin {
-            1.0
-        } else {
-            config.search.time_step
-        };
+        let opening = fire_opening_step(&config.search);
         let solver = build_solver(
             &config.search.method,
             n,
@@ -812,7 +815,7 @@ impl BlockSession {
             &self.config.search.method,
             n,
             self.config.search.max_move,
-            1.0,
+            fire_opening_step(&self.config.search),
             false,
             true,
             self.config.search.fire_variant,

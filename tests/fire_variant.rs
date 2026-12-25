@@ -646,13 +646,32 @@ impl PointSurface for Hill {
     }
 }
 
-fn index_k_at(variant: FireVariant, time_step: f64) -> Vec<u64> {
-    let search = MinModeConfig::default()
+fn index_k_search(variant: FireVariant, time_step: f64) -> MinModeConfig {
+    MinModeConfig::default()
         .with_saddle_check(None::<SaddleIndexCheck>)
         .with_time_step(time_step)
-        .with_fire_variant(variant);
-    let mut session =
-        IndexKSession::new(IndexKConfig::new(2, search), array![0.4, 0.3, 0.0], None).unwrap();
+        .with_fire_variant(variant)
+}
+
+fn index_k_at(variant: FireVariant, time_step: f64) -> Vec<u64> {
+    let mut session = IndexKSession::new(
+        IndexKConfig::new(2, index_k_search(variant, time_step)),
+        array![0.4, 0.3, 0.0],
+        None,
+    )
+    .unwrap();
+    session.step(&Hill).unwrap();
+    bits_1(session.position())
+}
+
+fn index_k_after_move(variant: FireVariant, time_step: f64) -> Vec<u64> {
+    let mut session = IndexKSession::new(
+        IndexKConfig::new(2, index_k_search(variant, time_step)),
+        array![0.2, 0.2, 0.0],
+        None,
+    )
+    .unwrap();
+    session.set_position(array![0.4, 0.3, 0.0], None).unwrap();
     session.step(&Hill).unwrap();
     bits_1(session.position())
 }
@@ -727,4 +746,18 @@ fn index_k_keeps_the_rgmin_opening_step_and_passes_another() {
     let published = index_k_at(FireVariant::Guenole2020, 1.0);
     let opened = index_k_at(FireVariant::Guenole2020, 0.25);
     assert_ne!(published, opened);
+}
+
+#[test]
+fn index_k_rebuilds_a_moved_block_with_the_same_opening_step() {
+    let historical = index_k_after_move(FireVariant::Rgmin, 1.0);
+    let shifted = index_k_after_move(FireVariant::Rgmin, 0.25);
+    assert_eq!(historical, shifted);
+    assert_eq!(historical, index_k_at(FireVariant::Rgmin, 0.25));
+
+    let published = index_k_after_move(FireVariant::Guenole2020, 1.0);
+    let opened = index_k_after_move(FireVariant::Guenole2020, 0.25);
+    assert_ne!(published, opened);
+    assert_eq!(published, index_k_at(FireVariant::Guenole2020, 1.0));
+    assert_eq!(opened, index_k_at(FireVariant::Guenole2020, 0.25));
 }
