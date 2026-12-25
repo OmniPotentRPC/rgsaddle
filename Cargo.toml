@@ -76,8 +76,8 @@ zerocopy = { version = "0.8", features = ["derive"] }
 # linkcell and this crate share one minimage, so the two move together.
 # Only the Rust API of both is used. Without default features neither
 # exports its C functions from this library.
-linkcell = { version = "0.8.7", default-features = false }
-minimage = { version = "0.3.5", default-features = false }
+linkcell = { version = "0.8.9", default-features = false }
+minimage = { version = "0.3.6", default-features = false }
 proptest = { version = "1.6", optional = true }
 rug = { version = "1.27", optional = true }
 # The reproduction harness constructs rgpot-core's generated schema, whose
