@@ -270,8 +270,10 @@ eOn fails a process search when the Hessian it builds at the saddle for the pref
 ~BandConfig::saddle_check~ holds a ~SaddleIndexCheck~, on by default, and certifies the climbing image of a converged band.
 The check estimates the lowest curvatures there by block Lanczos on forward-difference Hessian actions of displacement ~dr~ (1e-3), one image evaluation each, on the free coordinates: fixed atoms, the rigid translations the band drops and, without a cell, the rotations are left out.
 One action costs one gradient, as a dimer rotation with an extrapolated gradient does (Heyden, Bell, and Keil, J. Chem. Phys. 123, 224101 (2005), doi:10.1063/1.2104507; Kästner and Sherwood, J. Chem. Phys. 128, 014106 (2008), doi:10.1063/1.2815812) and as a step of the Lanczos estimate of Olsen, Kroes, Henkelman, Arnaldsson, and Jónsson, J. Chem. Phys. 121, 9776 (2004), doi:10.1063/1.1809574.
-The Krylov space starts from ~block~ (2) vectors, the band tangent or the refinement's mode and pseudo-random ones from ~seed~, so a mode that a symmetric band never sees still enters it.
-Each expansion adds the residuals of the lowest Ritz pairs, reorthogonalized in full, until the ~lowest~ (4) lowest curvatures and the first non-negative one past every negative one meet the Ritz residual ~residual_tol~ (1e-2), the space fills the free coordinates, or ~max_actions~ (100) run out.
+The Krylov space starts from the band tangent or the refinement's mode and from pseudo-random vectors from ~seed~, ~block~ (2) in all and one of them pseudo-random at least, so a mode that a symmetric band never sees still enters it.
+Each expansion adds the residuals of the lowest Ritz pairs, reorthogonalized in full, until the ~lowest~ (4) lowest curvatures and the first non-negative one past every negative one meet the Ritz residual ~residual_tol~ (1e-2) and the count is certain, the space fills the free coordinates, or ~max_actions~ (100) run out.
+The count is certain when no residual reaches from a curvature that decides it to the threshold and a further negative mode would have to be all but orthogonal to the start vectors (=explanation=).
+When ~max_actions~ runs out first, ~converged~ is false and ~index~ is a lower bound: raise ~max_actions~ to settle it.
 The Ritz values are those of the symmetrized finite-difference Hessian on the space, so by Cauchy interlacing the count of those under ~-negative_tol~ (1e-3) never exceeds that operator's index.
 A curvature that decides the count, every negative one and the first that is not, is measured again with a central difference where the error of the forward one could change its side of the threshold, two evaluations each (=explanation=).
 
@@ -294,11 +296,11 @@ On the slab of =tests/band_fixed_atoms.rs= the band and its start map onto thems
 At ~force_tol~ 1e-4 FIRE with and without the refinement, L-BFGS, and FIRE and ODE12r with the exponential metric stop at -50.6503755.
 A central-difference Hessian on the 84 free coordinates there has the eigenvalues -1.3788, -0.1643 and -0.0592, then 0.0379.
 The lowest is even under the mirror and carries the hop; the other two are odd, so the symmetric band never feels them, and 82% and 62% of their weight sits on the top substrate layer.
-At ~force_tol~ 1e-3 the check reports index 3 for FIRE, L-BFGS, quick-min, ODE12r and the trust-region band in 64 to 68 image evaluations, with the curvatures -1.3766, -0.1644, -0.0596 and 0.0376 for FIRE, which takes 145 force rows with the check and 77 without it.
-With the escape, FIRE at ~force_tol~ 1e-4 pushes once and converges at -50.6761677108, index 1, curvature -0.9133, the image 0.559 Å off the mirror.
-It takes 273 force rows: the 158 of the run without the escape, 5 for the push, 36 for the climb and 74 for the second certificate.
-ODE12r with the exponential metric reaches -50.6761677123 the same way in 223 rows.
-At ~force_tol~ 1e-3 the escape reaches the first-order saddle from FIRE, L-BFGS, quick-min, ODE12r, the trust-region band, FIRE with the metric and plain CI-NEB, in 210 to 517 force rows.
+At ~force_tol~ 1e-3 the check reports index 3 for FIRE, L-BFGS, quick-min, ODE12r and the trust-region band in 76 to 80 image evaluations, with the curvatures -1.3766, -0.1644, -0.0596 and 0.0376 for FIRE, which takes 157 force rows with the check and 77 without it.
+With the escape, FIRE at ~force_tol~ 1e-4 pushes once and converges at -50.6761677246, index 1, curvature -0.9133, the image 0.559 Å off the mirror.
+It takes 288 force rows: the 172 of the run without the escape, 5 for the push, 37 for the climb and 74 for the second certificate.
+ODE12r with the exponential metric reaches -50.6761677255 the same way in 244 rows.
+At ~force_tol~ 1e-3 the escape reaches the first-order saddle from FIRE, L-BFGS, quick-min, ODE12r, the trust-region band, FIRE with the metric and plain CI-NEB, in 221 to 534 force rows.
 
 * Image threads and repeated evaluations
 ~BandSession::set_image_threads(threads)~ evaluates the band on a pool

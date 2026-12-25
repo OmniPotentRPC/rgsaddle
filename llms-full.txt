@@ -277,8 +277,8 @@ The table below lists the main types.
 | `ZoomConfig`                   | The nudged elastic band (NEB) zoom, Zoom-NEB, on `BandConfig::zoom`. Non-exhaustive, off unless set. Recommended settings for a band that opts in are the defaults: `alpha` 0.5, `offset` 1, `stability` 5, cubic placement, and `after` 0. An `after` of 0 zooms once the largest per-image force, measured by the session's convergence norm, is below twice `force_tol`. The window always reaches both neighbours of the climbing image. The min-mode refinement waits for the zoom decision. Plain climbing image NEB (CI-NEB) on the 51 benchmark pairs of the 38-atom Lennard-Jones cluster (LJ38) converged 20 pairs with the zoom on and 21 without it. It used more force calls on 10 of the 17 pairs that converged both ways. With the default min-mode refinement on, one LJ38 pair ran to the 250000 call cap. On Müller-Brown at 13 images with FIRE and `max_move` 0.05, plain CI-NEB took 30593 force calls with the zoom and 31308 without it. With L-BFGS of memory 100 and climbing from half the first force, the zoom does not help on Müller-Brown: the band took 6503 force calls with it and 3280 without it. The zoom is an opt-in, not a general default. |
 | `BandSurface`                  | Host potential on a band (energies + gradients per image)                                                          |
 | `BandReport`                   | `status`, `max_force`, `ci_index`, `iteration`, `surface_rows`, `curvature` (refinement steps only), `saddle_index` (converged steps) |
-| `SaddleIndexCheck`             | The saddle-index check of a converged band, min-mode or OCI-NEB search, on `BandConfig::saddle_check` and `MinModeConfig::saddle_check`, on by default. Non-exhaustive. Block 2, lowest 4, residual 1e-2, curvature threshold -1e-3, 100 forward actions of 1e-3, with a central one where the forward error leaves the count in doubt. `escape` takes a `SaddleEscape` (push 0.1, two attempts) |
-| `SaddleIndex`                  | `index`, ascending `curvatures` and their `residuals`, `converged`, `evaluations`. `saddle_index` certifies one point on a `PointSurface` |
+| `SaddleIndexCheck`             | The saddle-index check of a converged band, min-mode or OCI-NEB search, on `BandConfig::saddle_check` and `MinModeConfig::saddle_check`, on by default. Non-exhaustive. Block 2, lowest 4, residual 1e-2, curvature threshold -1e-3, at most 100 forward actions of 1e-3, with a central one where the forward error leaves the count in doubt. `escape` takes a `SaddleEscape` (push 0.1, two attempts) |
+| `SaddleIndex`                  | `index`, ascending `curvatures` and their `residuals`, `converged` (the count is certain; false leaves `index` a lower bound), `evaluations`. `saddle_index` certifies one point on a `PointSurface` |
 | `MinModeSession`               | Dimer or Lanczos lowest-mode search, same stepping contract; `set_position`, `set_mode`, `estimate_mode` for reuse; `set_torque_window` sets the dimer and Lanczos torque window apart from `rotation_tol`; `set_rotation_stop_length` turns on the curvature-aware rotation stop; `set_artn` enables or disables the ART nouveau protocol |
 | `SoftModeDirectionPlan`        | Soft-mode-subspace-first direction seeding (`soft_mode_then_full_directions`, `spectral_gap_rank`). Recovers a sparse Hessian at a minimum, selects the soft-subspace rank `k` from the largest spectral gap, and emits `2 * phase_count` unit directions |
 | `ModeSweepDirectionPlan`       | Deterministic soft-to-stiff Hessian-mode sweep (`hessian_mode_sweep_directions`, `mode_sweep_schedule`). Recovers the Hessian by central differences, diagonalizes it in full, and emits one carrier-weighted, optionally localized unit direction for every non-rigid mode. `minimum_squared_mode_weight` is the proven overlap floor. `mode_sweep_schedule` picks a stratified list of band positions. Non-exhaustive |
@@ -788,9 +788,18 @@ Here both converge where the force vanishes and the curvature along that mode is
 That holds at a saddle of any index whose other negative modes the force never excites, as on a band that keeps a symmetry of its start.
 The index-1 saddle that Gould, Ortner, and Packwood, Math. Comp. 85, 2939 (2016), doi:10.1090/mcom/3096, analyse is positive definite off its one negative mode, and eOn fails a process search whose prefactor Hessian at the saddle has any other count.
 The check counts the negative curvatures at the converged point without a full Hessian.
-Block Lanczos with full reorthogonalization grows a Krylov space from the search's mode and pseudo-random vectors, one finite-difference action per vector, and stops once the lowest few Ritz pairs and the first non-negative one past the negatives meet a residual.
+Block Lanczos with full reorthogonalization grows a Krylov space from the search's mode and pseudo-random vectors, one finite-difference action per vector, until the lowest few Ritz pairs and the first non-negative one past the negatives meet a residual and the count is certain.
 The Ritz values bound the eigenvalues of the symmetrized operator from above, one by one, so the count of negative Ritz values never exceeds its index.
-A small residual puts each listed Ritz value within that residual of an eigenvalue; the pseudo-random start makes a missed lower eigenvalue unlikely, not impossible.
+A Ritz value lies within its residual of an eigenvalue.
+A curvature that decides the count is refined until that interval leaves out the threshold.
+Small residuals alone do not show that no lower eigenvalue is missing: a soft negative mode that hardly overlaps the start vectors shows up late.
+For an eigenvector \(x\) of curvature \(\mu\) and a Ritz pair \((\theta_i, u_i)\) with residual \(r_i\), \(x \cdot u_i = x \cdot r_i / (\mu - \theta_i)\), since the Hessian is symmetric.
+A start vector \(v\) in the space therefore has \(x \cdot v = x \cdot w\) with \(w = \sum_i (u_i \cdot v)\, r_i / (\mu - \theta_i)\), and \(|w|\) bounds the overlap of a mode that is still unseen.
+The search goes on along \(w\) until fewer than 1 in 100 random starts would have so small an overlap.
+This is the certificate by the start vector of van Dorsselaer, Hochstenbach, and van der Vorst, SIAM J. Matrix Anal. Appl. 22, 837 (2001), doi:10.1137/S0895479800366859, written with the residuals; the density of the overlap comes from the cube sections of Ball, Proc. Amer. Math. Soc. 97, 465 (1986), doi:10.1090/S0002-9939-1986-0840631-0.
+It takes no Hessian action of its own, and finite differences make it approximate.
+A negative curvature that turns up as often as the start vectors can show it may have more copies, so the space then gets one more random vector.
+When `max_actions` runs out first, `converged` is false and the index is a lower bound.
 The random vectors matter: a space grown from a symmetric mode alone stays symmetric and never sees the modes that break the symmetry.
 A forward difference of displacement `dr` along a unit vector \(v\) is off by \(\tfrac{1}{2}\,dr\,T[v, v]\), with \(T\) the third derivative, so a flat mode can come out negative and a shallow negative one positive.
 Every negative curvature and the first non-negative one decide the count.
@@ -798,7 +807,7 @@ Each of them is measured again with a central difference, two gradients, when it
 At the defaults that is 1 eV/Å^2, the error that a third derivative of 2000 eV/Å^3 leaves; a triple bond reaches a quarter of it where its curvature passes zero.
 The space then grows by central differences, until the pairs meet their residual again.
 A negative mode that the error lifts above the first non-negative curvature stays unseen; central differences throughout, or a surface with its own Hessian action, have no error of first order.
-On the 84 free coordinates of the slab in `howto/band`, the certificate of the index-3 point takes 62 to 68 gradients with three curvatures measured again, and that of the index-1 saddle 72 to 76 with two, where a central-difference Hessian takes 168.
+On the 84 free coordinates of the slab in `howto/band`, the certificate of the index-3 point takes 76 to 83 gradients with three curvatures measured again, and that of the index-1 saddle 72 to 80 with two, where a central-difference Hessian takes 168.
 The escape follows Yin, Wang, Chen, Zhang, and Zhang, Phys. Rev. Lett. 124, 090601 (2020), doi:10.1103/PhysRevLett.124.090601: from an index-k saddle, a push along unstable directions leads to saddles of lower index, and the restarted search maximizes along the kept mode only, the index-1 case of Yin, Zhang, and Zhang, SIAM J. Sci. Comput. 41, A3576 (2019), doi:10.1137/19M1253356.
 
 ## Steppers
@@ -1377,8 +1386,10 @@ eOn fails a process search when the Hessian it builds at the saddle for the pref
 `BandConfig::saddle_check` holds a `SaddleIndexCheck`, on by default, and certifies the climbing image of a converged band.
 The check estimates the lowest curvatures there by block Lanczos on forward-difference Hessian actions of displacement `dr` (1e-3), one image evaluation each, on the free coordinates: fixed atoms, the rigid translations the band drops and, without a cell, the rotations are left out.
 One action costs one gradient, as a dimer rotation with an extrapolated gradient does (Heyden, Bell, and Keil, J. Chem. Phys. 123, 224101 (2005), doi:10.1063/1.2104507; Kästner and Sherwood, J. Chem. Phys. 128, 014106 (2008), doi:10.1063/1.2815812) and as a step of the Lanczos estimate of Olsen, Kroes, Henkelman, Arnaldsson, and Jónsson, J. Chem. Phys. 121, 9776 (2004), doi:10.1063/1.1809574.
-The Krylov space starts from `block` (2) vectors, the band tangent or the refinement's mode and pseudo-random ones from `seed`, so a mode that a symmetric band never sees still enters it.
-Each expansion adds the residuals of the lowest Ritz pairs, reorthogonalized in full, until the `lowest` (4) lowest curvatures and the first non-negative one past every negative one meet the Ritz residual `residual_tol` (1e-2), the space fills the free coordinates, or `max_actions` (100) run out.
+The Krylov space starts from the band tangent or the refinement's mode and from pseudo-random vectors from `seed`, `block` (2) in all and one of them pseudo-random at least, so a mode that a symmetric band never sees still enters it.
+Each expansion adds the residuals of the lowest Ritz pairs, reorthogonalized in full, until the `lowest` (4) lowest curvatures and the first non-negative one past every negative one meet the Ritz residual `residual_tol` (1e-2) and the count is certain, the space fills the free coordinates, or `max_actions` (100) run out.
+The count is certain when no residual reaches from a curvature that decides it to the threshold and a further negative mode would have to be all but orthogonal to the start vectors (`explanation`).
+When `max_actions` runs out first, `converged` is false and `index` is a lower bound: raise `max_actions` to settle it.
 The Ritz values are those of the symmetrized finite-difference Hessian on the space, so by Cauchy interlacing the count of those under `-negative_tol` (1e-3) never exceeds that operator's index.
 A curvature that decides the count, every negative one and the first that is not, is measured again with a central difference where the error of the forward one could change its side of the threshold, two evaluations each (`explanation`).
 
@@ -1401,11 +1412,11 @@ On the slab of `tests/band_fixed_atoms.rs` the band and its start map onto thems
 At `force_tol` 1e-4 FIRE with and without the refinement, L-BFGS, and FIRE and ODE12r with the exponential metric stop at -50.6503755.
 A central-difference Hessian on the 84 free coordinates there has the eigenvalues -1.3788, -0.1643 and -0.0592, then 0.0379.
 The lowest is even under the mirror and carries the hop; the other two are odd, so the symmetric band never feels them, and 82% and 62% of their weight sits on the top substrate layer.
-At `force_tol` 1e-3 the check reports index 3 for FIRE, L-BFGS, quick-min, ODE12r and the trust-region band in 64 to 68 image evaluations, with the curvatures -1.3766, -0.1644, -0.0596 and 0.0376 for FIRE, which takes 145 force rows with the check and 77 without it.
-With the escape, FIRE at `force_tol` 1e-4 pushes once and converges at -50.6761677108, index 1, curvature -0.9133, the image 0.559 Å off the mirror.
-It takes 273 force rows: the 158 of the run without the escape, 5 for the push, 36 for the climb and 74 for the second certificate.
-ODE12r with the exponential metric reaches -50.6761677123 the same way in 223 rows.
-At `force_tol` 1e-3 the escape reaches the first-order saddle from FIRE, L-BFGS, quick-min, ODE12r, the trust-region band, FIRE with the metric and plain CI-NEB, in 210 to 517 force rows.
+At `force_tol` 1e-3 the check reports index 3 for FIRE, L-BFGS, quick-min, ODE12r and the trust-region band in 76 to 80 image evaluations, with the curvatures -1.3766, -0.1644, -0.0596 and 0.0376 for FIRE, which takes 157 force rows with the check and 77 without it.
+With the escape, FIRE at `force_tol` 1e-4 pushes once and converges at -50.6761677246, index 1, curvature -0.9133, the image 0.559 Å off the mirror.
+It takes 288 force rows: the 172 of the run without the escape, 5 for the push, 37 for the climb and 74 for the second certificate.
+ODE12r with the exponential metric reaches -50.6761677255 the same way in 244 rows.
+At `force_tol` 1e-3 the escape reaches the first-order saddle from FIRE, L-BFGS, quick-min, ODE12r, the trust-region band, FIRE with the metric and plain CI-NEB, in 221 to 534 force rows.
 
 ## Image threads and repeated evaluations
 `BandSession::set_image_threads(threads)` evaluates the band on a pool
@@ -1883,9 +1894,9 @@ That is the downward search of Yin, Wang, Chen, Zhang, and Zhang, Phys. Rev. Let
 The step that pushes reports `Running` with the index it left; a later attempt pushes twice as far, and after `max_attempts` (2) the session reports the index it has.
 `set_position` to a new point, `reset` and `set_saddle_check` start the attempts again.
 
-On the frozen-layer Morse slab of `tests/band_fixed_atoms.rs`, Lanczos started on the stationary point of index 3 that the symmetric band converges to, with the band tangent as its mode and `force_tol` 1e-4, certifies index 3, pushes once, and converges on the first-order saddle at -50.6761673034 with index 1, in 1415 evaluations, 144 of them for the two certificates and the push.
-At `force_tol` 1e-3 Lanczos stops after two pushes at index 2, at -50.6758189 with the curvatures -1.145 and -0.0078: the force falls under the tolerance on that soft second mode before the search leaves it.
-The dimer takes two pushes as well and stops at index 1, at -50.6760992.
+On the frozen-layer Morse slab of `tests/band_fixed_atoms.rs`, Lanczos started on the stationary point of index 3 that the symmetric band converges to, with the band tangent as its mode and `force_tol` 1e-4, certifies index 3, pushes once, and converges on the first-order saddle at -50.6761673033 with index 1, in 1429 evaluations, 158 of them for the two certificates and the push.
+At `force_tol` 1e-3 Lanczos stops after two pushes at index 2, at -50.6758187 with the curvatures -1.145 and -0.0078: the force falls under the tolerance on that soft second mode before the search leaves it.
+The dimer takes two pushes as well and stops at index 1, at -50.6760969.
 The band's escape, whose climb steps on a quasi-Newton model, reaches the first-order saddle at 1e-3 from the same band (`howto/band`).
 
 ### Sweep every Hessian mode of a minimum
@@ -3669,6 +3680,7 @@ The record has the source of every count in `saddle_hessian` and `end_hessians`.
 
 Where a relaxation leaves a force, the turns of a free structure have a curvature of that force over the distance from the centre.
 A negative one that a turn explains is not counted, and the `sign_bound` of the count is then twice its size.
+A turn whose curvature is more than half that of a negative mode that stays is counted, as one of the two bends of a nearly straight chain is.
 
 `edge_with_quench` takes the relaxation as a function that returns a `StationaryPoint`, for another method or another stop.
 `EdgeRecord::new` builds the record of stages that the caller ran itself.

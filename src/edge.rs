@@ -1308,16 +1308,16 @@ fn certified<S: PointSurface + ?Sized>(
 /// curvature along the rest `u - t` is `theta - (2 u - t) . (w x g)`. A turn
 /// explains `theta` when that rest is not negative.
 ///
-/// The bound is twice the largest curvature that a turn explains, and the
-/// raw count stays when another negative curvature is not beyond it: the two
-/// halves of the bend of a nearly straight structure have almost the same
-/// curvature, and one of them is a turn.
+/// A turn leaves the count when it and every negative curvature closer to
+/// zero is explained, and the next one is more than twice as large. The
+/// bound is twice the largest curvature that leaves. The two halves of the
+/// bend of a nearly straight structure have almost the same curvature, and
+/// one of them is a turn: both stay, and the smaller turns still leave.
 fn without_turns(
     found: &Certificate,
     point: &StationaryPoint,
     negative_tol: f64,
 ) -> Result<(usize, f64), SaddleError> {
-    let raw = (found.index.index, negative_tol);
     let atoms = point.point.len() / 3;
     let mut arms = point.point.clone();
     for axis in 0..3 {
@@ -1329,14 +1329,11 @@ fn without_turns(
     let (moments, axes) = exact_eigh(arms.dot(&arms.t()).view())?;
     let straight = STRAIGHT * moments[2];
 
-    let (mut count, mut closest, mut explained) = (0, f64::NEG_INFINITY, 0.0_f64);
-    for (&theta, mode) in found
-        .index
-        .curvatures
-        .iter()
-        .zip(&found.vectors)
-        .take(raw.0)
-    {
+    let mut kept = (found.index.index, negative_tol);
+    let curvatures = &found.index.curvatures;
+    // Ascending, so the last negative curvature is the closest to zero.
+    for i in (0..found.index.index).rev() {
+        let (theta, mode) = (curvatures[i], &found.vectors[i]);
         let mut spin = Array1::zeros(3);
         for (&moment, axis) in moments.iter().zip(axes.columns()) {
             if moment > straight {
@@ -1346,18 +1343,14 @@ fn without_turns(
         let turn = spin.dot(&arms);
         let rest = theta - (2.0 * mode - turn).dot(&spin.dot(&pulls));
         if rest < -negative_tol {
-            count += 1;
-            closest = closest.max(theta);
-        } else {
-            explained = explained.max(-theta);
+            break;
+        }
+        let sign_bound = negative_tol.max(-2.0 * theta);
+        if i == 0 || curvatures[i - 1] < -sign_bound {
+            kept = (i, sign_bound);
         }
     }
-    let sign_bound = negative_tol.max(2.0 * explained);
-    Ok(if closest < -sign_bound {
-        (count, sign_bound)
-    } else {
-        raw
-    })
+    Ok(kept)
 }
 
 /// `e x v` for every atom of `v`, one row for each axis `e`.

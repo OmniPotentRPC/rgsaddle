@@ -45,7 +45,8 @@ pub struct RgsaddleSaddleIndex {
     pub certified: i32,
     /// Curvatures under `-negative_tol`.
     pub index: i32,
-    /// Every resolved pair met the residual, or the space filled.
+    /// The index is settled. 0 when `max_actions` ran out first, and then the
+    /// index is a lower bound.
     pub converged: i32,
     /// Curvatures resolved.
     pub n_curvatures: i32,
