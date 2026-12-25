@@ -352,10 +352,328 @@ pub(super) fn banded_certified_inertia(
         return None;
     }
     let inv = inverse_two_norm_bound(&lower, n, kd, w, min_abs, perturb);
-    let gap = certified_gap(min_abs, inv, perturb)?;
+    let gap = match certified_gap(min_abs, inv, perturb) {
+        Some(gap) => gap,
+        None => {
+            if let Some(gap) = enclosed_band_gap(a, shift, n, kd, w, e_norm, min_abs, negative) {
+                gap
+            } else {
+                weighted_inverse_gap(&lower, &diag, n, kd, w, perturb)?
+            }
+        }
+    };
     #[cfg(test)]
     BANDED_CERTIFIED.with(|count| count.set(count.get() + 1));
     Some((negative, 0, positive, gap))
+}
+
+/// Reciprocal of an interval that excludes zero.
+fn interval_recip(value: Interval) -> Option<Interval> {
+    if !value.is_finite() || (value.lo <= 0.0 && value.hi >= 0.0) {
+        return None;
+    }
+    let left = Interval::point(1.0).div_scalar(value.hi);
+    let right = Interval::point(1.0).div_scalar(value.lo);
+    if !left.is_finite() || !right.is_finite() {
+        return None;
+    }
+    Some(left.join(right))
+}
+
+/// Signs of the enclosed banded `LDL^T` of `B_band - delta I`.
+///
+/// The elimination stays inside the band and does not pivot, so the
+/// bandwidth is kept. `None` means some pivot interval contains zero.
+fn enclosed_band_signs(
+    a: ArrayView2<f64>,
+    shift: f64,
+    delta: f64,
+    n: usize,
+    kd: usize,
+    w: usize,
+) -> Option<(usize, usize)> {
+    let mut band = vec![Interval::point(0.0); n * w];
+    for i in 0..n {
+        let k0 = i.saturating_sub(kd);
+        for j in k0..=i {
+            let mut entry = enclosed_band(a, shift, i, j);
+            if i == j {
+                entry = entry.sub_interval(Interval::point(delta));
+            }
+            if !entry.is_finite() {
+                return None;
+            }
+            band[i * w + (i - j)] = entry;
+        }
+    }
+    let mut negative = 0usize;
+    let mut positive = 0usize;
+    let mut column = vec![Interval::point(0.0); w];
+    let mut factors = vec![Interval::point(0.0); w];
+    for k in 0..n {
+        let pivot = band[k * w];
+        if pivot.lo > 0.0 {
+            positive += 1;
+        } else if pivot.hi < 0.0 {
+            negative += 1;
+        } else {
+            return None;
+        }
+        let inverse = interval_recip(pivot)?;
+        let span = (k + kd).min(n - 1) - k;
+        for offset in 1..=span {
+            column[offset] = band[(k + offset) * w + offset];
+            factors[offset] = column[offset].mul_interval(inverse);
+            if !factors[offset].is_finite() {
+                return None;
+            }
+        }
+        for i_off in 1..=span {
+            let i = k + i_off;
+            let factor = factors[i_off];
+            for j_off in 1..=i_off {
+                let slot = i * w + (i_off - j_off);
+                let updated = band[slot].sub_interval(factor.mul_interval(column[j_off]));
+                if !updated.is_finite() {
+                    return None;
+                }
+                band[slot] = updated;
+            }
+        }
+    }
+    Some((negative, positive))
+}
+
+/// Gap from enclosed banded eliminations of `B_band - delta I` and
+/// `B_band + delta I`.
+///
+/// `e_norm` bounds the off-band remainder in the 2-norm. When both shifted
+/// bands have the same inertia as the numeric pivots, no eigenvalue of
+/// `B_band` lies in `[-delta, delta]`, so the stored matrix has that inertia
+/// and every eigenvalue is at least `delta - e_norm` from zero.
+fn enclosed_band_gap(
+    a: ArrayView2<f64>,
+    shift: f64,
+    n: usize,
+    kd: usize,
+    w: usize,
+    e_norm: f64,
+    min_abs: f64,
+    negative: usize,
+) -> Option<f64> {
+    if !e_norm.is_finite() || e_norm < 0.0 {
+        return None;
+    }
+    let agrees = |delta: f64| -> bool {
+        let lower = enclosed_band_signs(a, shift, delta, n, kd, w);
+        let upper = enclosed_band_signs(a, shift, -delta, n, kd, w);
+        matches!((lower, upper), (Some((lo, _)), Some((hi, _))) if lo == negative && hi == negative)
+    };
+    let probe = Interval::point(min_abs)
+        .mul_interval(Interval::point(0.25))
+        .lo;
+    if probe > 0.0 && probe.is_finite() {
+        let delta = Interval::point(e_norm)
+            .add_interval(Interval::point(probe))
+            .hi;
+        if agrees(delta) {
+            return Some(probe);
+        }
+    }
+    if agrees(e_norm) {
+        return Some(0.0);
+    }
+    None
+}
+
+/// Upward bound on `|| |D|^{-1/2} L^{-1} ||_2` and the gap it certifies.
+///
+/// Each column of the inverse keeps the signs of `L`. The residual of that
+/// column encloses the rounding. A Collatz-Wielandt scaling of the weighted
+/// inverse then bounds its 2-norm. The distance from zero is at least the
+/// reciprocal of the square of that bound, less `perturb`.
+fn weighted_inverse_gap(
+    lower: &[f64],
+    diag: &[f64],
+    n: usize,
+    kd: usize,
+    w: usize,
+    perturb: f64,
+) -> Option<f64> {
+    if n == 0 || !perturb.is_finite() {
+        return None;
+    }
+    let mut scale = vec![0.0_f64; n];
+    for (slot, value) in scale.iter_mut().zip(diag) {
+        let root = sqrt_down(value.abs());
+        if root.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+            return None;
+        }
+        *slot = Interval::point(1.0).div_scalar(root).hi;
+    }
+    let gamma = rgsafemath_core::gamma(2 * (kd + 2));
+    if !gamma.is_finite() {
+        return None;
+    }
+    let tiny = Interval::point(f64::from_bits(1))
+        .mul_interval(Interval::point((kd + 2) as f64))
+        .hi;
+    let inflate = Interval::point(1.0).add_interval(Interval::point(gamma)).hi;
+
+    // Stored columns of |S X|, row-major by column index.
+    let mut weighted = vec![0.0_f64; n * n];
+    let mut x_one = 0.0_f64;
+    let mut x_rows = vec![0.0_f64; n];
+    let mut r_one = 0.0_f64;
+    let mut r_rows = vec![0.0_f64; n];
+    let mut y = vec![0.0_f64; n];
+    for j in 0..n {
+        y.fill(0.0);
+        y[j] = 1.0;
+        for i in (j + 1)..n {
+            let k0 = i.saturating_sub(kd).max(j);
+            let mut acc = 0.0_f64;
+            for k in k0..i {
+                acc += lower[i * w + (i - k)] * y[k];
+            }
+            if !acc.is_finite() {
+                return None;
+            }
+            y[i] = -acc;
+        }
+        let mut column = 0.0_f64;
+        let mut residual_column = 0.0_f64;
+        for i in j..n {
+            let from = i.saturating_sub(kd).max(j);
+            let mut sum = 0.0_f64;
+            let mut abs_sum = 0.0_f64;
+            for k in from..=i {
+                let prod = unit_lower_at(lower, w, i, k) * y[k];
+                sum += prod;
+                abs_sum += prod.abs();
+            }
+            if !sum.is_finite() || !abs_sum.is_finite() {
+                return None;
+            }
+            let abs_up = Interval::point(abs_sum)
+                .mul_interval(Interval::point(inflate))
+                .add_interval(Interval::point(tiny))
+                .hi;
+            let err = Interval::point(gamma)
+                .mul_interval(Interval::point(abs_up))
+                .add_interval(Interval::point(tiny))
+                .hi;
+            let residual = if i == j {
+                Interval::point(1.0).sub_interval(Interval::point(sum))
+            } else {
+                Interval::point(-sum)
+            };
+            let magnitude = Interval::point(residual.lo.abs().max(residual.hi.abs()))
+                .add_interval(Interval::point(err))
+                .hi;
+            residual_column = Interval::point(residual_column)
+                .add_interval(Interval::point(magnitude))
+                .hi;
+            r_rows[i] = Interval::point(r_rows[i])
+                .add_interval(Interval::point(magnitude))
+                .hi;
+
+            let entry = Interval::point(y[i].abs())
+                .mul_interval(Interval::point(scale[i]))
+                .hi;
+            weighted[j * n + i] = entry;
+            column = Interval::point(column)
+                .add_interval(Interval::point(entry))
+                .hi;
+            x_rows[i] = Interval::point(x_rows[i])
+                .add_interval(Interval::point(entry))
+                .hi;
+        }
+        x_one = x_one.max(column);
+        r_one = r_one.max(residual_column);
+    }
+    let x_inf = x_rows.iter().copied().fold(0.0_f64, f64::max);
+    let r_inf = r_rows.iter().copied().fold(0.0_f64, f64::max);
+    let residual_two = sqrt_up(
+        Interval::point(r_one)
+            .mul_interval(Interval::point(r_inf))
+            .hi,
+    );
+    let denom = Interval::point(1.0)
+        .sub_interval(Interval::point(residual_two))
+        .lo;
+    if denom.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+    let plain = sqrt_up(
+        Interval::point(x_one)
+            .mul_interval(Interval::point(x_inf))
+            .hi,
+    );
+    let scaled = collatz_two_norm(&weighted, n).unwrap_or(plain);
+    let bound = Interval::point(plain.min(scaled)).div_scalar(denom).hi;
+    if !bound.is_finite() || bound <= 0.0 {
+        return None;
+    }
+    let square = Interval::point(bound).square().hi;
+    let gap_band = Interval::point(1.0).div_scalar(square).lo;
+    if gap_band.partial_cmp(&perturb) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+    let cleared = Interval::point(gap_band)
+        .sub_interval(Interval::point(perturb))
+        .lo;
+    Some(cleared.max(0.0))
+}
+
+/// Collatz-Wielandt upper bound on the 2-norm of a nonnegative matrix stored
+/// by columns, `matrix[j * n + i]`.
+fn collatz_two_norm(matrix: &[f64], n: usize) -> Option<f64> {
+    let mut u = vec![1.0_f64; n];
+    let mut v = vec![1.0_f64; n];
+    for _ in 0..4 {
+        let mut next_v = vec![0.0_f64; n];
+        let mut next_u = vec![0.0_f64; n];
+        for j in 0..n {
+            let column = &matrix[j * n..(j + 1) * n];
+            let mut down = 0.0_f64;
+            for (i, entry) in column.iter().enumerate().skip(j) {
+                next_v[i] += entry * u[j];
+                down += entry * v[i];
+            }
+            next_u[j] = down;
+        }
+        let v_max = next_v.iter().copied().fold(0.0_f64, f64::max);
+        let u_max = next_u.iter().copied().fold(0.0_f64, f64::max);
+        if !(v_max > 0.0 && u_max > 0.0 && v_max.is_finite() && u_max.is_finite()) {
+            return None;
+        }
+        for i in 0..n {
+            v[i] = (next_v[i] / v_max).max(1.0e-8);
+            u[i] = (next_u[i] / u_max).max(1.0e-8);
+        }
+    }
+    let mut row = 0.0_f64;
+    let mut col = 0.0_f64;
+    let mut across = vec![0.0_f64; n];
+    for j in 0..n {
+        let column = &matrix[j * n..(j + 1) * n];
+        let mut down = 0.0_f64;
+        for (i, entry) in column.iter().enumerate().skip(j) {
+            across[i] = Interval::point(across[i])
+                .add_interval(Interval::point(*entry).mul_interval(Interval::point(u[j])))
+                .hi;
+            down = Interval::point(down)
+                .add_interval(Interval::point(*entry).mul_interval(Interval::point(v[i])))
+                .hi;
+        }
+        col = col.max(Interval::point(down).div_scalar(u[j]).hi);
+    }
+    for (value, weight) in across.iter().zip(&v) {
+        row = row.max(Interval::point(*value).div_scalar(*weight).hi);
+    }
+    let bound = sqrt_up(Interval::point(row).mul_interval(Interval::point(col)).hi);
+    bound.is_finite().then_some(bound)
 }
 
 /// Absolute products, rounded gaps, band distance, and row stride.
@@ -1766,6 +2084,48 @@ mod tests {
             root.to_bits(),
             value.sqrt().next_up().to_bits(),
             "an unproved square root stayed on the low side, got {root:e}"
+        );
+    }
+
+    /// An isolated small pivot beside a long coupled chain of unit pivots.
+    /// Charging the smallest pivot against the whole inverse of `L` refuses
+    /// this band, although the spectrum stays away from zero.
+    #[test]
+    fn the_banded_inertia_keeps_an_isolated_small_pivot() {
+        let n = 64usize;
+        let mut ell = vec![0.0_f64; n * n];
+        let mut diag = vec![1.0_f64; n];
+        diag[0] = 1.0e-12;
+        for i in 0..n {
+            ell[i * n + i] = 1.0;
+            if i >= 2 {
+                ell[i * n + (i - 1)] = -1.0;
+            }
+        }
+        let mut a = Array2::<f64>::zeros((n, n));
+        for i in 0..n {
+            for j in 0..n {
+                let mut dot = 0.0_f64;
+                for k in 0..n {
+                    dot += ell[i * n + k] * diag[k] * ell[j * n + k];
+                }
+                a[(i, j)] = dot;
+            }
+        }
+        let certified = banded_certified_inertia(a.view(), 0.0)
+            .expect("the banded inertia refused the isolated small pivot");
+        let values = super::super::exact_eigvalsh(a.view()).expect("eigenvalues");
+        let spectrum = values
+            .iter()
+            .fold(f64::INFINITY, |gap, value| gap.min(value.abs()));
+        assert!(
+            certified.3 <= spectrum,
+            "the isolated-pivot gap exceeded the spectral norm, gap {:e} spectrum {spectrum:e}",
+            certified.3
+        );
+        assert_eq!(
+            certified.0, 0,
+            "the isolated-pivot band changed its inertia"
         );
     }
 
