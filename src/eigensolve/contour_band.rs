@@ -428,12 +428,11 @@ fn enclosed_band_signs(
                 return None;
             }
         }
-        for i_off in 1..=span {
+        for (i_off, factor) in factors.iter().enumerate().take(span + 1).skip(1) {
             let i = k + i_off;
-            let factor = factors[i_off];
-            for j_off in 1..=i_off {
+            for (j_off, column_j) in column.iter().enumerate().take(i_off + 1).skip(1) {
                 let slot = i * w + (i_off - j_off);
-                let updated = band[slot].sub_interval(factor.mul_interval(column[j_off]));
+                let updated = band[slot].sub_interval((*factor).mul_interval(*column_j));
                 if !updated.is_finite() {
                     return None;
                 }
@@ -444,6 +443,10 @@ fn enclosed_band_signs(
     Some((negative, positive))
 }
 
+/// Band operations past which an interval elimination costs more than the
+/// dense factor it replaces. The weighted bound then carries the certificate.
+const ENCLOSED_BAND_OP_LIMIT: u128 = 8_000_000;
+
 /// Gap from enclosed banded eliminations of `B_band - delta I` and
 /// `B_band + delta I`.
 ///
@@ -451,6 +454,7 @@ fn enclosed_band_signs(
 /// bands have the same inertia as the numeric pivots, no eigenvalue of
 /// `B_band` lies in `[-delta, delta]`, so the stored matrix has that inertia
 /// and every eigenvalue is at least `delta - e_norm` from zero.
+#[allow(clippy::too_many_arguments)]
 fn enclosed_band_gap(
     a: ArrayView2<f64>,
     shift: f64,
@@ -462,6 +466,12 @@ fn enclosed_band_gap(
     negative: usize,
 ) -> Option<f64> {
     if !e_norm.is_finite() || e_norm < 0.0 {
+        return None;
+    }
+    let ops = (n as u128)
+        .saturating_mul(kd as u128)
+        .saturating_mul(kd as u128);
+    if ops > ENCLOSED_BAND_OP_LIMIT {
         return None;
     }
     let agrees = |delta: f64| -> bool {
@@ -486,12 +496,201 @@ fn enclosed_band_gap(
     None
 }
 
+/// Distance from zero certified by an upper bound on `|| |D|^{-1/2} L^{-1} ||_2`.
+///
+/// `B = L D L^T` satisfies `||B^{-1}||_2 <= bound^2`. The stored matrix stays
+/// that far from zero after `perturb` is removed, and it keeps the inertia of `D`.
+fn gap_from_weighted_norm(bound: f64, perturb: f64) -> Option<f64> {
+    if !bound.is_finite() || bound <= 0.0 || !perturb.is_finite() {
+        return None;
+    }
+    let square = Interval::point(bound).square().hi;
+    if !square.is_finite() || square <= 0.0 {
+        return None;
+    }
+    let gap_band = Interval::point(1.0).div_scalar(square).lo;
+    if gap_band.partial_cmp(&perturb) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+    let cleared = Interval::point(gap_band)
+        .sub_interval(Interval::point(perturb))
+        .lo;
+    (cleared > 0.0).then_some(cleared)
+}
+
+/// Upward square roots of `|D|` and upward reciprocals of those roots.
+fn weighted_pivot_scales(diag: &[f64]) -> Option<(Vec<f64>, Vec<f64>)> {
+    let mut root_up = Vec::with_capacity(diag.len());
+    let mut scale_up = Vec::with_capacity(diag.len());
+    for value in diag {
+        let magnitude = value.abs();
+        let root_down = sqrt_down(magnitude);
+        if root_down.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+            return None;
+        }
+        let scale = Interval::point(1.0).div_scalar(root_down).hi;
+        let root = sqrt_up(magnitude);
+        if !scale.is_finite() || !root.is_finite() {
+            return None;
+        }
+        root_up.push(root);
+        scale_up.push(scale);
+    }
+    Some((root_up, scale_up))
+}
+
+/// Forward substitution for the comparison matrix of `L |D|^{1/2}`.
+///
+/// The returned vector dominates `G^{-1} rhs` because every coefficient is
+/// replaced by an upward enclosure and the recurrence has positive terms.
+fn comparison_forward(
+    lower: &[f64],
+    root_up: &[f64],
+    scale_up: &[f64],
+    n: usize,
+    kd: usize,
+    w: usize,
+    rhs: &[f64],
+) -> Option<Vec<f64>> {
+    let mut y = vec![0.0_f64; n];
+    for i in 0..n {
+        let mut acc = rhs[i];
+        let k0 = i.saturating_sub(kd);
+        let row = i * w;
+        for k in k0..i {
+            let prod = Interval::point(lower[row + (i - k)].abs())
+                .mul_interval(Interval::point(root_up[k]))
+                .mul_interval(Interval::point(y[k]))
+                .hi;
+            acc = Interval::point(acc).add_interval(Interval::point(prod)).hi;
+        }
+        let value = Interval::point(scale_up[i])
+            .mul_interval(Interval::point(acc))
+            .hi;
+        if !value.is_finite() {
+            return None;
+        }
+        y[i] = value;
+    }
+    Some(y)
+}
+
+/// Back substitution for the transpose of that comparison matrix.
+fn comparison_backward(
+    lower: &[f64],
+    scale_up: &[f64],
+    n: usize,
+    kd: usize,
+    w: usize,
+    rhs: &[f64],
+) -> Option<Vec<f64>> {
+    let mut y = vec![0.0_f64; n];
+    for i in (0..n).rev() {
+        let mut acc = Interval::point(scale_up[i])
+            .mul_interval(Interval::point(rhs[i]))
+            .hi;
+        let end = (i + kd).min(n - 1);
+        for k in (i + 1)..=end {
+            let prod = Interval::point(lower[k * w + (k - i)].abs())
+                .mul_interval(Interval::point(y[k]))
+                .hi;
+            acc = Interval::point(acc).add_interval(Interval::point(prod)).hi;
+        }
+        if !acc.is_finite() {
+            return None;
+        }
+        y[i] = acc;
+    }
+    Some(y)
+}
+
+/// Collatz-Wielandt upper bound on `||G^{-1}||_2` for the comparison matrix `G`.
+///
+/// Any positive scaling `u`, `v` satisfies
+/// `||G^{-1}||_2^2 <= max (G^{-1} u / v) * max ((G^{-1})^T v / u)`,
+/// because that product dominates the Collatz value of `(G^{-1})^T G^{-1}`.
+fn collatz_comparison_two_norm(
+    lower: &[f64],
+    root_up: &[f64],
+    scale_up: &[f64],
+    n: usize,
+    kd: usize,
+    w: usize,
+) -> Option<f64> {
+    let mut u = vec![1.0_f64; n];
+    let mut v = vec![1.0_f64; n];
+    let mut best: Option<f64> = None;
+    for _ in 0..4 {
+        let au = comparison_forward(lower, root_up, scale_up, n, kd, w, &u)?;
+        let at = comparison_backward(lower, scale_up, n, kd, w, &v)?;
+        let mut alpha = 0.0_f64;
+        let mut beta = 0.0_f64;
+        for i in 0..n {
+            if !(u[i] > 0.0 && v[i] > 0.0) {
+                return best;
+            }
+            alpha = alpha.max(Interval::point(au[i]).div_scalar(v[i]).hi);
+            beta = beta.max(Interval::point(at[i]).div_scalar(u[i]).hi);
+        }
+        let bound = sqrt_up(
+            Interval::point(alpha)
+                .mul_interval(Interval::point(beta))
+                .hi,
+        );
+        if bound.is_finite() && bound > 0.0 {
+            best = Some(best.map_or(bound, |old: f64| old.min(bound)));
+        }
+        let u_max = at.iter().copied().fold(0.0_f64, f64::max);
+        let v_max = au.iter().copied().fold(0.0_f64, f64::max);
+        if !(u_max > 0.0 && v_max > 0.0 && u_max.is_finite() && v_max.is_finite()) {
+            break;
+        }
+        for i in 0..n {
+            u[i] = (at[i] / u_max).max(1.0e-8);
+            v[i] = (au[i] / v_max).max(1.0e-8);
+        }
+    }
+    best
+}
+
+/// Gap from the comparison matrix of `T = L |D|^{1/2}`.
+///
+/// `||T^{-1}||_2` is at most the square root of the comparison one-norm times
+/// the comparison infinity norm, and at most the Collatz value above. Either
+/// quantity is an upper bound on `|| |D|^{-1/2} L^{-1} ||_2`.
+fn weighted_comparison_gap(
+    lower: &[f64],
+    diag: &[f64],
+    n: usize,
+    kd: usize,
+    w: usize,
+    perturb: f64,
+) -> Option<f64> {
+    let (root_up, scale_up) = weighted_pivot_scales(diag)?;
+    let ones = vec![1.0_f64; n];
+    let rows = comparison_forward(lower, &root_up, &scale_up, n, kd, w, &ones)?;
+    let cols = comparison_backward(lower, &scale_up, n, kd, w, &ones)?;
+    let inf = rows.iter().copied().fold(0.0_f64, f64::max);
+    let one = cols.iter().copied().fold(0.0_f64, f64::max);
+    let mut bound = sqrt_up(Interval::point(one).mul_interval(Interval::point(inf)).hi);
+    if let Some(gap) = gap_from_weighted_norm(bound, perturb) {
+        return Some(gap);
+    }
+    if let Some(collatz) = collatz_comparison_two_norm(lower, &root_up, &scale_up, n, kd, w) {
+        bound = bound.min(collatz);
+    }
+    gap_from_weighted_norm(bound, perturb)
+}
+
 /// Upward bound on `|| |D|^{-1/2} L^{-1} ||_2` and the gap it certifies.
 ///
-/// Each column of the inverse keeps the signs of `L`. The residual of that
-/// column encloses the rounding. A Collatz-Wielandt scaling of the weighted
-/// inverse then bounds its 2-norm. The distance from zero is at least the
-/// reciprocal of the square of that bound, less `perturb`.
+/// The comparison matrix of `L |D|^{1/2}` is tried first. When that bound
+/// does not clear `perturb`, a truncated signed inverse is scaled by the
+/// pivot roots. The dense signed columns run only when both of those refuse.
+/// Each of those columns keeps the signs of `L`. The residual encloses the
+/// rounding. A Collatz-Wielandt scaling then bounds the 2-norm. The distance
+/// from zero is at least the reciprocal of the square of that bound, less
+/// `perturb`.
 fn weighted_inverse_gap(
     lower: &[f64],
     diag: &[f64],
@@ -510,6 +709,12 @@ fn weighted_inverse_gap(
             return None;
         }
         *slot = Interval::point(1.0).div_scalar(root).hi;
+    }
+    if let Some(gap) = weighted_comparison_gap(lower, diag, n, kd, w, perturb) {
+        return Some(gap);
+    }
+    if let Some(gap) = weighted_truncated_gap(lower, &scale, n, kd, w, perturb) {
+        return Some(gap);
     }
     let gamma = rgsafemath_core::gamma(2 * (kd + 2));
     if !gamma.is_finite() {
@@ -547,8 +752,8 @@ fn weighted_inverse_gap(
             let from = i.saturating_sub(kd).max(j);
             let mut sum = 0.0_f64;
             let mut abs_sum = 0.0_f64;
-            for k in from..=i {
-                let prod = unit_lower_at(lower, w, i, k) * y[k];
+            for (k, yk) in y.iter().enumerate().take(i + 1).skip(from) {
+                let prod = unit_lower_at(lower, w, i, k) * yk;
                 sum += prod;
                 abs_sum += prod.abs();
             }
@@ -822,6 +1027,15 @@ fn inverse_two_norm_bound(
     if certified_gap(min_abs, best, perturb).is_some() {
         return best;
     }
+    // The computed one-norm tightens this comparison by less than a factor
+    // of 32 on these bands. A wider miss leaves the weighted bound.
+    if perturb > 0.0 {
+        let ratio = Interval::point(min_abs).div_scalar(perturb).hi;
+        let room = sqrt_up(ratio);
+        if room.is_finite() && best > room * 32.0 {
+            return best;
+        }
+    }
     if let Some(signed) = signed_inverse_two_norm(lower, n, kd, w) {
         best = best.min(signed);
         if certified_gap(min_abs, best, perturb).is_some() {
@@ -908,7 +1122,7 @@ fn signed_inverse_two_norm(lower: &[f64], n: usize, kd: usize, w: usize) -> Opti
     }
     let mut best: Option<f64> = None;
     for width in widths {
-        if let Some(bound) = truncated_inverse_two_norm(lower, n, kd, w, width) {
+        if let Some(bound) = truncated_inverse_two_norm(lower, n, kd, w, width, None) {
             match best {
                 Some(old) if bound >= old => break,
                 _ => best = Some(bound),
@@ -924,6 +1138,7 @@ fn truncated_inverse_two_norm(
     kd: usize,
     w: usize,
     v: usize,
+    scale: Option<&[f64]>,
 ) -> Option<f64> {
     let xs = v + 1;
     let mut x = vec![0.0_f64; n * xs];
@@ -949,7 +1164,12 @@ fn truncated_inverse_two_norm(
         if j <= end {
             for (offset, row) in x_rows[j..=end].iter_mut().enumerate() {
                 let i = j + offset;
-                let value = band_at(&x, xs, i, j).abs();
+                let mut value = band_at(&x, xs, i, j).abs();
+                if let Some(scale) = scale {
+                    value = Interval::point(value)
+                        .mul_interval(Interval::point(scale[i]))
+                        .hi;
+                }
                 column = Interval::point(column)
                     .add_interval(Interval::point(value))
                     .hi;
@@ -1030,6 +1250,48 @@ fn truncated_inverse_two_norm(
     let inf = Interval::point(x_inf).div_scalar(inf_gap).hi;
     let bound = sqrt_up(Interval::point(one).mul_interval(Interval::point(inf)).hi);
     bound.is_finite().then_some(bound)
+}
+
+/// Gap from a truncated signed inverse of `L`, scaled by `|D|^{-1/2}`.
+///
+/// The widths stay far below the dense column count. The first width whose
+/// residual is contractive and whose gap clears `perturb` is the certificate.
+fn weighted_truncated_gap(
+    lower: &[f64],
+    scale: &[f64],
+    n: usize,
+    kd: usize,
+    w: usize,
+    perturb: f64,
+) -> Option<f64> {
+    if n <= 1 {
+        return gap_from_weighted_norm(scale.first().copied().unwrap_or(0.0), perturb);
+    }
+    let mut widths = Vec::new();
+    let seeds: &[usize] = if n >= 1024 {
+        &[256, 512, 768]
+    } else {
+        &[32, 64, 128, 256]
+    };
+    for width in seeds {
+        let width = (*width).min(n - 1);
+        if width == 0 || widths.contains(&width) {
+            continue;
+        }
+        widths.push(width);
+        if width == n - 1 {
+            break;
+        }
+    }
+    for width in widths {
+        let Some(bound) = truncated_inverse_two_norm(lower, n, kd, w, width, Some(scale)) else {
+            continue;
+        };
+        if let Some(gap) = gap_from_weighted_norm(bound, perturb) {
+            return Some(gap);
+        }
+    }
+    None
 }
 
 /// Upward enclosure of `||L^{-1}||_∞`.
@@ -2084,6 +2346,74 @@ mod tests {
             root.to_bits(),
             value.sqrt().next_up().to_bits(),
             "an unproved square root stayed on the low side, got {root:e}"
+        );
+    }
+
+    /// The comparison bound on `L |D|^{1/2}` stays above the spectral norm of
+    /// the explicit inverse.
+    #[test]
+    fn the_weighted_comparison_covers_the_factor_inverse() {
+        let n = 12usize;
+        let kd = 3usize;
+        let w = kd + 1;
+        let mut lower = vec![0.0_f64; n * w];
+        let mut diag = vec![0.0_f64; n];
+        for i in 0..n {
+            diag[i] = if i == 3 {
+                -2.0e-4
+            } else {
+                1.0 + 0.05 * i as f64
+            };
+            for lag in 1..=kd.min(i) {
+                lower[i * w + lag] = 0.2 * ((i + 2 * lag) % 5) as f64 - 0.35;
+            }
+        }
+        let root: Vec<f64> = diag.iter().map(|value| value.abs().sqrt()).collect();
+        let mut inv = vec![0.0_f64; n * n];
+        for j in 0..n {
+            let mut y = vec![0.0_f64; n];
+            for i in j..n {
+                let mut acc = if i == j { 1.0 } else { 0.0 };
+                for k in i.saturating_sub(kd).max(j)..i {
+                    let ell = if i == k { 1.0 } else { lower[i * w + (i - k)] };
+                    acc -= ell * root[k] * y[k];
+                }
+                y[i] = acc / root[i];
+            }
+            for (i, value) in y.iter().enumerate().skip(j) {
+                inv[i * n + j] = *value;
+            }
+        }
+        let mut gram = Array2::<f64>::zeros((n, n));
+        for i in 0..n {
+            for j in 0..=i {
+                let mut dot = 0.0_f64;
+                for k in 0..n {
+                    dot += inv[k * n + i] * inv[k * n + j];
+                }
+                gram[(i, j)] = dot;
+                gram[(j, i)] = dot;
+            }
+        }
+        let values = super::super::exact_eigvalsh(gram.view()).expect("gram eigenvalues");
+        let spectral = values.iter().copied().fold(0.0_f64, f64::max).sqrt();
+        let (root_up, scale_up) = super::weighted_pivot_scales(&diag).expect("pivot scales");
+        let ones = vec![1.0_f64; n];
+        let rows = super::comparison_forward(&lower, &root_up, &scale_up, n, kd, w, &ones)
+            .expect("comparison rows");
+        let cols = super::comparison_backward(&lower, &scale_up, n, kd, w, &ones)
+            .expect("comparison columns");
+        let inf = rows.iter().copied().fold(0.0_f64, f64::max);
+        let one = cols.iter().copied().fold(0.0_f64, f64::max);
+        let mut bound = sqrt_up(Interval::point(one).mul_interval(Interval::point(inf)).hi);
+        if let Some(collatz) =
+            super::collatz_comparison_two_norm(&lower, &root_up, &scale_up, n, kd, w)
+        {
+            bound = bound.min(collatz);
+        }
+        assert!(
+            bound + 1.0e-8 >= spectral,
+            "the weighted comparison undercut the factor inverse, bound {bound:e} spectrum {spectral:e}"
         );
     }
 
