@@ -287,3 +287,39 @@ fn a_narrow_band_keeps_the_known_spectrum() {
         );
     }
 }
+
+/// A banded contour that inverts only the band leaves the Weyl radius of a
+/// soft mode as a large fraction of that mode. Two off-band corrections
+/// bring the radius back under a quarter of the mode.
+#[test]
+fn a_banded_contour_radius_does_not_inflate_the_resolution() {
+    let n = 72usize;
+    let mut a = Array2::<f64>::zeros((n, n));
+    for i in 0..n {
+        a[(i, i)] = if i == 0 {
+            4.0e-12
+        } else {
+            1.0 + 0.01 * i as f64
+        };
+        if i > 0 && i + 1 < n {
+            a[(i, i + 1)] = 0.05;
+            a[(i + 1, i)] = 0.05;
+        }
+    }
+    // Just under the scaled 1e-12 cut, so the corner stays off the band.
+    a[(0, n - 1)] = 1.5e-12;
+    a[(n - 1, 0)] = 1.5e-12;
+    let found = feast_symmetric(a.view(), None, (1.0e-15, 1.0e-8)).expect("feast");
+    assert_eq!(
+        found.values.len(),
+        1,
+        "the banded contour radius inflated the Hill resolution: values {:?}",
+        found.values
+    );
+    let radius = found.radii.iter().copied().fold(0.0_f64, f64::max);
+    let mode = found.values[0].abs();
+    assert!(
+        radius < 0.25 * mode,
+        "the banded contour radius inflated the Hill resolution: {radius:e}"
+    );
+}

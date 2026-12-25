@@ -133,6 +133,8 @@ pub(super) struct ComplexBandLu {
     re: Vec<f64>,
     im: Vec<f64>,
     piv: Vec<usize>,
+    /// Off-band pairs `(i, j, re, im)` of `z B - A`, with `i < j`.
+    off: Vec<(usize, usize, f64, f64)>,
 }
 
 impl ComplexBandLu {
@@ -227,6 +229,16 @@ impl ComplexBandLu {
                 }
             }
         }
+        let mut off = Vec::new();
+        for i in 0..n {
+            for j in (i + kd + 1)..n {
+                let (av, bv) = (a[(i, j)], b[(i, j)]);
+                if av == 0.0 && bv == 0.0 {
+                    continue;
+                }
+                off.push((i, j, shift * bv - av, height * bv));
+            }
+        }
         Ok(Self {
             kl,
             kv,
@@ -234,57 +246,109 @@ impl ComplexBandLu {
             re,
             im,
             piv,
+            off,
         })
     }
 
     pub(super) fn solve(&self, by: ArrayView2<f64>) -> Result<Vec<(f64, f64)>, SaddleError> {
         let (n, m) = by.dim();
         let mut out = vec![(0.0_f64, 0.0_f64); n * m];
+        let mut re = vec![0.0; n];
+        let mut im = vec![0.0; n];
         for k in 0..m {
-            let mut re = vec![0.0; n];
-            let mut im = vec![0.0; n];
             for i in 0..n {
                 re[i] = by[(i, k)];
+                im[i] = 0.0;
             }
-            if self.kl > 0 {
-                for j in 0..n.saturating_sub(1) {
-                    let lm = self.kl.min(n - 1 - j);
-                    let pivot = self.piv[j];
-                    if pivot != j {
-                        re.swap(j, pivot);
-                        im.swap(j, pivot);
-                    }
-                    let (pr, pi) = (re[j], im[j]);
-                    for t in 0..lm {
-                        let slot = self.kv + 1 + t + j * self.ld;
-                        let (ur, ui) = cmul(self.re[slot], self.im[slot], pr, pi);
-                        re[j + 1 + t] -= ur;
-                        im[j + 1 + t] -= ui;
-                    }
-                }
-            }
-            for j in (0..n).rev() {
-                let mut acc_re = re[j];
-                let mut acc_im = im[j];
-                let j1 = (j + self.kv).min(n - 1);
-                for col in (j + 1)..=j1 {
-                    let row = self.kv + j - col;
-                    let slot = row + col * self.ld;
-                    let (ur, ui) = cmul(self.re[slot], self.im[slot], re[col], im[col]);
-                    acc_re -= ur;
-                    acc_im -= ui;
-                }
-                let diag = self.kv + j * self.ld;
-                let (xr, xi) = cdiv(acc_re, acc_im, self.re[diag], self.im[diag]);
-                if !xr.is_finite() || !xi.is_finite() {
-                    return Err(SaddleError::NonFinite("FEAST complex solve"));
-                }
-                re[j] = xr;
-                im[j] = xi;
-                out[k * n + j] = (xr, xi);
+            self.solve_into(&mut re, &mut im)?;
+            for i in 0..n {
+                out[k * n + i] = (re[i], im[i]);
             }
         }
         Ok(out)
+    }
+
+    /// Solves `(z B - A) x = by` by two corrections of the banded factor.
+    ///
+    /// Each correction is `x <- M_band^{-1} (by - E x)`, where `E` is the
+    /// off-band part of `z B - A`. The off-band pairs stay in the product,
+    /// so the contour solve sees the full pencil. The FEAST certificate is
+    /// still the full-pencil residual.
+    pub(super) fn solve_corrected(
+        &self,
+        by: ArrayView2<f64>,
+    ) -> Result<Vec<(f64, f64)>, SaddleError> {
+        let mut solved = self.solve(by)?;
+        if self.off.is_empty() {
+            return Ok(solved);
+        }
+        let (n, m) = by.dim();
+        let mut re = vec![0.0; n];
+        let mut im = vec![0.0; n];
+        for _ in 0..2 {
+            for k in 0..m {
+                for i in 0..n {
+                    re[i] = by[(i, k)];
+                    im[i] = 0.0;
+                }
+                for &(i, j, er, ei) in &self.off {
+                    let (xr, xi) = solved[k * n + j];
+                    let (ur, ui) = cmul(er, ei, xr, xi);
+                    re[i] -= ur;
+                    im[i] -= ui;
+                    let (xr, xi) = solved[k * n + i];
+                    let (ur, ui) = cmul(er, ei, xr, xi);
+                    re[j] -= ur;
+                    im[j] -= ui;
+                }
+                self.solve_into(&mut re, &mut im)?;
+                for i in 0..n {
+                    solved[k * n + i] = (re[i], im[i]);
+                }
+            }
+        }
+        Ok(solved)
+    }
+
+    fn solve_into(&self, re: &mut [f64], im: &mut [f64]) -> Result<(), SaddleError> {
+        let n = re.len();
+        if self.kl > 0 {
+            for j in 0..n.saturating_sub(1) {
+                let lm = self.kl.min(n - 1 - j);
+                let pivot = self.piv[j];
+                if pivot != j {
+                    re.swap(j, pivot);
+                    im.swap(j, pivot);
+                }
+                let (pr, pi) = (re[j], im[j]);
+                for t in 0..lm {
+                    let slot = self.kv + 1 + t + j * self.ld;
+                    let (ur, ui) = cmul(self.re[slot], self.im[slot], pr, pi);
+                    re[j + 1 + t] -= ur;
+                    im[j + 1 + t] -= ui;
+                }
+            }
+        }
+        for j in (0..n).rev() {
+            let mut acc_re = re[j];
+            let mut acc_im = im[j];
+            let j1 = (j + self.kv).min(n - 1);
+            for col in (j + 1)..=j1 {
+                let row = self.kv + j - col;
+                let slot = row + col * self.ld;
+                let (ur, ui) = cmul(self.re[slot], self.im[slot], re[col], im[col]);
+                acc_re -= ur;
+                acc_im -= ui;
+            }
+            let diag = self.kv + j * self.ld;
+            let (xr, xi) = cdiv(acc_re, acc_im, self.re[diag], self.im[diag]);
+            if !xr.is_finite() || !xi.is_finite() {
+                return Err(SaddleError::NonFinite("FEAST complex solve"));
+            }
+            re[j] = xr;
+            im[j] = xi;
+        }
+        Ok(())
     }
 }
 

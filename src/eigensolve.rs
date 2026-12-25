@@ -24,7 +24,7 @@ use crate::linalg::{modified_gram_schmidt, symmetrize_vt_av};
 
 mod contour_band;
 mod inertia;
-pub use inertia::{Inertia, pencil_inertia, pencil_inertia_gap};
+pub use inertia::{Inertia, pencil_inertia, pencil_inertia_gap, pencil_window_limit};
 
 /// Where the dense eigen runs. dlpk CUDA is the only device waist.
 ///
@@ -1947,7 +1947,7 @@ fn apply_contour(
             }
         }
         ContourLu::Band(lu) => {
-            let solved = lu.solve(by)?;
+            let solved = lu.solve_corrected(by)?;
             for i in 0..n {
                 for k in 0..m {
                     q[(i, k)] += factor.cos_scale * solved[k * n + i].0

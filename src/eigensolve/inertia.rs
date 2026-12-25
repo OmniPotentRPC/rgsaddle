@@ -738,13 +738,13 @@ fn factor_product(
 #[cfg(feature = "faer")]
 fn product(left: f64, right: f64) -> (f64, f64) {
     let (value, error) = rgsafemath_core::two_prod(left, right);
-    (value, error.abs().next_up())
+    (value, Interval::point(error.abs()).hi)
 }
 
 #[cfg(feature = "faer")]
 fn add_pair(left: f64, right: f64) -> (f64, f64) {
     let (value, error) = rgsafemath_core::two_sum(left, right);
-    (value, error.abs().next_up())
+    (value, Interval::point(error.abs()).hi)
 }
 
 #[cfg(feature = "faer")]
@@ -820,6 +820,153 @@ fn one_norm_mat(matrix: &faer::Mat<f64>, n: usize) -> f64 {
         max = max.max(sum);
     }
     max
+}
+
+/// Half width that a numeric factorization says holds every negative
+/// eigenvalue and more than `n_remove` eigenvalues of `A`.
+///
+/// The search starts at `start` and grows by [`WINDOW_GROWTH`] until the
+/// count holds, or until `reach.max(cover)`. `cover` is not a starting
+/// width. Each step is one pair of numeric factors. The returned probe
+/// count is that pair count. Published inertia counts stay on
+/// [`pencil_inertia`].
+///
+/// # Errors
+///
+/// [`SaddleError::Shape`] when `a` is not square;
+/// [`SaddleError::NonFinite`] for a non-finite entry or bound.
+pub fn pencil_window_limit(
+    a: ArrayView2<f64>,
+    start: f64,
+    cover: f64,
+    reach: f64,
+    n_remove: usize,
+) -> Result<(f64, usize), SaddleError> {
+    let n = a.nrows();
+    if a.ncols() != n {
+        return Err(SaddleError::Shape(
+            "pencil_window_limit needs a square A".into(),
+        ));
+    }
+    if !(start.is_finite() && cover.is_finite() && reach.is_finite()) {
+        return Err(SaddleError::NonFinite("pencil_window_limit bound"));
+    }
+    for value in a.iter() {
+        if !value.is_finite() {
+            return Err(SaddleError::NonFinite("pencil_window_limit matrix"));
+        }
+    }
+    let mut probes = 0_usize;
+    let mut holds = |limit: f64| -> Result<bool, SaddleError> {
+        probes += 1;
+        let low = window_signs(a, -limit)?;
+        let high = window_signs(a, limit)?;
+        let inside = (high.0 + high.1).saturating_sub(low.0);
+        Ok(low.0 == 0 && inside > n_remove)
+    };
+    let ceiling = reach.max(cover);
+    let mut limit = if start > 0.0 {
+        start.min(ceiling)
+    } else {
+        cover
+    };
+    while !holds(limit)? {
+        if limit.partial_cmp(&ceiling) != Some(std::cmp::Ordering::Less) {
+            break;
+        }
+        let grown = limit * WINDOW_GROWTH;
+        limit = if grown.is_finite() && grown > limit {
+            grown.min(ceiling)
+        } else {
+            ceiling
+        };
+    }
+    Ok((limit, probes))
+}
+
+/// Growth factor of [`pencil_window_limit`] from its small start.
+const WINDOW_GROWTH: f64 = 16.0;
+
+/// Numeric sign count of `A - shift I`. This chooses a window. It is not a
+/// published inertia: [`pencil_inertia`] still refuses a pivot whose
+/// enclosure contains zero.
+fn window_signs(a: ArrayView2<f64>, shift: f64) -> Result<(usize, usize, usize), SaddleError> {
+    let n = a.nrows();
+    if n == 0 {
+        return Ok((0, 0, 0));
+    }
+    #[cfg(feature = "faer")]
+    {
+        let mut factored = faer::Mat::<f64>::zeros(n, n);
+        for i in 0..n {
+            for j in 0..n {
+                let mut value = 0.5 * (a[(i, j)] + a[(j, i)]);
+                if i == j {
+                    value -= shift;
+                }
+                if !value.is_finite() {
+                    return Err(SaddleError::NonFinite("pencil_window_limit shift"));
+                }
+                factored[(i, j)] = value;
+            }
+        }
+        let previous = faer::get_global_parallelism();
+        faer::set_global_parallelism(faer::Par::Seq);
+        let factor = factored.lblt(faer::Side::Lower);
+        faer::set_global_parallelism(previous);
+        let diag = factor.B_diag().column_vector();
+        let sub = factor.B_subdiag().column_vector();
+        let mut negative = 0_usize;
+        let mut zero = 0_usize;
+        let mut positive = 0_usize;
+        let mut k = 0;
+        while k < n {
+            let off = sub[k];
+            if k + 1 < n && off != 0.0 {
+                let det = diag[k] * diag[k + 1] - off * off;
+                let trace = diag[k] + diag[k + 1];
+                if det > 0.0 {
+                    if trace > 0.0 {
+                        positive += 2;
+                    } else if trace < 0.0 {
+                        negative += 2;
+                    } else {
+                        zero += 2;
+                    }
+                } else if det < 0.0 {
+                    positive += 1;
+                    negative += 1;
+                } else {
+                    zero += 1;
+                    if trace > 0.0 {
+                        positive += 1;
+                    } else if trace < 0.0 {
+                        negative += 1;
+                    } else {
+                        zero += 1;
+                    }
+                }
+                k += 2;
+            } else {
+                if diag[k] > 0.0 {
+                    positive += 1;
+                } else if diag[k] < 0.0 {
+                    negative += 1;
+                } else {
+                    zero += 1;
+                }
+                k += 1;
+            }
+        }
+        Ok((negative, zero, positive))
+    }
+    #[cfg(not(feature = "faer"))]
+    {
+        let _ = (a, shift);
+        Err(SaddleError::Solver(
+            "pencil_window_limit needs the faer feature".into(),
+        ))
+    }
 }
 
 /// Frobenius norm rounded upward.
@@ -1044,5 +1191,19 @@ mod tests {
             clean_gap - dirty_gap < margin,
             "the dense factor added the off-band remainder twice, clean {clean_gap:e} dirty {dirty_gap:e}"
         );
+    }
+
+    #[test]
+    fn a_window_grows_until_the_negative_eigenvalue_is_inside() {
+        let a = array![[-2.0, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 5.0]];
+        let (limit, probes) = pencil_window_limit(a.view(), 0.05, 1.0, 10.0, 0).expect("window");
+        assert!(
+            limit >= 2.0 && probes >= 2,
+            "the window chooser stopped at {limit:e} after {probes} probes"
+        );
+        let below = pencil_inertia(a.view(), None, -limit).expect("published count");
+        assert_eq!(below.negative, 0);
+        let inside = pencil_inertia(a.view(), None, limit).expect("published count");
+        assert!(inside.negative >= 1);
     }
 }
