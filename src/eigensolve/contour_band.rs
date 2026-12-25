@@ -336,6 +336,10 @@ pub(super) fn banded_certified_inertia(
         }
     }
     let e_norm = sqrt_up(e_sq.hi);
+    #[cfg(test)]
+    RECORDED_RESIDUAL.with(|slot| {
+        *slot.borrow_mut() = Some((term_abs.clone(), diff_abs.clone(), kd, w));
+    });
     let factor = band_factor_residual(a, shift, &term_abs, &diff_abs, n, kd, w)?;
     #[cfg(test)]
     BANDED_RESIDUALS.with(|count| count.set(count.get() + 1));
@@ -358,10 +362,16 @@ pub(super) fn banded_certified_inertia(
 }
 
 #[cfg(test)]
+/// Absolute products, rounded gaps, band distance, and row stride.
+#[cfg(test)]
+type RecordedResidual = (Vec<f64>, Vec<f64>, usize, usize);
+
 thread_local! {
     pub(super) static BANDED_CERTIFIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static BANDED_RESIDUALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static OFF_DIAG_RESIDUAL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static RECORDED_RESIDUAL: std::cell::RefCell<Option<RecordedResidual>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Enclosure of the symmetrized entry `(A_ij + A_ji) / 2 - shift δ_ij`.
@@ -1063,11 +1073,42 @@ mod tests {
             }
         }
         OFF_DIAG_RESIDUAL.with(|count| count.set(0));
+        RECORDED_RESIDUAL.with(|slot| *slot.borrow_mut() = None);
         let certified = banded_certified_inertia(a.view(), 0.0).expect("banded inertia");
         let off = OFF_DIAG_RESIDUAL.with(|count| count.get());
         assert!(
             off >= 1,
             "the banded factor residual ignored the off-diagonal products"
+        );
+        let (term_abs, diff_abs, kd, w) = RECORDED_RESIDUAL
+            .with(|slot| slot.borrow_mut().take())
+            .expect("the banded factor residual recorded no products");
+        let mut recorded = 0usize;
+        for i in 1..n {
+            for j in i.saturating_sub(kd)..i {
+                let slot = i * w + (i - j);
+                if term_abs[slot] > 0.0 {
+                    recorded += 1;
+                }
+                assert!(
+                    diff_abs[slot].is_finite(),
+                    "the banded factor residual recorded a non-finite off-diagonal gap"
+                );
+            }
+        }
+        assert!(
+            recorded >= 1,
+            "the banded factor residual ignored the off-diagonal products"
+        );
+        let zero = Array2::<f64>::zeros((n, n));
+        let term_zero = vec![0.0_f64; n * w];
+        let mut diff_one = vec![0.0_f64; n * w];
+        diff_one[w + 1] = 1.0;
+        let norm = band_factor_residual(zero.view(), 0.0, &term_zero, &diff_one, n, kd, w)
+            .expect("factor residual");
+        assert!(
+            norm >= std::f64::consts::SQRT_2,
+            "the banded factor residual ignored the off-diagonal products, norm {norm:e}"
         );
         assert!(
             certified.3 > 0.0,
