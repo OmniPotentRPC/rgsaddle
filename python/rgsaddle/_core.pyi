@@ -219,7 +219,9 @@ class SaddleIndex:
 
     @property
     def converged(self) -> bool:
-        """Every resolved pair met residual_tol, or the space filled."""
+        """
+        The index is settled; false when max_actions ran out first and it is a lower bound.
+        """
 
     @property
     def curvatures(self) -> NDArray[numpy.float64]:
