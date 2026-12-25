@@ -369,6 +369,7 @@ thread_local! {
     pub(super) static BANDED_CERTIFIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static BANDED_RESIDUALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static OFF_DIAG_RESIDUAL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    #[cfg(test)]
     pub(super) static RECORDED_RESIDUAL: std::cell::RefCell<Option<RecordedResidual>> =
         const { std::cell::RefCell::new(None) };
 }
