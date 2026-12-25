@@ -1602,10 +1602,14 @@ pub struct FeastSpectrum {
 /// positive definite `B`. Both matrices are symmetrised as `(m + m^T) / 2`.
 /// Each iteration applies the spectral projector of the interval to `B Y` by
 /// eight-node Gauss-Legendre quadrature of the resolvent on the upper half of
-/// the circle through the interval ends. Each node factors the complex shift
-/// `(z B - A)` once and reuses that LU on every loop. A Rayleigh-Ritz step on the filtered
-/// block gives the next `Y`; directions whose `B`-Gram eigenvalue is below
-/// `sqrt(eps)` of the largest are dropped. The subspace starts at 16 columns
+/// the circle through the interval ends. Each node factors its shift once and
+/// reuses that factor on every loop. When the band at `1e-12` of the matrix
+/// scale is cheaper than a dense factor, that band is the factor and the
+/// entries outside it stay in the remainder. Otherwise the factor is a dense
+/// LU of the full shift. The published residual is the full pencil. A
+/// Rayleigh-Ritz step on the filtered block gives the next `Y`; directions
+/// whose `B`-Gram eigenvalue is below `sqrt(eps)` of the largest are dropped.
+/// The subspace starts at 16 columns
 /// and doubles, up to `n`, while every kept column lands in the interval, since
 /// such a subspace cannot show that it holds every eigenvalue there.
 ///

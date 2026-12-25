@@ -584,8 +584,8 @@ fn block_eigenvalues(diagonal: f64, other: f64, off: f64) -> [Interval; 2] {
 /// Outward square root of an enclosure.
 ///
 /// `rgsafemath-core` 0.12 publishes no square-root kernel. A rounded root is
-/// kept when [`Interval::square`] proves that side, and only then does the
-/// endpoint move outward.
+/// kept when [`Interval::square`] proves that side. Otherwise the endpoint
+/// moves one step outward.
 #[cfg(feature = "faer")]
 fn sqrt_interval(value: Interval) -> Interval {
     if value.hi < 0.0 || !value.is_finite() {
@@ -838,16 +838,17 @@ fn one_norm_mat(matrix: &faer::Mat<f64>, n: usize) -> f64 {
 /// Half width that a numeric factorization says holds every negative
 /// eigenvalue and more than `n_remove` eigenvalues of `A`.
 ///
-/// The search starts at `start` and grows by [`WINDOW_GROWTH`] until the
-/// count holds, or until `reach.max(cover)`. `cover` is not a starting
-/// width. Each step is one pair of numeric factors. The returned probe
-/// count is that pair count. Published inertia counts stay on
-/// [`pencil_inertia`].
+/// The search starts at a positive `start` and grows by [`WINDOW_GROWTH`]
+/// until the count holds, or until `reach.max(cover)`. `cover` is a ceiling,
+/// not a starting width. A start that is not positive is refused. Each step
+/// is one pair of numeric factors. The returned probe count is that pair
+/// count. Published inertia counts stay on [`pencil_inertia`].
 ///
 /// # Errors
 ///
 /// [`SaddleError::Shape`] when `a` is not square;
-/// [`SaddleError::NonFinite`] for a non-finite entry or bound.
+/// [`SaddleError::NonFinite`] for a non-finite entry or bound;
+/// [`SaddleError::Invalid`] when `start` is not positive.
 pub fn pencil_window_limit(
     a: ArrayView2<f64>,
     start: f64,
@@ -878,11 +879,12 @@ pub fn pencil_window_limit(
         Ok(low.0 == 0 && inside > n_remove)
     };
     let ceiling = reach.max(cover);
-    let mut limit = if start > 0.0 {
-        start.min(ceiling)
-    } else {
-        cover
-    };
+    if start <= 0.0 {
+        return Err(SaddleError::Invalid(
+            "pencil_window_limit start must be positive".into(),
+        ));
+    }
+    let mut limit = start.min(ceiling);
     while !holds(limit)? {
         if limit.partial_cmp(&ceiling) != Some(std::cmp::Ordering::Less) {
             break;
@@ -1249,6 +1251,22 @@ mod tests {
             clean_gap - dirty_gap < margin,
             "the dense factor added the off-band remainder twice, clean {clean_gap:e} dirty {dirty_gap:e}"
         );
+    }
+
+    #[test]
+    fn a_non_positive_start_does_not_begin_at_the_cover() {
+        let a = array![[-2.0, 0.0], [0.0, 3.0]];
+        for start in [0.0, -1.0] {
+            let found = pencil_window_limit(a.view(), start, 4.0, 8.0, 0);
+            assert!(
+                matches!(
+                    found,
+                    Err(SaddleError::Invalid(ref message))
+                        if message == "pencil_window_limit start must be positive"
+                ),
+                "a non-positive start began at the Gershgorin cover, got {found:?}"
+            );
+        }
     }
 
     #[test]

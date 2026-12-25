@@ -110,8 +110,12 @@ whose eigenvalues lie in the closed interval =[interval.0, interval.1]=.
 =b = None= is the standard problem and =Some(b)= a symmetric positive definite
 =B=.
 It follows Polizzi's FEAST: Gauss-Legendre quadrature of the resolvent on the
-circle through the interval ends, one complex shifted solve per node, and a
-Rayleigh-Ritz step on the filtered subspace.
+circle through the interval ends, one complex factor per node reused on every
+loop, and a Rayleigh-Ritz step on the filtered subspace.
+When the band at =1e-12= of the matrix scale is cheaper than a dense factor,
+that band is the factor and the entries outside it stay in the remainder.
+Otherwise the factor is a dense LU of the full shift. The published residual
+is the full pencil. Off-band entries are not dropped.
 The subspace starts at 16 columns and doubles while the interval fills it, so
 the caller does not size it.
 =FeastSpectrum= holds the values, the =B=-orthonormal vectors, the residual of
