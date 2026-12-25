@@ -526,14 +526,14 @@ pub struct BandConfig {
     /// installed with [`Solver::set_fire_preset`] so the kick uses the
     /// force at the corrected point. Table 1 sets `N_delay` to 20. The
     /// paper's test `i < N_delay` with `i` starting at 1 holds the opening
-    /// step for 19 steps. rgmin 1.4.0 holds it for the first 20 steps.
+    /// step for 19 steps. The rgmin 2.2.1 solver holds it for the first 20 steps.
     /// Holding it for 19 would also move the delay before the step grows,
     /// so this solver keeps 20. The velocity mix takes both `(1 - alpha)`
     /// and the norm from the kicked velocity. Algorithm 4 as printed in
     /// arXiv:1908.02038v4 writes both from the velocity before the kick.
     /// LAMMPS `src/min_fire.cpp` reads the norm before the kick and
-    /// applies `(1 - alpha)` to the kicked velocity, which is the split
-    /// `Solver::set_fire_mix_pre_kick` gives in rgmin 1.4.0. This crate
+    /// applies `(1 - alpha)` to the kicked velocity. That split is
+    /// `Solver::set_fire_mix_pre_kick` in rgmin 2.2.1. This crate
     /// leaves that option off. A non-positive power evaluates the force
     /// again at the corrected point, so that step adds one surface row for
     /// each interior image. That is `n_images - 2` rows on a warm step

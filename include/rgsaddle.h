@@ -578,7 +578,8 @@ typedef enum {
    * is also the eOn session default.
    */
   RGSADDLE_FIRE_RGMIN = 0,
-  /** FIRE 2.0, Guénolé et al. 2020, Algorithm 2 and Table 1. The kick uses the force at the corrected point. */
+  /** FIRE 2.0, Guénolé et al. 2020, Algorithm 2 and Table 1. The kick
+   * uses the force at the corrected point. */
   RGSADDLE_FIRE_GUENOLE2020 = 1
 } rgsaddle_fire_variant_t;
 
@@ -593,7 +594,7 @@ typedef enum {
  * RGSADDLE_FIRE_RGMIN, and the band stays unchanged.
  * A different accepted code rebuilds the optimizer the way
  * rgsaddle_band_set_time_step does, which clears an armed climbing image.
- * On one debug build against rgmin 1.4.0, a 9-image double-well band
+ * On one debug build against rgmin 2.2.1, a 9-image double-well band
  * (force tolerance 1e-3, maximum move 0.1, climbing always on, saddle
  * check off, min-mode off) took 43 steps and 352 rows on
  * RGSADDLE_FIRE_RGMIN and 32 steps and 380 rows on
