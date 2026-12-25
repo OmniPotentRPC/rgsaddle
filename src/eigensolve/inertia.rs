@@ -897,6 +897,9 @@ fn window_signs(a: ArrayView2<f64>, shift: f64) -> Result<(usize, usize, usize),
     }
     #[cfg(feature = "faer")]
     {
+        if let Some(signs) = super::contour_band::banded_window_signs(a, shift) {
+            return Ok(signs);
+        }
         let mut factored = faer::Mat::<f64>::zeros(n, n);
         for i in 0..n {
             for j in 0..n {
@@ -984,6 +987,26 @@ fn frobenius_upper(values: &[f64]) -> f64 {
 mod tests {
     use super::*;
     use ndarray::{Array2, array};
+
+    /// A diagonal pencil of order 96 takes the banded sign count when
+    /// the window chooser probes a half width.
+    #[test]
+    fn the_window_chooser_counts_a_band_without_a_dense_factor() {
+        let n = 96usize;
+        let mut a = ndarray::Array2::<f64>::zeros((n, n));
+        for i in 0..n {
+            a[(i, i)] = if i == 0 { 0.0 } else { 1.0 + 0.01 * i as f64 };
+        }
+        super::super::contour_band::BANDED_WINDOW_SIGNS.with(|count| count.set(0));
+        let (limit, probes) =
+            pencil_window_limit(a.view(), 1.0e-6, 4.0, 8.0, 0).expect("window limit");
+        let banded = super::super::contour_band::BANDED_WINDOW_SIGNS.with(|count| count.get());
+        assert!(
+            banded >= 2 && banded == 2 * probes,
+            "the window chooser used a dense factor on a band: banded {banded} probes {probes}"
+        );
+        assert_eq!(limit.to_bits(), 1.0e-6_f64.to_bits());
+    }
 
     #[test]
     fn a_diagonal_shift_counts_both_signs() {

@@ -124,6 +124,94 @@ pub(super) fn band_is_cheaper(n: usize, kd: usize) -> bool {
     kd.saturating_mul(kd).saturating_mul(32) < n.saturating_mul(n)
 }
 
+/// Numeric signs of a real symmetric banded `A - shift I`.
+///
+/// The factorization is a banded `L D L^T` of the entries inside the
+/// relative band. It only chooses a window. `None` means the band is not
+/// cheaper or a pivot is too small, and the caller uses the dense factor.
+pub(super) fn banded_window_signs(a: ArrayView2<f64>, shift: f64) -> Option<(usize, usize, usize)> {
+    let n = a.nrows();
+    if n < 64 {
+        return None;
+    }
+    let mut scale = 0.0_f64;
+    for value in a.iter() {
+        scale = scale.max(value.abs());
+    }
+    let cut = BAND_RELATIVE * scale;
+    let mut kd = 0usize;
+    for i in 0..n {
+        for j in 0..i {
+            let dist = i - j;
+            if dist > kd && a[(i, j)].abs() > cut {
+                kd = dist;
+            }
+        }
+    }
+    if !band_is_cheaper(n, kd) {
+        return None;
+    }
+    let w = kd + 1;
+    // lower[i * w + (i - j)] is entry (i, j) for j <= i.
+    let mut lower = vec![0.0_f64; n * w];
+    for i in 0..n {
+        for j in i.saturating_sub(kd)..=i {
+            let mut value = 0.5 * (a[(i, j)] + a[(j, i)]);
+            if i == j {
+                value -= shift;
+            }
+            if !value.is_finite() {
+                return None;
+            }
+            lower[i * w + (i - j)] = value;
+        }
+    }
+    let mut diag = vec![0.0_f64; n];
+    let tiny = f64::EPSILON * scale.max(shift.abs()).max(f64::MIN_POSITIVE);
+    for j in 0..n {
+        let start = j.saturating_sub(kd);
+        let mut pivot = lower[j * w];
+        for k in start..j {
+            let ljk = lower[j * w + (j - k)];
+            pivot -= ljk * ljk * diag[k];
+        }
+        if !pivot.is_finite() || pivot.abs() <= tiny {
+            return None;
+        }
+        diag[j] = pivot;
+        let end = (j + kd).min(n - 1);
+        for i in (j + 1)..=end {
+            let mut acc = lower[i * w + (i - j)];
+            let from = i.saturating_sub(kd).max(start);
+            for k in from..j {
+                acc -= lower[i * w + (i - k)] * lower[j * w + (j - k)] * diag[k];
+            }
+            let l = acc / pivot;
+            if !l.is_finite() {
+                return None;
+            }
+            lower[i * w + (i - j)] = l;
+        }
+    }
+    let mut negative = 0_usize;
+    let mut positive = 0_usize;
+    for value in diag {
+        if value < 0.0 {
+            negative += 1;
+        } else {
+            positive += 1;
+        }
+    }
+    #[cfg(test)]
+    BANDED_WINDOW_SIGNS.with(|count| count.set(count.get() + 1));
+    Some((negative, 0, positive))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static BANDED_WINDOW_SIGNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Partial-pivoting LU of a complex band.
 pub(super) struct ComplexBandLu {
     kl: usize,
