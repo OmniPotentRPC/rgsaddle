@@ -18,7 +18,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Zip};
-use rgmin::{Accept, Conjugacy, ConjugacyContext, Control, FireVariant, Method, SmallEigenError, Solver};
+use rgmin::{
+    Accept, Conjugacy, ConjugacyContext, Control, FireVariant, Method, SmallEigenError, Solver,
+};
 
 use crate::error::SaddleError;
 use crate::force::ForceGate;
