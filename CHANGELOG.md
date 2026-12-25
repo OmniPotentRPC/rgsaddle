@@ -10,14 +10,18 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 ### Changed
 
 - `Rotation::gradient` solves its quaternion matrix once. It solved the same matrix again for each Cartesian component.
-- The crate needs `rgmin` 2.2. A walk can differ in the last digits from one with `rgmin` 2.0, because the small matrices of the rational-function steps are solved by another iteration since 2.1.
+- The crate needs `rgmin` 2.2.1 and `rgsafemath-core` 0.12. A walk can differ in the last digits from one with `rgmin` 2.0, because the small matrices of the rational-function steps are solved by another iteration since 2.1. The eigenpairs of the tridiagonal matrix of a Lanczos estimate have the same digits on every host since 2.2.1.
 - The mode of a Lanczos estimate has no negative component along the direction it started from. Its sign was arbitrary, and the error of a forward difference changes its sign with the mode, so a search with `FiniteDifference::Forward` can take other steps. The tridiagonal matrix of the estimate is solved with `rgmin`, and a solve that does not converge is an error.
+- The expected improvement of the direction cover takes its Cholesky factor and the normal distribution from `rgsafemath-core`. The score of a suggestion can differ in its last digits.
+- `spd_logdet` takes the factor of a matrix with fewer than 32 rows from `rgsafemath-core`, and its result can differ in the last digits. Which matrices it refuses is the same, and so is every result from 32 rows on.
+- `spline::simpson_rule` takes its weights from `rgsafemath-core`, which rounds each of them once. They are NaN when there is no pair of intervals or the length of the interval is not finite.
 
 ### Fixed
 
 - `connect` returns an error when the Hessian of a saddle is not finite or its spectrum does not converge, and it runs without the `faer` feature. A Hessian that is not finite was read as one without a negative curvature, and the other two cases were a panic.
 - `kabsch_rotation` and `kabsch_rmsd` turn an almost straight chain back about its axis. With a bend `b` in a chain of length `l` the turn was open by up to `EPSILON (l / b)^2`, because the quaternion matrix is rounded at the square of the coordinates. The neighbour fit of a free band, the alignment in `connect` and the structure distance of the ART search use this rotation.
 - `nichols::sym_eigh` returns the spectrum of a Hessian in any unit, and the index-1 and P-RFO steps on top of it need less time from 15 coordinates on. It was a Jacobi iteration that stopped at couplings below 1e-15 whatever the size of the diagonal, so a Hessian with entries below that came back as it was, and that ended after 64 sweeps without a check that they were enough. The spectrum comes from faer. The steps change by rounding, and with 300 coordinates the spectrum takes about a twentieth of the time.
+- A search for neighbours leaves the allocator of the program alone. On glibc the first one switched off memory mappings and the return of freed memory for the whole process, so a program that called this crate kept the memory it freed. The crate needs `linkcell` 0.8.9 and `minimage` 0.3.6.
 - The descriptor band returns the error when the rigid fit of two neighbouring images fails. It went on with the plain difference of the images, which depends on the turn between them.
 
 ## [3.1.0] - 2026-12-24

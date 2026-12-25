@@ -1,2 +1,0 @@
-=spd_logdet= takes the factor of a matrix with fewer than 32 rows from =rgsafemath-core=, and its result can differ in the last digits.
-Which matrices it refuses is the same, and so is every result from 32 rows on.

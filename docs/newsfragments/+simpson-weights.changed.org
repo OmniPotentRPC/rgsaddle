@@ -1,2 +1,0 @@
-=spline::simpson_rule= takes its weights from =rgsafemath-core=, which rounds each of them once.
-They are NaN when there is no pair of intervals or the length of the interval is not finite.

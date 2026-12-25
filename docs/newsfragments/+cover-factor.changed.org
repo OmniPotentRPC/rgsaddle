@@ -1,2 +1,0 @@
-The expected improvement of the direction cover takes its Cholesky factor and the normal distribution from =rgsafemath-core=.
-The score of a suggestion can differ in its last digits.
