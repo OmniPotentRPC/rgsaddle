@@ -59,7 +59,7 @@ readcon-db = { version = "0.4.0", optional = true }
 # terminal image through its LevelSetConstraint, the dimer rotation memory
 # uses LbfgsPairs::push_positive, connect steps with Sqnm, and the conjugate
 # translation of the minimum mode measures its length with bb1_length.
-rgmin = "2.2"
+rgmin = "2.2.1"
 eindir-core = "0.6.0"
 ndarray = "0.17"
 rgsafemath-core = { version = "0.12", features = ["ndarray"] }

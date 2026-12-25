@@ -844,11 +844,11 @@ dependencies = [
 
 [[package]]
 name = "gauss-jacobi-quad"
-version = "0.6.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56038dae1c72a7ab29e503c2c661e0b91c8cb82402477fc6fa3eee32f57a22d2"
+checksum = "cec71a7163922cfde6af8d9c1a8a628725d92a711f6b19b39eb949687a89b6cb"
 dependencies = [
- "rgsafemath-core 0.11.0",
+ "rgsafemath-core",
  "rustfft",
  "thiserror 1.0.69",
 ]
@@ -2115,16 +2115,16 @@ dependencies = [
 
 [[package]]
 name = "rgdesc-core"
-version = "0.4.1"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b63dc6f7a03edf2dd82e1c79d56fd5f1cfd413d38ea7e2f8c2278352dcea15e"
+checksum = "5174e0f808e36b50862078d92781e6ffaf0bbb8c74262d16db8031fe3b34a689"
 dependencies = [
  "faer",
  "libm",
  "linkcell",
  "minimage",
  "ndarray",
- "rgsafemath-core 0.11.0",
+ "rgsafemath-core",
  "serde",
  "serde_json",
  "sha2",
@@ -2133,9 +2133,9 @@ dependencies = [
 
 [[package]]
 name = "rgmin"
-version = "2.2.0"
+version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1bf956f3d0da1f95580613dfe42dceef8e89256403a57e374e544603049d8631"
+checksum = "4478dde204efac59cb5b7e123a95b8d18498f85bdc16d16dc729403aada46a48"
 dependencies = [
  "dlpk",
  "eindir-core",
@@ -2148,7 +2148,7 @@ dependencies = [
  "rand 0.9.5",
  "rayon",
  "rgdesc-core",
- "rgsafemath-core 0.11.0",
+ "rgsafemath-core",
  "thiserror 2.0.21",
 ]
 
@@ -2201,18 +2201,12 @@ dependencies = [
  "rgmin",
  "rgpot-core",
  "rgpot-pair",
- "rgsafemath-core 0.12.0",
+ "rgsafemath-core",
  "rug",
  "sha2",
  "thiserror 2.0.21",
  "zerocopy",
 ]
-
-[[package]]
-name = "rgsafemath-core"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "383f0e8e6700afd28e14858de57c75d8baad032df6379e163468e8bb26e898ba"
 
 [[package]]
 name = "rgsafemath-core"
