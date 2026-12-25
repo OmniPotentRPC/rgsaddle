@@ -15,7 +15,7 @@ concurrency:
 jobs:
   tag:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    uses: stackhands/.github/.github/workflows/release-tag.yml@d926215bb3f54cb2bbeff4be1f9719d326a2812d # main
+    uses: stackhands/.github/.github/workflows/release-tag.yml@77b2459c70fae932514bb7d581046b78b79a94bc # main
 
   publish:
     needs: [tag]
