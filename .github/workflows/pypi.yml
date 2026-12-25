@@ -19,6 +19,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  tag:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    uses: stackhands/.github/.github/workflows/release-tag.yml@d926215bb3f54cb2bbeff4be1f9719d326a2812d # main
+
   # A tag cut before this workflow existed carries no helper script, so
   # the comparison is inline. The later jobs check out the commit
   # recorded here, so a tag moved mid-run does not change what is built.
@@ -217,12 +221,13 @@ jobs:
 
   publish:
     name: Publish to PyPI
-    needs: [versions, wheels, sdist, smoke]
-    if: needs.versions.outputs.tag != ''
+    needs: [tag, versions, wheels, sdist, smoke]
+    if: always() && needs.versions.result == 'success' && needs.wheels.result == 'success' && needs.sdist.result == 'success' && needs.smoke.result == 'success' && (needs.tag.result == 'success' || needs.tag.result == 'skipped') && needs.versions.outputs.tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: pypi
     permissions:
+      contents: read
       id-token: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -231,3 +236,23 @@ jobs:
           path: dist
           merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
+      - uses: stackhands/.github/.github/actions/verify-pypi@d926215bb3f54cb2bbeff4be1f9719d326a2812d # main
+        with:
+          path: dist
+
+  release:
+    name: Publish GitHub release
+    needs: [tag, versions, wheels, sdist, smoke, publish]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: stackhands/.github/.github/actions/release@d926215bb3f54cb2bbeff4be1f9719d326a2812d # main
+        with:
+          artifacts: "pypi-*"

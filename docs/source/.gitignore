@@ -1,0 +1,4 @@
+*.rst
+*/*.rst
+*/*/*.rst
+changelog.md
