@@ -249,7 +249,7 @@ pub(super) fn banded_certified_inertia(
         for j in 0..n {
             let sym = 0.5 * (a[(i, j)] + a[(j, i)]);
             if i.abs_diff(j) > kd {
-                e_sq = e_sq.add_interval(Interval::point(sym).square());
+                e_sq = e_sq.add_interval(enclosed_band(a, 0.0, i, j).square());
                 continue;
             }
             if j > i {
@@ -266,22 +266,18 @@ pub(super) fn banded_certified_inertia(
         }
     }
     let mut diag = vec![0.0_f64; n];
-    let mut pivot_err = vec![0.0_f64; n];
     for j in 0..n {
         let start = j.saturating_sub(kd);
         let mut pivot = lower[j * w];
-        let mut err = 0.0_f64;
         for k in start..j {
             let ljk = lower[j * w + (j - k)];
             let term = ljk * ljk * diag[k];
             pivot -= term;
-            err += term.abs() * (3.0 * f64::EPSILON);
         }
         if !pivot.is_finite() || pivot == 0.0 {
             return None;
         }
         diag[j] = pivot;
-        pivot_err[j] = err * (kd as f64 + 1.0);
         let end = (j + kd).min(n - 1);
         for i in (j + 1)..=end {
             let mut acc = lower[i * w + (i - j)];
@@ -299,22 +295,28 @@ pub(super) fn banded_certified_inertia(
     let mut negative = 0_usize;
     let mut positive = 0_usize;
     let mut min_abs = f64::INFINITY;
-    for (value, err) in diag.iter().zip(&pivot_err) {
-        let cleared = value.abs() - err;
+    for value in &diag {
+        let cleared = value.abs();
         if cleared.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
             return None;
         }
         min_abs = min_abs.min(cleared);
         if *value < 0.0 {
             negative += 1;
-        } else if *value > 0.0 {
-            positive += 1;
         } else {
-            return None;
+            positive += 1;
         }
     }
     let e_norm = sqrt_up(e_sq.hi);
-    let perturb = e_norm;
+    let factor = band_factor_residual(a, shift, &lower, &diag, n, kd, w)?;
+    #[cfg(test)]
+    BANDED_RESIDUALS.with(|count| count.set(count.get() + 1));
+    let perturb = Interval::point(e_norm)
+        .add_interval(Interval::point(factor))
+        .hi;
+    if !perturb.is_finite() {
+        return None;
+    }
     let cheap = unit_lower_inverse_inf_bound(&lower, n, kd, w);
     let inv = if certified_gap(min_abs, cheap, perturb).is_some() {
         cheap
@@ -330,6 +332,93 @@ pub(super) fn banded_certified_inertia(
 #[cfg(test)]
 thread_local! {
     pub(super) static BANDED_CERTIFIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static BANDED_RESIDUALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Enclosure of the symmetrized entry `(A_ij + A_ji) / 2 - shift δ_ij`.
+fn enclosed_band(a: ArrayView2<f64>, shift: f64, i: usize, j: usize) -> Interval {
+    let entry = Interval::point(a[(i, j)])
+        .add_interval(Interval::point(a[(j, i)]))
+        .div_scalar(2.0);
+    if i == j {
+        entry.sub_interval(Interval::point(shift))
+    } else {
+        entry
+    }
+}
+
+/// The nearest-rounded band entry that the numeric factor starts from.
+fn stored_band(a: ArrayView2<f64>, shift: f64, i: usize, j: usize) -> f64 {
+    let mut value = 0.5 * (a[(i, j)] + a[(j, i)]);
+    if i == j {
+        value -= shift;
+    }
+    value
+}
+
+/// Upper bound on the Frobenius norm of `M - L D L^T` inside the band.
+///
+/// `M` is the enclosed symmetrized `A - shift I`. Each entry is the numeric
+/// difference plus a [`rgsafemath_core::gamma`] cover of the product and the
+/// sum, and plus the distance from the stored entry to `M`.
+fn band_factor_residual(
+    a: ArrayView2<f64>,
+    shift: f64,
+    lower: &[f64],
+    diag: &[f64],
+    n: usize,
+    kd: usize,
+    w: usize,
+) -> Option<f64> {
+    let gamma = rgsafemath_core::gamma(4 * (kd + 2));
+    if !gamma.is_finite() {
+        return None;
+    }
+    let tiny = Interval::point(f64::from_bits(1))
+        .mul_interval(Interval::point((kd + 2) as f64))
+        .hi;
+    let inflate = Interval::point(1.0).add_interval(Interval::point(gamma)).hi;
+    let mut squares = Interval::point(0.0);
+    for i in 0..n {
+        let k0 = i.saturating_sub(kd);
+        for j in k0..=i {
+            let mut acc = 0.0_f64;
+            let mut abs_sum = 0.0_f64;
+            for k in k0..=j {
+                let lik = if k == i { 1.0 } else { lower[i * w + (i - k)] };
+                let ljk = if k == j { 1.0 } else { lower[j * w + (j - k)] };
+                let term = lik * diag[k] * ljk;
+                acc += term;
+                abs_sum += term.abs();
+            }
+            let stored = stored_band(a, shift, i, j);
+            let diff = stored - acc;
+            let input = enclosed_band(a, shift, i, j).sub_interval(Interval::point(stored));
+            let input_err = input.lo.abs().max(input.hi.abs());
+            let magnitude = Interval::point(abs_sum)
+                .mul_interval(Interval::point(inflate))
+                .add_interval(Interval::point(stored.abs()))
+                .hi;
+            let round = Interval::point(gamma)
+                .mul_interval(Interval::point(magnitude))
+                .add_interval(Interval::point(tiny))
+                .hi;
+            let bound = Interval::point(diff.abs())
+                .add_interval(Interval::point(round))
+                .add_interval(Interval::point(input_err))
+                .hi;
+            if !bound.is_finite() {
+                return None;
+            }
+            let square = Interval::point(bound).square();
+            squares = squares.add_interval(square);
+            if i != j {
+                squares = squares.add_interval(square);
+            }
+        }
+    }
+    let norm = sqrt_up(squares.hi);
+    norm.is_finite().then_some(norm)
 }
 
 /// Spectral gap of `L D L^T` after removing `perturb`, when `inv` upper-bounds
@@ -362,10 +451,10 @@ fn unit_lower_inverse_inf_bound(lower: &[f64], n: usize, kd: usize, w: usize) ->
         let mut acc = 1.0_f64;
         let row = i * w;
         for k in k0..i {
-            let mut prod = lower[row + (i - k)].abs() * row_sum[k];
-            prod = prod.next_up();
-            acc += prod;
-            acc = acc.next_up();
+            let prod = Interval::point(lower[row + (i - k)].abs())
+                .mul_interval(Interval::point(row_sum[k]))
+                .hi;
+            acc = Interval::point(acc).add_interval(Interval::point(prod)).hi;
         }
         if !acc.is_finite() {
             return f64::INFINITY;
@@ -393,8 +482,9 @@ fn inverse_one_norm_upper(lower: &[f64], n: usize, kd: usize, w: usize) -> f64 {
         let mut col = 1.0_f64;
         let end = (j + kd).min(n - 1);
         for i in (j + 1)..=end {
-            col += lower[i * w + (i - j)].abs();
-            col = col.next_up();
+            col = Interval::point(col)
+                .add_interval(Interval::point(lower[i * w + (i - j)].abs()))
+                .hi;
         }
         if col > max_col {
             max_col = col;
@@ -402,21 +492,24 @@ fn inverse_one_norm_upper(lower: &[f64], n: usize, kd: usize, w: usize) -> f64 {
     }
     // Substitution dots of length `kd` (FMA or separate mul/add) plus the
     // absolute-column sum. Four units of γ_kd cover that model.
-    let steps = 4.0 * (kd as f64 + 1.0);
-    let unit = (steps * f64::EPSILON).next_up();
-    if unit.partial_cmp(&1.0) != Some(std::cmp::Ordering::Less) {
+    let gamma = rgsafemath_core::gamma(4 * (kd + 1));
+    let summed = rgsafemath_core::gamma(2 * n);
+    if !gamma.is_finite() || !summed.is_finite() {
         return f64::INFINITY;
     }
-    let gamma = (unit / (1.0 - unit)).next_up();
-    let mut beta = gamma * max_col;
-    beta = beta.next_up();
-    let mut alpha_up = alpha * (1.0 + 2.0 * (n as f64) * f64::EPSILON);
-    alpha_up = alpha_up.next_up();
-    let denom = (1.0 - alpha_up * beta).next_down();
+    let beta = Interval::point(gamma)
+        .mul_interval(Interval::point(max_col))
+        .hi;
+    let alpha_up = Interval::point(alpha)
+        .mul_interval(Interval::point(1.0).add_interval(Interval::point(summed)))
+        .hi;
+    let denom = Interval::point(1.0)
+        .sub_interval(Interval::point(alpha_up).mul_interval(Interval::point(beta)))
+        .lo;
     if denom.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         return f64::INFINITY;
     }
-    (alpha_up / denom).next_up()
+    Interval::point(alpha_up).div_scalar(denom).hi
 }
 
 fn inverse_one_norm_computed(lower: &[f64], n: usize, kd: usize, w: usize) -> f64 {
@@ -907,6 +1000,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_banded_inertia_encloses_the_factor_residual() {
+        let n = 96usize;
+        let mut a = Array2::<f64>::zeros((n, n));
+        for i in 0..n {
+            a[(i, i)] = 4.0 + 0.01 * i as f64;
+            if i + 1 < n {
+                a[(i, i + 1)] = -0.2;
+                a[(i + 1, i)] = -0.2;
+            }
+        }
+        a[(0, n - 1)] = 1.0e-13;
+        a[(n - 1, 0)] = 1.0e-13;
+        BANDED_RESIDUALS.with(|count| count.set(0));
+        let (negative, zero, positive, gap) =
+            banded_certified_inertia(a.view(), 0.0).expect("banded inertia");
+        let used = BANDED_RESIDUALS.with(|count| count.get());
+        assert!(
+            used >= 1,
+            "the banded inertia skipped the enclosed factor residual"
+        );
+        assert_eq!((negative, zero, positive), (0, 0, n));
+        assert!(gap > 0.0, "the enclosed band residual cleared no gap");
     }
 
     #[test]
