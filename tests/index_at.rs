@@ -123,6 +123,7 @@ fn the_action_budget_leaves_the_count_open() {
 }
 
 #[test]
+#[allow(clippy::result_large_err)]
 fn a_vineyard_pair_refuses_an_unresolved_index() {
     let origin = Array1::zeros(240);
     let minimum = Quadratic::new(&spectrum(&[], 0.5, 240));
