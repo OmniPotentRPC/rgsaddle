@@ -36,8 +36,26 @@
 //! doi:10.1063/1.2815812. The Ritz values are those of the symmetrized
 //! operator on the space, so by Cauchy interlacing the k-th bounds that
 //! operator's k-th eigenvalue from above and the count of negative Ritz
-//! values never exceeds its index. A block of two seeds or more carries
-//! a degenerate pair.
+//! values never exceeds its index.
+//!
+//! The count can fall short in two ways, and the search goes on until both
+//! are excluded. A Ritz value lies within its residual of an eigenvalue, so
+//! a curvature whose interval of that radius holds the threshold has no sure
+//! sign. And a mode that hardly overlaps the start vectors shows up late,
+//! after the residuals of the others are small. The residuals bound that
+//! overlap: `x . u (mu - theta) = x . r` for an eigenvector `x` of curvature
+//! `mu` and a Ritz pair `(theta, u)` of residual `r`. Of all start vectors
+//! drawn from a cube, the share with so small an overlap has to be under
+//! 1 in 100. This is the certificate by the start vector of van Dorsselaer,
+//! Hochstenbach, and van der Vorst, SIAM J. Matrix Anal. Appl. 22, 837
+//! (2001), doi:10.1137/S0895479800366859, with the residuals in place of the
+//! Lanczos polynomial, so it holds for blocks and hints. It takes no action
+//! of its own. A finite difference makes the residuals, and so the bound,
+//! approximate.
+//!
+//! One start vector sees one direction of the eigenspace of a repeated
+//! curvature. When as many equal negative curvatures turn up as the start
+//! vectors can show, the space gets one more random vector.
 //!
 //! A forward difference of displacement `dr` along a unit vector `v` is
 //! off by `dr / 2 T[v, v]`, with `T` the third derivative: a flat mode
@@ -69,6 +87,7 @@
 //! coordinate of atoms and cell, [`crate::IndexCheck`].
 
 use ndarray::{Array1, Array2, ArrayView1};
+use rgsafemath_core::Interval;
 
 use crate::eigensolve::faer_eigh;
 use crate::error::SaddleError;
@@ -101,6 +120,26 @@ pub(crate) fn counts_as_negative(curvature: f64, negative_tol: f64) -> bool {
 /// the displacement in units where a curvature is a large number.
 const FORWARD_DOUBT: f64 = 1000.0;
 
+/// Largest chance, over the draw of the start vectors, that a negative mode
+/// overlaps them too little to be seen.
+const MISSED_MODE: f64 = 1.0e-2;
+
+/// Bound on the chance that `count` start vectors, with components uniform on
+/// `[-1, 1]`, have overlaps with one unit vector whose root sum of squares is
+/// at most `overlap`.
+///
+/// The density of one overlap is at most `1 / sqrt(2)`, since no section of
+/// the unit cube through its centre has a volume above `sqrt(2)`: Ball, Proc.
+/// Amer. Math. Soc. 97, 465 (1986), doi:10.1090/S0002-9939-1986-0840631-0.
+/// The volume of the ball of that radius in `count` dimensions does the rest.
+fn chance_of_overlap(overlap: f64, count: usize) -> f64 {
+    let mut ball = if count % 2 == 0 { 1.0 } else { 2.0 };
+    for k in (2 + count % 2..=count).step_by(2) {
+        ball *= std::f64::consts::TAU / k as f64;
+    }
+    ball * (overlap * std::f64::consts::FRAC_1_SQRT_2).powi(count.min(1000) as i32)
+}
+
 /// Controls of the saddle-index certification.
 ///
 /// The defaults resolve the four lowest curvatures, and the first
@@ -126,14 +165,15 @@ const FORWARD_DOUBT: f64 = 1000.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct SaddleIndexCheck {
-    /// Vectors that enter the Krylov space per expansion, the start
-    /// vectors included. Two or more carry a degenerate pair.
+    /// Vectors that enter the Krylov space per expansion. The space starts
+    /// from as many, one of them pseudo-random at least.
     pub block: usize,
     /// Lowest curvatures resolved. The first non-negative curvature
     /// past every negative one is resolved as well.
     pub lowest: usize,
     /// Residual norm `|H u - θ u|` each resolved Ritz pair meets, in
-    /// energy per length squared.
+    /// energy per length squared. A curvature closer to `-negative_tol`
+    /// than its residual is refined until its sign is sure.
     pub residual_tol: f64,
     /// A curvature under `-negative_tol`, in energy per length squared,
     /// counts as negative.
@@ -272,10 +312,13 @@ pub struct SaddleIndex {
     pub curvatures: Vec<f64>,
     /// Residual norms `|H u - θ u|` of those Ritz pairs.
     pub residuals: Vec<f64>,
-    /// Every listed pair met the residual tolerance, or the Krylov space
-    /// filled the free space, and the error of a forward difference leaves
-    /// no curvature that decides the index in doubt. False when the action
-    /// budget ran out first; the index then still bounds that of the
+    /// The index is settled: every listed pair met the residual tolerance,
+    /// no residual reaches from a curvature that decides the index to the
+    /// threshold, and another negative mode would overlap the start vectors
+    /// less than all but 1 in 100 draws of them. A Krylov space that filled
+    /// the free space settles it as well. The error of a forward difference
+    /// leaves no curvature that decides the index in doubt. False when the
+    /// action budget ran out first; the index then still bounds that of the
     /// symmetrized finite-difference Hessian from below.
     pub converged: bool,
     /// Surface evaluations of this certification.
@@ -339,6 +382,12 @@ impl FreeSpace {
                 v.scaled_add(-c, q);
             }
         }
+    }
+
+    fn projected(&self, v: &Array1<f64>) -> Array1<f64> {
+        let mut v = v.clone();
+        self.project(&mut v);
+        v
     }
 
     fn dimension(&self) -> usize {
@@ -464,6 +513,90 @@ impl Krylov {
         t
     }
 
+    /// The vector `w` with `x . v = x . w` for every eigenvector `x` of
+    /// curvature `mu`, given the Ritz pairs `(theta, y)` of the space and a
+    /// start vector `v` in it. The length of `w` is the largest overlap with
+    /// `v` that such an `x` of unit length can have.
+    ///
+    /// An eigenvector `x` has `x . u_i = x . r_i / (mu - theta_i)` with every
+    /// Ritz vector `u_i` of residual `r_i`, since the Hessian is symmetric.
+    /// Hence `w = sum_i (u_i . v) r_i / (mu - theta_i)`, which is also the
+    /// residual of the Galerkin solution of `(mu - H) z = v` in the space, so
+    /// the space grows along it. The first `found` pairs are left out for an
+    /// `x` that is orthogonal to them.
+    fn unseen_part(
+        &self,
+        v: &Array1<f64>,
+        (theta, y): (&Array1<f64>, &Array2<f64>),
+        mu: f64,
+        found: usize,
+    ) -> Array1<f64> {
+        let start: Array1<f64> = self.basis.iter().map(|q| q.dot(v)).collect();
+        let mut weights = y.t().dot(&start);
+        for (i, (weight, &value)) in weights.iter_mut().zip(theta).enumerate() {
+            *weight = if i < found {
+                0.0
+            } else {
+                *weight / (mu - value)
+            };
+        }
+        let mut w = Array1::zeros(v.len());
+        for (&weight, image) in y.dot(&weights).iter().zip(&self.images) {
+            w.scaled_add(weight, image);
+        }
+        // The residuals of the symmetrized operator have no part in the
+        // space. What finite differences leave there is their error.
+        for q in &self.basis {
+            let c = q.dot(&w);
+            w.scaled_add(-c, q);
+        }
+        w
+    }
+
+    /// Bound on the chance, over the draw of `starts`, that an eigenvector
+    /// with a curvature of `threshold` or less is missing from the found
+    /// pairs, and the directions that lower it, best first. `copies` has how
+    /// often each negative curvature is found.
+    ///
+    /// The overlap with a start vector that hides an eigenvector is largest
+    /// near the threshold. Another copy of a curvature that is found already
+    /// is orthogonal to the found pairs. Each copy found takes one of the
+    /// start vectors, so past the second only the last one is left to show
+    /// the next.
+    fn chance_of_a_miss(
+        &self,
+        starts: &[Array1<f64>],
+        pairs: (&Array1<f64>, &Array2<f64>),
+        threshold: f64,
+        copies: &[usize],
+    ) -> (f64, Vec<Array1<f64>>) {
+        let mut worst = (0.0, Vec::new());
+        let negative = copies.len();
+        let found = pairs.0.iter().zip(copies).map(|(&curvature, &copies)| {
+            let left = if copies > 1 { 1 } else { starts.len() };
+            (curvature, negative, left)
+        });
+        for (curvature, found, count) in found.chain([(threshold, 0, starts.len())]) {
+            let mut parts: Vec<(f64, Array1<f64>)> = starts
+                .iter()
+                .map(|v| self.unseen_part(v, pairs, curvature, found))
+                .map(|w| (w.dot(&w), w))
+                .collect();
+            let overlap = parts.iter().map(|(square, _)| square).sum::<f64>().sqrt();
+            // A Ritz value on the curvature itself bounds nothing.
+            let chance = if overlap.is_finite() {
+                chance_of_overlap(overlap, count)
+            } else {
+                f64::INFINITY
+            };
+            if chance > worst.0 {
+                parts.sort_by(|a, b| b.0.total_cmp(&a.0));
+                worst = (chance, parts.into_iter().map(|(_, w)| w).collect());
+            }
+        }
+        worst
+    }
+
     /// The directions whose image has an error of first order.
     fn rough(&self) -> impl Iterator<Item = usize> {
         (0..self.basis.len()).filter(|&k| !self.second_order[k])
@@ -568,8 +701,18 @@ pub(crate) fn certify<S: PointSurface>(
     let mut spent = 0;
     let mut krylov = Krylov::default();
     let mut fresh: Vec<Array1<f64>> = probe.hints.into_iter().take(check.block).collect();
-    while fresh.len() < check.block {
+    let hints: Vec<Array1<f64>> = fresh
+        .iter()
+        .map(|hint| {
+            let hint = space.projected(hint);
+            let length = hint.dot(&hint).sqrt();
+            hint / length
+        })
+        .collect();
+    let mut starts: Vec<Array1<f64>> = Vec::new();
+    while fresh.len() < check.block || starts.is_empty() {
         fresh.push((0..n).map(|_| 2.0 * rng.uniform() - 1.0).collect());
+        starts.push(space.projected(&fresh[fresh.len() - 1]));
     }
     loop {
         let before = krylov.basis.len();
@@ -626,6 +769,10 @@ pub(crate) fn certify<S: PointSurface>(
         let met = m >= target && residuals[..want].iter().all(|r| *r <= check.residual_tol);
         let full = m >= space.dimension();
         let settled = met || full;
+        let undecided = |c: usize| {
+            let eigenvalue = Interval::point(theta[c]).inflate(residuals[c]);
+            eigenvalue.lo <= -check.negative_tol && -check.negative_tol <= eigenvalue.hi
+        };
         // The first of the curvatures that decide the count which the error
         // of the forward differences could carry across the threshold.
         let doubtful = (0..want.min(negative + 1)).find(|&c| {
@@ -647,7 +794,44 @@ pub(crate) fn certify<S: PointSurface>(
             remeasured = true;
             continue;
         }
-        if settled || stuck || spent >= check.max_actions {
+        let mut certain = full;
+        let mut unseen = Vec::new();
+        if met && !full && doubtful.is_none() {
+            // A negative curvature repeated as often as there are start
+            // vectors may have more copies than they can show. A hint shows
+            // one of the curvature it belongs to.
+            let mut saturated = false;
+            let copies: Vec<usize> = (0..negative)
+                .map(|i| {
+                    let same: Vec<usize> = (0..negative)
+                        .filter(|&j| (theta[i] - theta[j]).abs() <= residuals[i] + residuals[j])
+                        .collect();
+                    let hinted = hints
+                        .iter()
+                        .filter(|hint| {
+                            same.iter()
+                                .map(|&j| vectors[j].dot(*hint).powi(2))
+                                .sum::<f64>()
+                                > 0.5
+                        })
+                        .count();
+                    saturated |= same.len() >= starts.len() + hinted;
+                    same.len()
+                })
+                .collect();
+            if saturated && spent < check.max_actions {
+                fresh.push((0..n).map(|_| 2.0 * rng.uniform() - 1.0).collect());
+                starts.push(space.projected(&fresh[0]));
+                continue;
+            }
+            let (chance, directions) =
+                krylov.chance_of_a_miss(&starts, (&theta, &y), -check.negative_tol, &copies);
+            certain = !(0..want.min(negative + 1)).any(undecided) && chance <= MISSED_MODE;
+            if chance > MISSED_MODE {
+                unseen = directions;
+            }
+        }
+        if certain || stuck || spent >= check.max_actions {
             vectors.truncate(want);
             residuals.truncate(want);
             return Ok(Certificate {
@@ -655,20 +839,22 @@ pub(crate) fn certify<S: PointSurface>(
                     index: negative,
                     curvatures: theta.iter().take(want).copied().collect(),
                     residuals,
-                    converged: settled && doubtful.is_none(),
+                    converged: certain && doubtful.is_none(),
                     evaluations: calls,
                 },
                 vectors,
             });
         }
-        let mut order: Vec<usize> = (0..want)
-            .filter(|&c| residuals[c] > check.residual_tol)
-            .collect();
-        order.extend(want..keep);
-        fresh = order
+        let (open, rest): (Vec<usize>, Vec<usize>) = (0..keep).partition(|&c| {
+            c < want && (residuals[c] > check.residual_tol || (c <= negative && undecided(c)))
+        });
+        let rest = rest.into_iter().filter(|&c| c >= want);
+        fresh = open
             .into_iter()
-            .take(check.block)
             .map(|c| residual_vectors[c].clone())
+            .chain(unseen)
+            .chain(rest.map(|c| residual_vectors[c].clone()))
+            .take(check.block)
             .collect();
         while fresh.len() < check.block {
             fresh.push((0..n).map(|_| 2.0 * rng.uniform() - 1.0).collect());

@@ -70,9 +70,18 @@ Here both converge where the force vanishes and the curvature along that mode is
 That holds at a saddle of any index whose other negative modes the force never excites, as on a band that keeps a symmetry of its start.
 The index-1 saddle that Gould, Ortner, and Packwood, Math. Comp. 85, 2939 (2016), doi:10.1090/mcom/3096, analyse is positive definite off its one negative mode, and eOn fails a process search whose prefactor Hessian at the saddle has any other count.
 The check counts the negative curvatures at the converged point without a full Hessian.
-Block Lanczos with full reorthogonalization grows a Krylov space from the search's mode and pseudo-random vectors, one finite-difference action per vector, and stops once the lowest few Ritz pairs and the first non-negative one past the negatives meet a residual.
+Block Lanczos with full reorthogonalization grows a Krylov space from the search's mode and pseudo-random vectors, one finite-difference action per vector, until the lowest few Ritz pairs and the first non-negative one past the negatives meet a residual and the count is certain.
 The Ritz values bound the eigenvalues of the symmetrized operator from above, one by one, so the count of negative Ritz values never exceeds its index.
-A small residual puts each listed Ritz value within that residual of an eigenvalue; the pseudo-random start makes a missed lower eigenvalue unlikely, not impossible.
+A Ritz value lies within its residual of an eigenvalue.
+A curvature that decides the count is refined until that interval leaves out the threshold.
+Small residuals alone do not show that no lower eigenvalue is missing: a soft negative mode that hardly overlaps the start vectors shows up late.
+For an eigenvector \(x\) of curvature \(\mu\) and a Ritz pair \((\theta_i, u_i)\) with residual \(r_i\), \(x \cdot u_i = x \cdot r_i / (\mu - \theta_i)\), since the Hessian is symmetric.
+A start vector \(v\) in the space therefore has \(x \cdot v = x \cdot w\) with \(w = \sum_i (u_i \cdot v)\, r_i / (\mu - \theta_i)\), and \(|w|\) bounds the overlap of a mode that is still unseen.
+The search goes on along \(w\) until fewer than 1 in 100 random starts would have so small an overlap.
+This is the certificate by the start vector of van Dorsselaer, Hochstenbach, and van der Vorst, SIAM J. Matrix Anal. Appl. 22, 837 (2001), doi:10.1137/S0895479800366859, written with the residuals; the density of the overlap comes from the cube sections of Ball, Proc. Amer. Math. Soc. 97, 465 (1986), doi:10.1090/S0002-9939-1986-0840631-0.
+It takes no Hessian action of its own, and finite differences make it approximate.
+A negative curvature that turns up as often as the start vectors can show it may have more copies, so the space then gets one more random vector.
+When =max_actions= runs out first, =converged= is false and the index is a lower bound.
 The random vectors matter: a space grown from a symmetric mode alone stays symmetric and never sees the modes that break the symmetry.
 A forward difference of displacement =dr= along a unit vector \(v\) is off by \(\tfrac{1}{2}\,dr\,T[v, v]\), with \(T\) the third derivative, so a flat mode can come out negative and a shallow negative one positive.
 Every negative curvature and the first non-negative one decide the count.
@@ -80,7 +89,7 @@ Each of them is measured again with a central difference, two gradients, when it
 At the defaults that is 1 eV/Å^2, the error that a third derivative of 2000 eV/Å^3 leaves; a triple bond reaches a quarter of it where its curvature passes zero.
 The space then grows by central differences, until the pairs meet their residual again.
 A negative mode that the error lifts above the first non-negative curvature stays unseen; central differences throughout, or a surface with its own Hessian action, have no error of first order.
-On the 84 free coordinates of the slab in =howto/band=, the certificate of the index-3 point takes 62 to 68 gradients with three curvatures measured again, and that of the index-1 saddle 72 to 76 with two, where a central-difference Hessian takes 168.
+On the 84 free coordinates of the slab in =howto/band=, the certificate of the index-3 point takes 76 to 83 gradients with three curvatures measured again, and that of the index-1 saddle 72 to 80 with two, where a central-difference Hessian takes 168.
 The escape follows Yin, Wang, Chen, Zhang, and Zhang, Phys. Rev. Lett. 124, 090601 (2020), doi:10.1103/PhysRevLett.124.090601: from an index-k saddle, a push along unstable directions leads to saddles of lower index, and the restarted search maximizes along the kept mode only, the index-1 case of Yin, Zhang, and Zhang, SIAM J. Sci. Comput. 41, A3576 (2019), doi:10.1137/19M1253356.
 
 * Steppers

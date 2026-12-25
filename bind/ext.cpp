@@ -2623,7 +2623,7 @@ NB_MODULE(_core, m) {
               "the session's.")
       .def_ro("index", &SaddleIndexPy::index, "Curvatures under -negative_tol; 1 for a first-order saddle.")
       .def_ro("converged", &SaddleIndexPy::converged,
-              "Every resolved pair met residual_tol, or the space filled.")
+              "The index is settled; false when max_actions ran out first and it is a lower bound.")
       .def_prop_ro("curvatures", [](const SaddleIndexPy &self) { return copy_vector(self.curvatures); },
                    nb::rv_policy::move, "Lowest curvatures resolved, ascending, energy per length squared.")
       .def_ro("evaluations", &SaddleIndexPy::evaluations, "Surface evaluations of this certificate.")

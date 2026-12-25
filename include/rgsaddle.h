@@ -2436,10 +2436,12 @@ typedef struct {
   int32_t certified;
   /** Curvatures under -negative_tol; 1 for a first-order saddle. */
   int32_t index;
-  /** 1 when every resolved pair met residual_tol or the Krylov space
-   * filled the free space, and the error of a forward difference leaves
-   * no curvature that decides the index in doubt; 0 when max_actions ran
-   * out first. */
+  /** 1 when the index is settled: every resolved pair met residual_tol, no
+   * residual reaches from a curvature that decides the index to the
+   * threshold, and a negative mode that the start vectors missed is
+   * unlikely, or the Krylov space filled the free space. The error of a
+   * forward difference leaves no such curvature in doubt. 0 when
+   * max_actions ran out first; the index is then a lower bound. */
   int32_t converged;
   /** Curvatures resolved, ascending; min(n_curvatures, capacity) are
    * written. */
