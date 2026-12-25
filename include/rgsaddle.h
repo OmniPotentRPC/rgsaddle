@@ -594,10 +594,10 @@ typedef enum {
  * RGSADDLE_FIRE_RGMIN, and the band stays unchanged.
  * A different accepted code rebuilds the optimizer the way
  * rgsaddle_band_set_time_step does, which clears an armed climbing image.
- * On one debug build against rgmin 2.2.1, a 9-image double-well band
- * (force tolerance 1e-3, maximum move 0.1, climbing always on, saddle
- * check off, min-mode off) took 43 steps and 352 rows on
- * RGSADDLE_FIRE_RGMIN and 32 steps and 380 rows on
+ * tests/fire_variant.rs records these counts on rgmin 2.2.1.
+ * A 9-image double-well band (force tolerance 1e-3, maximum move 0.1,
+ * climbing always on, saddle check off, min-mode off) took 43 steps
+ * and 352 rows on RGSADDLE_FIRE_RGMIN and 32 steps and 380 rows on
  * RGSADDLE_FIRE_GUENOLE2020. The same band with the default min-mode
  * refinement, the saddle check off, and climbing left at
  * CiConfig::after(0.5) took 8 steps and 34 rows on both schedules.
@@ -607,7 +607,9 @@ typedef enum {
  * force tolerance 1e-3, maximum move 0.05, the saddle check off, and
  * min-mode off converged in 1732 steps and 17084 rows on
  * RGSADDLE_FIRE_RGMIN and in 4265 steps and 53480 rows on
- * RGSADDLE_FIRE_GUENOLE2020. One Müller-Brown dimer took 47 steps and
+ * RGSADDLE_FIRE_GUENOLE2020. One Müller-Brown dimer starts at
+ * (0.15, 0.25, 0) with mode (1, -0.5, 0), force tolerance 1e-3,
+ * maximum move 0.2, and the saddle check off. The dimer took 47 steps and
  * 123 force calls on RGSADDLE_FIRE_RGMIN and 35 steps and 127 force
  * calls on RGSADDLE_FIRE_GUENOLE2020.
  * A null band returns RGSADDLE_NULL_BAND. ABI minor 79.

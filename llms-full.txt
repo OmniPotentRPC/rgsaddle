@@ -1860,8 +1860,7 @@ On the Müller-Brown dimer in `tests/fire_variant.rs` (start (0.15, 0.25, 0),
 mode (1, -0.5, 0), force tolerance 1e-3, maximum move 0.2, saddle check off),
 the default schedule converged in 47 steps and 123 force calls and `Guenole2020`
 in 35 steps and 127.
-`tests/fire_variant.rs` records that count on rgmin 2.2.1, and it is not a claim
-about every dimer.
+`tests/fire_variant.rs` records those counts for that dimer on rgmin 2.2.1.
 
 The reported force norm must satisfy the selected `ForceGate`, and the estimated curvature must be negative. If a translation reaches a stationary point, the session measures curvature at that accepted position before reporting convergence. This directional test does not certify the full Hessian index; the saddle check below does.
 

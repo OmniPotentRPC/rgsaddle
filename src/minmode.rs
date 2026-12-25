@@ -363,7 +363,8 @@ pub struct MinModeConfig {
     /// installed with [`rgmin::Solver::set_fire_preset`] so the kick uses
     /// the force at the corrected point. Table 1 sets `N_delay` to 20. The
     /// paper's test `i < N_delay` with `i` starting at 1 holds the opening
-    /// step for 19 steps. The rgmin 2.2.1 solver holds it for the first 20 steps.
+    /// step for 19 steps. The rgmin 2.2.1 solver holds it for the first
+    /// 20 steps.
     /// Holding it for 19 would also move the delay before the step grows,
     /// so this solver keeps 20. The velocity mix takes both `(1 - alpha)`
     /// and the norm from the kicked velocity. Algorithm 4 as printed in
