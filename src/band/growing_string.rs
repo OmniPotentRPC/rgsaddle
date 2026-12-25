@@ -40,7 +40,8 @@ use rgmin::{FireKind, Method, Solver};
 use super::string::{StringConfig, StringSession, check_string};
 use super::{
     BandConfig, BandStatus, BandSurface, Cell, CiConfig, MinModeRefine, SAME_ROW_TOL, build_solver,
-    check_fixed, check_force_driven, pin_fixed_rows, remove_net_translation, zero_fixed,
+    check_fire_variant, check_fixed, check_force_driven, pin_fixed_rows, remove_net_translation,
+    solver_at_adapted_step, zero_fixed,
 };
 use crate::autoneb::ImageEvalPool;
 use crate::error::SaddleError;
@@ -233,6 +234,16 @@ impl GrowingStringConfig {
         self
     }
 
+    /// FIRE schedule of the underlying band.
+    ///
+    /// [`rgmin::FireVariant::Rgmin`] is the default. See
+    /// [`crate::BandConfig::fire_variant`].
+    #[must_use]
+    pub fn with_fire_variant(mut self, fire_variant: rgmin::FireVariant) -> Self {
+        self.band.fire_variant = fire_variant;
+        self
+    }
+
     /// Select the quick-min stepper.
     #[must_use]
     pub fn with_quickmin(mut self, quickmin: bool) -> Self {
@@ -387,23 +398,18 @@ impl FragmentRelaxer {
             } else {
                 config.method.clone()
             };
-            let mut stepped_cfg = config.clone();
-            stepped_cfg.time_step = dt_cur;
-            self.solver = build_solver(&stepped_cfg, &method, interior_dof);
+            self.solver = solver_at_adapted_step(config, &method, interior_dof, dt_cur);
         }
     }
 
     fn resize(&mut self, config: &BandConfig, interior_dof: usize) {
-        let mut stepped_cfg = config.clone();
-        if let Some(dt) = self.dt {
-            stepped_cfg.time_step = dt;
-        }
+        let dt_cur = self.dt.unwrap_or(config.time_step);
         let method = if config.quickmin {
             Method::QuickMin
         } else {
             config.method.clone()
         };
-        self.solver = build_solver(&stepped_cfg, &method, interior_dof);
+        self.solver = solver_at_adapted_step(config, &method, interior_dof, dt_cur);
         self.pairs.clear();
         self.prev_step = None;
         self.prev_force = None;
@@ -548,6 +554,7 @@ fn validate_growing_config(
         config.band.method.clone()
     };
     check_force_driven(&method)?;
+    check_fire_variant(&method, config.band.fire_variant)?;
     if let Some(refine) = &config.band.min_mode {
         refine.validate()?;
     }

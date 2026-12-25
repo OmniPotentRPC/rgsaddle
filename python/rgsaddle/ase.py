@@ -34,6 +34,18 @@ Uint64 = NDArray[np.uint64]
 Uint8 = NDArray[np.uint8]
 
 
+def _check_fire_variant(fire_variant: str, stepper: str, stepper_name: str) -> None:
+    """Reject a schedule the FIRE 2.0 stepper will not run.
+
+    ``rgmin`` is the schedule a new solver already uses, so any stepper
+    may carry it. Any other published name needs the FIRE stepper.
+    """
+    if fire_variant not in ("rgmin", "guenole2020"):
+        raise ValueError("fire_variant must be rgmin or guenole2020")
+    if fire_variant != "rgmin" and stepper != "fire":
+        raise ValueError(f"fire_variant other than rgmin needs {stepper_name}='fire'")
+
+
 class _Claim:
     """Hold a claim. ``__exit__`` returns false so exceptions propagate."""
 
@@ -1861,7 +1873,12 @@ class MinModeAtoms:
     the Gaussian draw the way ASE 3.29 does. ``mode=``, ``kind``, ``dr``
     and ``max_rotations`` remain for a search that does not build a
     control object. ``order`` other than 1 and a non-dimer
-    ``eigenmode_method`` raise ``NotImplementedError``.
+    ``eigenmode_method`` raise ``NotImplementedError``. ``translation``
+    is the stepper, ``lbfgs`` by default or ``fire``. ``fire_variant``
+    is ``rgmin`` or ``guenole2020`` and is always forwarded.
+    A value other than ``rgmin`` needs ``translation="fire"``.
+    The constructor raises ``ValueError`` for that pair and for an
+    unknown schedule name.
     """
 
     def __init__(
@@ -1876,8 +1893,11 @@ class MinModeAtoms:
         max_rotations: int = 10,
         random_seed: int | None = None,
         comm: Any = None,
+        translation: str = "lbfgs",
+        fire_variant: str = "rgmin",
         **kwargs: Any,
     ) -> None:
+        _check_fire_variant(fire_variant, translation, "translation")
         if comm is not None and int(getattr(comm, "size", 1)) > 1:
             raise NotImplementedError("MinModeAtoms comm with world.size > 1")
         self._seed_random(random_seed, comm)
@@ -1896,6 +1916,8 @@ class MinModeAtoms:
         self.kind = kind
         self.dr = float(dr)
         self.max_rotations = int(max_rotations)
+        self.translation = translation
+        self.fire_variant = fire_variant
         if control is not None:
             method_name = str(control.get_parameter("eigenmode_method")).lower()
             if method_name != "dimer":
@@ -2039,6 +2061,8 @@ class MinModeAtoms:
                 kind=self.kind,
                 dr=self.dr,
                 max_rotations=self.max_rotations,
+                method=self.translation,
+                fire_variant=self.fire_variant,
             )
             self._session_pos = coordinates.copy()
             return self._session
@@ -2585,7 +2609,10 @@ class SimplifiedString:
 
     ``run(fmax, steps)`` drives the Rust :class:`rgsaddle.Band` session
     under an ASE ``Optimizer`` loop so ``logfile``, ``trajectory``, and
-    attached observers run per step.
+    attached observers run per step. ``fire_variant`` is ``rgmin`` or
+    ``guenole2020`` and is passed to that session. ``guenole2020`` needs
+    ``method='fire'``. The constructor raises ``ValueError`` for that
+    pair and for an unknown schedule name.
     """
 
     def __init__(
@@ -2603,7 +2630,9 @@ class SimplifiedString:
         remove_rotation_and_translation: bool = False,
         min_mode: bool = False,
         allow_shared_calculator: bool = False,
+        fire_variant: str = "rgmin",
     ) -> None:
+        _check_fire_variant(fire_variant, method, "method")
         if len(images) < 3:
             raise ValueError("a string needs two endpoints and at least one interior image")
         if reparametrization not in ("linear", "not-a-knot", "spline"):
@@ -2614,6 +2643,7 @@ class SimplifiedString:
         self.ci_after_rel = float(ci_after_rel)
         self.reparametrization = reparametrization
         self.method = method
+        self.fire_variant = fire_variant
         self.memory = int(memory)
         self.max_move = float(max_move)
         self.time_step = float(time_step)
@@ -2760,6 +2790,7 @@ class SimplifiedString:
                 remove_translation=self.remove_rotation_and_translation,
                 min_mode=self.min_mode,
                 string=True,
+                fire_variant=self.fire_variant,
                 reparametrization=self.reparametrization,
                 cell=_periodic_cell(self.images),
                 fixed=_fixed_atoms(self.images),

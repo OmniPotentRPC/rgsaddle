@@ -38,7 +38,7 @@ use crate::tangent::TangentKind;
 /// The RGSADDLE ABI MAJOR.
 pub const RGSADDLE_ABI_MAJOR: u32 = 2;
 /// The RGSADDLE ABI MINOR.
-pub const RGSADDLE_ABI_MINOR: u32 = 78;
+pub const RGSADDLE_ABI_MINOR: u32 = 79;
 
 /// A band, min-mode or OCI-NEB config of this minor or newer certifies
 /// the saddle index at convergence by default.
@@ -3362,6 +3362,8 @@ mod sessions;
 pub use sessions::*;
 mod quickmin;
 pub use quickmin::*;
+mod fire;
+pub use fire::*;
 mod saddle_index;
 pub use saddle_index::*;
 mod solid;

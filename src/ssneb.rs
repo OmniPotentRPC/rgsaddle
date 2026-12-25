@@ -32,8 +32,8 @@ use rayon::prelude::*;
 use rgmin::{Accept, Control, Method, Solver};
 
 use crate::band::{
-    BandConfig, BandReport, BandSession, BandStatus, BandSurface, check_force_driven,
-    remove_net_translation,
+    BandConfig, BandReport, BandSession, BandStatus, BandSurface, check_fire_variant,
+    check_force_driven, install_fresh_fire, remove_net_translation,
 };
 use crate::cell_log::{M3, m3_inv, m3_mul, m3_to_row9};
 use crate::error::SaddleError;
@@ -302,6 +302,7 @@ impl SolidNeb {
             config.method.clone()
         };
         check_force_driven(&method)?;
+        check_fire_variant(&method, config.fire_variant)?;
         let chart = JointChart::new(reference, n_cart / 3, mask, external, weight)?;
         let mut qs = Array2::zeros((n_images, chart.dimension()));
         for (i, cell) in cells.iter().enumerate() {
@@ -566,6 +567,7 @@ fn build_solver(config: &BandConfig, method: &Method, interior_dof: usize) -> So
     if config.quickmin {
         solver.set_quickmin_options(config.quickmin_options.clone());
     }
+    install_fresh_fire(&mut solver, method, config.fire_variant);
     if matches!(method, Method::Lbfgs { .. }) {
         solver.set_accept(Accept::Step);
         solver.set_lbfgs_neb_guards(true);

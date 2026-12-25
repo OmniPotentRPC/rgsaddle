@@ -418,10 +418,28 @@ struct BlockSession {
     force_gate: ForceGate,
 }
 
+/// Rgmin keeps the historical opening step of 1, for any configured
+/// time step. Another schedule opens at [`MinModeConfig::time_step`].
+/// [`IndexKSession::new`] builds that other schedule only when the step
+/// is finite and positive.
+fn fire_opening_step(search: &MinModeConfig) -> f64 {
+    if search.fire_variant == rgmin::FireVariant::Rgmin {
+        1.0
+    } else {
+        search.time_step
+    }
+}
+
 impl IndexKSession {
     /// `modes` is an optional warm start, shape `(n, k)`, and may be
     /// omitted. A missing block is the first `k` coordinate axes.
     /// `k = 1` opens a [`MinModeSession`].
+    /// For `k > 1`, [`rgmin::FireVariant::Rgmin`] still opens the block at 1.
+    /// Any other schedule opens at [`MinModeConfig::time_step`].
+    /// That step has to be finite and positive.
+    /// Otherwise this returns [`SaddleError::Invalid`].
+    /// The message is `FIRE time step must be finite and positive`.
+    /// No session is built.
     pub fn new(
         config: IndexKConfig,
         x: Array1<f64>,
@@ -448,15 +466,25 @@ impl IndexKSession {
             });
         }
         crate::band::check_force_driven(&config.search.method)?;
+        crate::band::check_fire_variant(&config.search.method, config.search.fire_variant)?;
+        if config.search.fire_variant != rgmin::FireVariant::Rgmin
+            && !(config.search.time_step.is_finite() && config.search.time_step > 0.0)
+        {
+            return Err(SaddleError::Invalid(
+                "FIRE time step must be finite and positive".into(),
+            ));
+        }
         let negative_tol = config.negative_tol;
         let n = x.len();
+        let opening = fire_opening_step(&config.search);
         let solver = build_solver(
             &config.search.method,
             n,
             config.search.max_move,
-            1.0,
+            opening,
             false,
             true,
+            config.search.fire_variant,
         );
         let block = BlockSession {
             config,
@@ -802,9 +830,10 @@ impl BlockSession {
             &self.config.search.method,
             n,
             self.config.search.max_move,
-            1.0,
+            fire_opening_step(&self.config.search),
             false,
             true,
+            self.config.search.fire_variant,
         );
     }
 
