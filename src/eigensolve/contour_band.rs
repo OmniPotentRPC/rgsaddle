@@ -75,7 +75,7 @@ pub(super) fn split_band(a: ArrayView2<f64>, b: ArrayView2<f64>) -> Result<BandS
 /// The rounded root is kept when [`Interval::square`] proves it is already
 /// on the high side of `value`. Otherwise it moves one step outward.
 pub(super) fn sqrt_up(value: f64) -> f64 {
-    if !(value > 0.0) {
+    if value.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         return 0.0;
     }
     let root = value.sqrt();
@@ -94,7 +94,7 @@ pub(super) fn sqrt_up(value: f64) -> f64 {
 /// The rounded root is kept when [`Interval::square`] proves it is already
 /// on the low side of `value`. Otherwise it moves one step outward.
 pub(super) fn sqrt_down(value: f64) -> f64 {
-    if !(value > 0.0) {
+    if value.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         return 0.0;
     }
     let root = value.sqrt();
@@ -195,8 +195,8 @@ pub(super) fn banded_window_signs(a: ArrayView2<f64>, shift: f64) -> Option<(usi
     }
     let mut negative = 0_usize;
     let mut positive = 0_usize;
-    for value in diag {
-        if value < 0.0 {
+    for value in &diag {
+        if *value < 0.0 {
             negative += 1;
         } else {
             positive += 1;
@@ -210,6 +210,310 @@ pub(super) fn banded_window_signs(a: ArrayView2<f64>, shift: f64) -> Option<(usi
 #[cfg(test)]
 thread_local! {
     pub(super) static BANDED_WINDOW_SIGNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Certified inertia of `A - shift I` from a banded `L D L^T`, or `None`
+/// when the band is not cheaper or the off-band remainder does not clear
+/// the pivot gap. The dense factor is then the caller’s fallback.
+pub(super) fn banded_certified_inertia(
+    a: ArrayView2<f64>,
+    shift: f64,
+) -> Option<(usize, usize, usize, f64)> {
+    let n = a.nrows();
+    if n < 64 {
+        return None;
+    }
+    let mut scale = 0.0_f64;
+    for value in a.iter() {
+        scale = scale.max(value.abs());
+    }
+    let cut = Interval::point(BAND_RELATIVE)
+        .mul_interval(Interval::point(scale))
+        .hi;
+    let mut kd = 0usize;
+    for i in 0..n {
+        for j in 0..i {
+            let dist = i - j;
+            if dist > kd && a[(i, j)].abs() > cut {
+                kd = dist;
+            }
+        }
+    }
+    if !band_is_cheaper(n, kd) {
+        return None;
+    }
+    let w = kd + 1;
+    let mut lower = vec![0.0_f64; n * w];
+    let mut e_sq = Interval::point(0.0);
+    for i in 0..n {
+        for j in 0..n {
+            let sym = 0.5 * (a[(i, j)] + a[(j, i)]);
+            if i.abs_diff(j) > kd {
+                e_sq = e_sq.add_interval(Interval::point(sym).square());
+                continue;
+            }
+            if j > i {
+                continue;
+            }
+            let mut value = sym;
+            if i == j {
+                value -= shift;
+            }
+            if !value.is_finite() {
+                return None;
+            }
+            lower[i * w + (i - j)] = value;
+        }
+    }
+    let mut diag = vec![0.0_f64; n];
+    let mut pivot_err = vec![0.0_f64; n];
+    for j in 0..n {
+        let start = j.saturating_sub(kd);
+        let mut pivot = lower[j * w];
+        let mut err = 0.0_f64;
+        for k in start..j {
+            let ljk = lower[j * w + (j - k)];
+            let term = ljk * ljk * diag[k];
+            pivot -= term;
+            err += term.abs() * (3.0 * f64::EPSILON);
+        }
+        if !pivot.is_finite() || pivot == 0.0 {
+            return None;
+        }
+        diag[j] = pivot;
+        pivot_err[j] = err * (kd as f64 + 1.0);
+        let end = (j + kd).min(n - 1);
+        for i in (j + 1)..=end {
+            let mut acc = lower[i * w + (i - j)];
+            let from = i.saturating_sub(kd).max(start);
+            for k in from..j {
+                acc -= lower[i * w + (i - k)] * lower[j * w + (j - k)] * diag[k];
+            }
+            let l = acc / pivot;
+            if !l.is_finite() {
+                return None;
+            }
+            lower[i * w + (i - j)] = l;
+        }
+    }
+    let mut negative = 0_usize;
+    let mut positive = 0_usize;
+    let mut min_abs = f64::INFINITY;
+    for (value, err) in diag.iter().zip(&pivot_err) {
+        let cleared = value.abs() - err;
+        if cleared.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+            return None;
+        }
+        min_abs = min_abs.min(cleared);
+        if *value < 0.0 {
+            negative += 1;
+        } else if *value > 0.0 {
+            positive += 1;
+        } else {
+            return None;
+        }
+    }
+    let e_norm = sqrt_up(e_sq.hi);
+    let perturb = e_norm;
+    let cheap = unit_lower_inverse_inf_bound(&lower, n, kd, w);
+    let inv = if certified_gap(min_abs, cheap, perturb).is_some() {
+        cheap
+    } else {
+        inverse_one_norm_upper(&lower, n, kd, w)
+    };
+    let gap = certified_gap(min_abs, inv, perturb)?;
+    #[cfg(test)]
+    BANDED_CERTIFIED.with(|count| count.set(count.get() + 1));
+    Some((negative, 0, positive, gap))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static BANDED_CERTIFIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Spectral gap of `L D L^T` after removing `perturb`, when `inv` upper-bounds
+/// `||L^{-1}||_2`.
+fn certified_gap(min_abs: f64, inv: f64, perturb: f64) -> Option<f64> {
+    if !inv.is_finite() || inv < 1.0 || !min_abs.is_finite() || !perturb.is_finite() {
+        return None;
+    }
+    let inv2 = Interval::point(inv).square().hi;
+    let gap_band = Interval::point(min_abs).div_scalar(inv2).lo;
+    if gap_band.partial_cmp(&perturb) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+    let cleared = Interval::point(gap_band)
+        .sub_interval(Interval::point(perturb))
+        .lo;
+    Some(cleared.max(0.0))
+}
+
+/// Upward enclosure of `||L^{-1}||_∞`.
+///
+/// `R_i ≤ 1 + Σ |L_ik| R_k` over the band below the unit diagonal. Each
+/// product and sum is stepped outward, so the returned value is at least
+/// the exact infinity norm and therefore at least `||L^{-1}||_2`.
+fn unit_lower_inverse_inf_bound(lower: &[f64], n: usize, kd: usize, w: usize) -> f64 {
+    let mut row_sum = vec![0.0_f64; n];
+    let mut max_sum = 1.0_f64;
+    for i in 0..n {
+        let k0 = i.saturating_sub(kd);
+        let mut acc = 1.0_f64;
+        let row = i * w;
+        for k in k0..i {
+            let mut prod = lower[row + (i - k)].abs() * row_sum[k];
+            prod = prod.next_up();
+            acc += prod;
+            acc = acc.next_up();
+        }
+        if !acc.is_finite() {
+            return f64::INFINITY;
+        }
+        row_sum[i] = acc;
+        if acc > max_sum {
+            max_sum = acc;
+        }
+    }
+    max_sum
+}
+
+/// Upper bound on `||L^{-1}||_1` from a computed column norm plus the
+/// componentwise residual of the substitution.
+fn inverse_one_norm_upper(lower: &[f64], n: usize, kd: usize, w: usize) -> f64 {
+    if kd == 0 || n == 0 {
+        return 1.0;
+    }
+    let alpha = inverse_one_norm_computed(lower, n, kd, w);
+    if !alpha.is_finite() {
+        return f64::INFINITY;
+    }
+    let mut max_col = 1.0_f64;
+    for j in 0..n {
+        let mut col = 1.0_f64;
+        let end = (j + kd).min(n - 1);
+        for i in (j + 1)..=end {
+            col += lower[i * w + (i - j)].abs();
+            col = col.next_up();
+        }
+        if col > max_col {
+            max_col = col;
+        }
+    }
+    // Substitution dots of length `kd` (FMA or separate mul/add) plus the
+    // absolute-column sum. Four units of γ_kd cover that model.
+    let steps = 4.0 * (kd as f64 + 1.0);
+    let unit = (steps * f64::EPSILON).next_up();
+    if unit.partial_cmp(&1.0) != Some(std::cmp::Ordering::Less) {
+        return f64::INFINITY;
+    }
+    let gamma = (unit / (1.0 - unit)).next_up();
+    let mut beta = gamma * max_col;
+    beta = beta.next_up();
+    let mut alpha_up = alpha * (1.0 + 2.0 * (n as f64) * f64::EPSILON);
+    alpha_up = alpha_up.next_up();
+    let denom = (1.0 - alpha_up * beta).next_down();
+    if denom.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return f64::INFINITY;
+    }
+    (alpha_up / denom).next_up()
+}
+
+fn inverse_one_norm_computed(lower: &[f64], n: usize, kd: usize, w: usize) -> f64 {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx512f") {
+        // Safety: the detector promised AVX-512F, and the routine uses only those ops.
+        return unsafe { inverse_one_norm_avx512(lower, n, kd, w) };
+    }
+    inverse_one_norm_scalar(lower, n, kd, w)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+unsafe fn inverse_one_norm_avx512(lower: &[f64], n: usize, kd: usize, w: usize) -> f64 {
+    use std::arch::x86_64::{
+        _mm512_fmadd_pd, _mm512_loadu_pd, _mm512_set1_pd, _mm512_setzero_pd, _mm512_storeu_pd,
+        _mm512_sub_pd,
+    };
+    const PANEL: usize = 8;
+    let mut max_sum = 0.0_f64;
+    let mut win = vec![0.0_f64; kd * PANEL];
+    let mut j0 = 0usize;
+    while j0 < n {
+        let cols = (n - j0).min(PANEL);
+        win.fill(0.0);
+        let mut sums = [0.0_f64; PANEL];
+        for i in j0..n {
+            let slot = (i % kd) * PANEL;
+            let mut row_y = [0.0_f64; PANEL];
+            if i >= j0 + cols {
+                let k0 = i.saturating_sub(kd).max(j0);
+                let mut acc = _mm512_setzero_pd();
+                let row = i * w;
+                for k in k0..i {
+                    let coef = _mm512_set1_pd(lower[row + (i - k)]);
+                    let yk = unsafe { _mm512_loadu_pd(win.as_ptr().add((k % kd) * PANEL)) };
+                    acc = _mm512_fmadd_pd(coef, yk, acc);
+                }
+                let neg = _mm512_sub_pd(_mm512_setzero_pd(), acc);
+                unsafe { _mm512_storeu_pd(row_y.as_mut_ptr(), neg) };
+                row_y[cols..PANEL].fill(0.0);
+            } else {
+                for c in 0..cols {
+                    let j = j0 + c;
+                    row_y[c] = if i < j {
+                        0.0
+                    } else if i == j {
+                        1.0
+                    } else {
+                        let k0 = i.saturating_sub(kd).max(j);
+                        let mut acc = 0.0_f64;
+                        let row = i * w;
+                        for k in k0..i {
+                            acc += lower[row + (i - k)] * win[(k % kd) * PANEL + c];
+                        }
+                        -acc
+                    };
+                }
+            }
+            for (sum, value) in sums.iter_mut().zip(row_y.iter()).take(cols) {
+                *sum += value.abs();
+            }
+            win[slot..slot + cols].copy_from_slice(&row_y[..cols]);
+        }
+        for sum in sums.iter().take(cols) {
+            if *sum > max_sum {
+                max_sum = *sum;
+            }
+        }
+        j0 += cols;
+    }
+    max_sum
+}
+
+fn inverse_one_norm_scalar(lower: &[f64], n: usize, kd: usize, w: usize) -> f64 {
+    let mut max_sum = 0.0_f64;
+    let mut y = vec![0.0_f64; n];
+    for j in 0..n {
+        y[j] = 1.0;
+        let mut sum = 1.0_f64;
+        for i in (j + 1)..n {
+            let k0 = i.saturating_sub(kd).max(j);
+            let mut acc = 0.0_f64;
+            let row = i * w;
+            for k in k0..i {
+                acc += lower[row + (i - k)] * y[k];
+            }
+            let value = -acc;
+            y[i] = value;
+            sum += value.abs();
+        }
+        y[j..].fill(0.0);
+        if sum > max_sum {
+            max_sum = sum;
+        }
+    }
+    max_sum
 }
 
 /// Partial-pivoting LU of a complex band.
@@ -603,6 +907,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_panel_inverse_norm_matches_the_scalar_columns() {
+        let n = 48usize;
+        let kd = 6usize;
+        let w = kd + 1;
+        let mut lower = vec![0.0_f64; n * w];
+        for i in 0..n {
+            for t in 1..w.min(i + 1) {
+                lower[i * w + t] = 0.02 * ((i + 3 * t) % 7) as f64 - 0.05;
+            }
+        }
+        let scalar = super::inverse_one_norm_scalar(&lower, n, kd, w);
+        let panel = super::inverse_one_norm_computed(&lower, n, kd, w);
+        let gap = (panel - scalar).abs() / scalar;
+        assert!(
+            gap < 1e-9,
+            "the panel inverse norm left the scalar columns, gap {gap:e}"
+        );
+        let upper = super::inverse_one_norm_upper(&lower, n, kd, w);
+        assert!(
+            upper + f64::EPSILON >= scalar,
+            "the inverse-norm enclosure undercut the computed columns"
+        );
     }
 
     #[test]

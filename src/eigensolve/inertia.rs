@@ -106,6 +106,19 @@ pub fn pencil_inertia_gap(
             ));
         }
     }
+    if b.is_none()
+        && let Some((negative, zero, positive, gap)) =
+            super::contour_band::banded_certified_inertia(a, shift)
+    {
+        return Ok((
+            Inertia {
+                negative,
+                zero,
+                positive,
+            },
+            gap,
+        ));
+    }
     let enclosed = enclose_shifted(a, b, shift)?;
     #[cfg(feature = "faer")]
     if n >= FAST_ORDER
@@ -478,10 +491,10 @@ fn certified_gap(
             None
         }
     };
-    if let Some(bound) = normwise_residual(&parts, n) {
-        if let Some(cleared) = decide(bound) {
-            return Ok(Some(cleared));
-        }
+    if let Some(bound) = normwise_residual(&parts, n)
+        && let Some(cleared) = decide(bound)
+    {
+        return Ok(Some(cleared));
     }
     let residual = exact_residual(&parts, n)?;
     Ok(decide(residual))
@@ -1006,6 +1019,28 @@ mod tests {
             "the window chooser used a dense factor on a band: banded {banded} probes {probes}"
         );
         assert_eq!(limit.to_bits(), 1.0e-6_f64.to_bits());
+    }
+
+    #[test]
+    fn a_banded_identity_pencil_certifies_without_a_dense_factor() {
+        let n = 96usize;
+        let mut a = ndarray::Array2::<f64>::zeros((n, n));
+        for i in 0..n {
+            a[(i, i)] = 4.0 + 0.01 * i as f64;
+            if i + 1 < n {
+                a[(i, i + 1)] = -0.2;
+                a[(i + 1, i)] = -0.2;
+            }
+        }
+        super::super::contour_band::BANDED_CERTIFIED.with(|count| count.set(0));
+        let (inertia, gap) = pencil_inertia_gap(a.view(), None, 0.0).expect("banded inertia");
+        let used = super::super::contour_band::BANDED_CERTIFIED.with(|count| count.get());
+        assert!(used >= 1, "the banded inertia fell back to a dense factor");
+        assert_eq!(
+            (inertia.negative, inertia.zero, inertia.positive),
+            (0, 0, n)
+        );
+        assert!(gap > 0.0, "the banded certificate cleared no gap");
     }
 
     #[test]
