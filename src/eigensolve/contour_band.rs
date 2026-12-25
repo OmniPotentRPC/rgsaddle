@@ -361,7 +361,6 @@ pub(super) fn banded_certified_inertia(
     Some((negative, 0, positive, gap))
 }
 
-#[cfg(test)]
 /// Absolute products, rounded gaps, band distance, and row stride.
 #[cfg(test)]
 type RecordedResidual = (Vec<f64>, Vec<f64>, usize, usize);
