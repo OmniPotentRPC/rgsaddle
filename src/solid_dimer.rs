@@ -35,13 +35,13 @@
 //!
 //! [`IndexCheck`] is optional. When it is set, a point that meets the
 //! force tolerance is accepted only if the projected Hessian has one
-//! negative eigenvalue. The directions [`PointSurface::excluded_modes`]
-//! names are removed before that count. The default names none, so a
-//! surface whose rigid translations are soft returns them there. A
-//! higher index is left along its softest negative
-//! mode, or the step is marked [`SolidDimerReport::rejected`] once the
-//! escape budget is spent. A minimum of the enthalpy is not reported as
-//! a barrier.
+//! negative eigenvalue and none whose sign is in doubt. The directions
+//! [`PointSurface::excluded_modes`] names are removed before that
+//! count. The default names none, so a surface whose rigid translations
+//! are soft returns them there. A higher index is left along its
+//! softest negative mode, or the step is marked
+//! [`SolidDimerReport::rejected`] once the escape budget is spent. A
+//! minimum of the enthalpy is not reported as a barrier.
 
 use std::sync::Mutex;
 
@@ -52,7 +52,10 @@ use crate::cell_log::{
     M3, m3_add as add, m3_det, m3_from_row9, m3_inv, m3_mul, m3_scale as scale, m3_to_row9,
 };
 use crate::error::SaddleError;
-use crate::minmode::{MinModeConfig, MinModeReport, MinModeSession, MinModeStatus, PointSurface};
+use crate::minmode::{
+    FiniteDifference, MinModeConfig, MinModeReport, MinModeSession, MinModeStatus, PointSurface,
+};
+use crate::saddle_index::{Probe, SaddleIndex, SaddleIndexCheck, settle};
 use crate::solid_state::{not_above, orient_lower_triangular, solid_state_jacobian, zero_upper};
 use crate::vec3::{cross3, dot3, norm3};
 
@@ -203,22 +206,29 @@ with_setters!(SolidDimerConfig {
 
 /// How a converged solid-state dimer checks that it is index 1.
 ///
-/// The lowest eigenvalues are a Lanczos decomposition of central
-/// Hessian actions. Directions from [`PointSurface::excluded_modes`]
-/// are projected out of every action, so a rigid translation the
-/// surface names there is not a negative mode.
+/// The lowest eigenvalues are a block Lanczos decomposition of central
+/// Hessian actions, which goes on until the count is settled or
+/// [`IndexCheck::max_actions`] is spent; see [`index_at`]. Directions
+/// from [`PointSurface::excluded_modes`] are projected out of every
+/// action, so a rigid translation the surface names there is not a
+/// negative mode.
 ///
 /// Non-exhaustive: build it with [`IndexCheck::first_order`], which is
 /// also the default, and the `with_*` setters.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct IndexCheck {
-    /// How many lowest eigenvalues to resolve.
+    /// How many lowest eigenvalues to report. The count does not stop
+    /// there: a report has one more than the negative eigenvalues when
+    /// that is larger.
     pub lowest: usize,
     /// An eigenvalue below this is negative.
     pub negative: f64,
     /// Central-difference step of one Hessian action.
     pub step: f64,
+    /// Hessian actions one check may spend, two gradients each. A count
+    /// that is still open then is reported in [`IndexReport::unresolved`].
+    pub max_actions: usize,
     /// How many times a higher-index point may be left.
     pub escapes: usize,
     /// Generalized step along the softest extra negative mode.
@@ -227,12 +237,14 @@ pub struct IndexCheck {
 
 impl IndexCheck {
     /// One negative eigenvalue below -1e-4, eight lowest modes,
-    /// central step 1e-4, six escapes of length 0.02.
+    /// central step 1e-4, at most 400 Hessian actions, six escapes of
+    /// length 0.02.
     pub const fn first_order() -> Self {
         Self {
             lowest: 8,
             negative: -1.0e-4,
             step: 1.0e-4,
+            max_actions: 400,
             escapes: 6,
             escape: 0.02,
         }
@@ -258,6 +270,13 @@ impl IndexCheck {
     #[must_use]
     pub const fn with_step(mut self, step: f64) -> Self {
         self.step = step;
+        self
+    }
+
+    /// Hessian actions one check may spend. Zero is refused.
+    #[must_use]
+    pub const fn with_max_actions(mut self, max_actions: usize) -> Self {
+        self.max_actions = max_actions;
         self
     }
 
@@ -289,20 +308,31 @@ impl Default for IndexCheck {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct IndexReport {
-    /// Eigenvalues strictly below [`IndexCheck::negative`].
+    /// Eigenvalues below [`IndexCheck::negative`] by more than their
+    /// residual.
     pub negative: usize,
-    /// Lowest projected eigenvalues, ascending.
+    /// Modes that can lie on either side of [`IndexCheck::negative`]: those
+    /// whose residual interval contains it, and at least one when the
+    /// search ran out of actions before it could exclude a further mode
+    /// below it. Zero means that `negative` is the index.
+    pub unresolved: usize,
+    /// Lowest projected eigenvalues, ascending. Empty when every direction
+    /// is excluded.
     pub values: Vec<f64>,
+    /// Norm of `H v - theta v` for each entry of `values`.
+    pub residuals: Vec<f64>,
     /// Eigenvectors, one column per entry of `values`.
     pub vectors: Array2<f64>,
-    /// Generalized surface evaluations spent on the Hessian actions.
+    /// Generalized surface evaluations spent: the gradient at the point
+    /// and those of the Hessian actions.
     pub evaluations: usize,
 }
 
 impl IndexReport {
-    /// Exactly one projected eigenvalue is below the cutoff.
+    /// Exactly one projected eigenvalue is below the cutoff, and none is
+    /// unresolved.
     pub fn is_first_order(&self) -> bool {
-        self.negative == 1
+        self.negative == 1 && self.unresolved == 0
     }
 }
 
@@ -360,6 +390,22 @@ pub enum VineyardIndexError {
         /// Full lowest-spectrum diagnostic.
         report: IndexReport,
     },
+    /// The reactant has too few resolved modes to call it a minimum.
+    #[error("Vineyard minimum has {unresolved} projected modes of unresolved sign")]
+    MinimumUnresolved {
+        /// Number of projected modes on neither side of the cutoff.
+        unresolved: usize,
+        /// Full lowest-spectrum diagnostic.
+        report: IndexReport,
+    },
+    /// The transition state has too few resolved modes to call it index one.
+    #[error("Vineyard saddle has {unresolved} projected modes of unresolved sign")]
+    SaddleUnresolved {
+        /// Number of projected modes on neither side of the cutoff.
+        unresolved: usize,
+        /// Full lowest-spectrum diagnostic.
+        report: IndexReport,
+    },
 }
 
 /// Largest absolute component of the gradient with the excluded
@@ -386,16 +432,17 @@ fn projected_max_force<S: PointSurface>(
 
 /// Certify a stable minimum and a first-order saddle before Vineyard rates.
 ///
-/// Each point must first be stationary: the largest absolute component of
-/// its projected gradient is at most `force_tol`, because a Hessian index
-/// away from a stationary point does not classify it. The minimum must then
-/// have no projected eigenvalue below [`IndexCheck::negative`] and the
-/// saddle exactly one. Exactly one needs the second eigenvalue as well as
-/// the first, so `check.lowest` must be at least two: with a single
-/// resolved eigenvalue every index-two point, and every maximum, would
-/// read as index one. A smaller value is refused, as is a non-finite or
-/// empty coordinate or an unusable `check`, before any surface is
-/// evaluated.
+/// Each point must first be stationary: the largest absolute component
+/// of its projected gradient is at most `force_tol`, because a Hessian
+/// index away from a stationary point does not classify it. The minimum
+/// must then have no projected eigenvalue below
+/// [`IndexCheck::negative`] and the saddle exactly one. Neither may
+/// have an unresolved eigenvalue ([`IndexReport::unresolved`]). Exactly
+/// one needs the second eigenvalue as well as the first, so
+/// `check.lowest` must be at least two: with a single resolved
+/// eigenvalue every index-two point, and every maximum, would read as
+/// index one. A smaller value is refused, as is a non-finite or empty
+/// coordinate or an unusable `check`, before any surface is evaluated.
 ///
 /// Each surface supplies its own constrained or rigid directions through
 /// [`PointSurface::excluded_modes`]. This keeps full- and active-coordinate
@@ -404,6 +451,8 @@ fn projected_max_force<S: PointSurface>(
 /// cluster must name them there. An eigenvalue between
 /// [`IndexCheck::negative`] and zero is not counted, so the cutoff is the
 /// resolution of the certificate.
+// Boxing the reports would change the published variants of the error.
+#[allow(clippy::result_large_err)]
 pub fn certify_vineyard_pair<M: PointSurface, S: PointSurface>(
     minimum_surface: &M,
     minimum: ArrayView1<f64>,
@@ -444,6 +493,12 @@ pub fn certify_vineyard_pair<M: PointSurface, S: PointSurface>(
         });
     }
     let minimum = index_at(minimum_surface, minimum, check)?;
+    if minimum.unresolved != 0 {
+        return Err(VineyardIndexError::MinimumUnresolved {
+            unresolved: minimum.unresolved,
+            report: minimum,
+        });
+    }
     if minimum.negative != 0 {
         return Err(VineyardIndexError::Minimum {
             negative: minimum.negative,
@@ -451,6 +506,12 @@ pub fn certify_vineyard_pair<M: PointSurface, S: PointSurface>(
         });
     }
     let saddle = index_at(saddle_surface, saddle, check)?;
+    if saddle.unresolved != 0 {
+        return Err(VineyardIndexError::SaddleUnresolved {
+            unresolved: saddle.unresolved,
+            report: saddle,
+        });
+    }
     if saddle.negative != 1 {
         return Err(VineyardIndexError::Saddle {
             negative: saddle.negative,
@@ -477,6 +538,11 @@ fn validate_index_check(check: IndexCheck) -> Result<(), SaddleError> {
             "index check needs a positive difference step and at least one eigenvalue".into(),
         ));
     }
+    if check.max_actions == 0 {
+        return Err(SaddleError::Invalid(
+            "index check needs at least one Hessian action".into(),
+        ));
+    }
     if !(check.negative.is_finite() && check.escape.is_finite() && check.escape >= 0.0) {
         return Err(SaddleError::Invalid(
             "index check cutoff and escape step must be finite".into(),
@@ -485,11 +551,30 @@ fn validate_index_check(check: IndexCheck) -> Result<(), SaddleError> {
     Ok(())
 }
 
+/// Start vectors of an index check, and actions it adds at a time.
+const INDEX_BLOCK: usize = 2;
+/// Residual at which an eigenvalue of an index check is resolved. Its
+/// error is about the square of this over the gap to the next one.
+const INDEX_RESIDUAL: f64 = 3.0e-3;
+/// Actions after which an index check settles the count alone.
+const INDEX_PATIENCE: usize = 64;
+
 /// Lowest projected eigenvalues of `surface` at `x`.
 ///
 /// `x` is the coordinate [`PointSurface::eval`] reads: Cartesian for a
 /// frozen cell, the generalized vector for a joint chart. The count
-/// ignores directions [`PointSurface::excluded_modes`] returns.
+/// ignores directions [`PointSurface::excluded_modes`] returns, and
+/// coordinates whose gradient is zero here and stays zero when they move,
+/// as that of a fixed atom does, unless the whole gradient is zero.
+///
+/// Block Lanczos goes on until every eigenvalue that decides the count is
+/// farther from [`IndexCheck::negative`] than its residual, and the chance
+/// that the start vectors hide one more mode below it is at most 1 %. A
+/// soft mode next to a stiff spectrum takes the most Hessian actions, and
+/// more of them in a larger system. Past 64 actions the search refines the
+/// eigenvalues that decide the count alone. When it reaches
+/// [`IndexCheck::max_actions`] first, [`IndexReport::unresolved`] is
+/// positive and [`IndexReport::negative`] is a lower bound.
 pub fn index_at<S: PointSurface>(
     surface: &S,
     x: ArrayView1<f64>,
@@ -497,18 +582,59 @@ pub fn index_at<S: PointSurface>(
 ) -> Result<IndexReport, SaddleError> {
     validate_index_point(x)?;
     validate_index_check(check)?;
-    let modes = orthonormal_excluded(surface, x)?;
-    let calls = std::cell::Cell::new(0usize);
-    let (values, vectors) = ritz_lowest(surface, x, &modes, check, &calls)?;
-    let negative = values
-        .iter()
-        .filter(|value| **value < check.negative)
-        .count();
+    let search = SaddleIndexCheck::default()
+        .with_block(INDEX_BLOCK)
+        .with_lowest(check.lowest)
+        .with_negative_tol(-check.negative)
+        .with_residual_tol(INDEX_RESIDUAL)
+        .with_max_actions(check.max_actions)
+        .with_difference(FiniteDifference::Central)
+        .with_dr(check.step);
+    let (_, gradient) = surface.eval(x)?;
+    if !gradient.iter().all(|value| value.is_finite()) {
+        return Err(SaddleError::NonFinite("index-check gradient"));
+    }
+    let found = settle(
+        &search,
+        &Differenced(surface),
+        Probe {
+            x,
+            gradient: gradient.view(),
+            held: Vec::new(),
+            excluded: orthonormal_excluded(surface, x)?,
+            hints: Vec::new(),
+        },
+        INDEX_PATIENCE,
+    )?;
+    let SaddleIndex {
+        index,
+        curvatures: values,
+        residuals,
+        converged,
+        evaluations,
+    } = found.index;
+    let mut vectors = Array2::zeros((x.len(), values.len()));
+    for (mut column, vector) in vectors.columns_mut().into_iter().zip(&found.vectors) {
+        column.assign(vector);
+    }
+    // A search that settles the count has excluded further modes below the
+    // cutoff, whatever the residuals past the first value above it.
+    let decide = if converged {
+        values.len().min(index + 1)
+    } else {
+        values.len()
+    };
+    let sides = || values.iter().zip(&residuals).take(decide);
+    let negative = sides().filter(|&(v, r)| v + r < check.negative).count();
+    let above = sides().filter(|&(v, r)| v - r >= check.negative).count();
+    let open = decide - negative - above;
     Ok(IndexReport {
         negative,
+        unresolved: if converged { open } else { open.max(1) },
         values,
+        residuals,
         vectors,
-        evaluations: calls.get(),
+        evaluations: evaluations + 1,
     })
 }
 
@@ -548,9 +674,14 @@ pub struct SolidDimerReport {
     /// Empty when the check is off, or when a higher-index point was
     /// left and the search is still running.
     pub negative_modes: Option<usize>,
+    /// Modes whose sign the index check left open
+    /// ([`IndexReport::unresolved`]). Set together with
+    /// [`Self::negative_modes`].
+    pub unresolved_modes: Option<usize>,
     /// The force tolerance was met and the projected Hessian is not
-    /// index 1. [`Self::status`] stays [`MinModeStatus::Converged`]
-    /// because the force test passed; this flag is the rejection.
+    /// index 1, or its index is unresolved. [`Self::status`] stays
+    /// [`MinModeStatus::Converged`] because the force test passed; this
+    /// flag is the rejection.
     pub rejected: bool,
     /// Generalized evaluations spent on index checks so far, this step
     /// included.
@@ -1398,10 +1529,8 @@ fn map_report(
     report: MinModeReport,
     stress: Option<M3>,
     volume: f64,
-    negative_modes: Option<usize>,
-    rejected: bool,
+    verdict: Option<IndexReport>,
     index_evaluations: usize,
-    eigenvalues: Vec<f64>,
 ) -> SolidDimerReport {
     SolidDimerReport {
         status: report.status,
@@ -1412,10 +1541,11 @@ fn map_report(
         evaluations: report.evaluations,
         stress,
         volume,
-        negative_modes,
-        rejected,
+        negative_modes: verdict.as_ref().map(|v| v.negative),
+        unresolved_modes: verdict.as_ref().map(|v| v.unresolved),
+        rejected: verdict.as_ref().is_some_and(|v| !v.is_first_order()),
         index_evaluations,
-        eigenvalues,
+        eigenvalues: verdict.map(|v| v.values).unwrap_or_default(),
     }
 }
 
@@ -1436,6 +1566,8 @@ impl SolidDimer {
     }
 
     /// A converged force is not a saddle until the projected index is 1.
+    /// An unresolved index is rejected where it stands: the modes that an
+    /// escape would follow are the ones in doubt.
     /// A flat mode stays running until the harmonic residual fits in
     /// [`SolidDimerConfig::flat`].
     fn adjudicate<S: PointSurface>(
@@ -1443,9 +1575,7 @@ impl SolidDimer {
         surface: &S,
         mut report: MinModeReport,
     ) -> Result<SolidDimerReport, SaddleError> {
-        let mut negative_modes = None;
-        let mut rejected = false;
-        let mut eigenvalues = Vec::new();
+        let mut verdict = None;
         if report.status == MinModeStatus::Converged && self.flat > 0.0 && report.curvature < -1e-3
         {
             let limit = (self.flat * report.curvature.abs()).max(1e-5);
@@ -1457,32 +1587,26 @@ impl SolidDimer {
         if report.status == MinModeStatus::Converged
             && let Some(check) = self.index
         {
-            let verdict = index_at(surface, self.inner.position(), check)?;
-            report.evaluations += verdict.evaluations;
-            self.index_calls += verdict.evaluations;
-            if verdict.negative == 1 {
-                negative_modes = Some(1);
-                eigenvalues = verdict.values;
-            } else if verdict.negative > 1
+            let found = index_at(surface, self.inner.position(), check)?;
+            report.evaluations += found.evaluations;
+            self.index_calls += found.evaluations;
+            if found.negative > 1
+                && found.unresolved == 0
                 && self.escapes_left > 0
-                && self.leave(surface, &verdict)?
+                && self.leave(surface, &found)?
             {
                 self.escapes_left -= 1;
                 report.status = MinModeStatus::Running;
             } else {
-                negative_modes = Some(verdict.negative);
-                eigenvalues = verdict.values;
-                rejected = true;
+                verdict = Some(found);
             }
         }
         Ok(map_report(
             report,
             self.stress,
             self.volume,
-            negative_modes,
-            rejected,
+            verdict,
             self.index_calls,
-            eigenvalues,
         ))
     }
 
@@ -1563,161 +1687,6 @@ fn rms_to_nearest(point: &Array1<f64>, previous: &[Array1<f64>]) -> f64 {
     nearest
 }
 
-/// Lanczos with full reorthogonalisation. The Rayleigh-Ritz projection
-/// of the actions is diagonalised directly, so the reorthogonalisation
-/// coefficients are not dropped. The lowest values are returned once
-/// they stop moving, or at a Krylov cap of 64.
-fn ritz_lowest<S: PointSurface>(
-    surface: &S,
-    x: ArrayView1<f64>,
-    modes: &[Array1<f64>],
-    check: IndexCheck,
-    calls: &std::cell::Cell<usize>,
-) -> Result<(Vec<f64>, Array2<f64>), SaddleError> {
-    let n = x.len();
-    let k = check.lowest.min(n);
-    let mut seed = Array1::zeros(n);
-    for i in 0..n {
-        seed[i] = ((i + 1) as f64 * 0.618_033_988_749_895).sin();
-    }
-    seed = remove_directions(&seed, modes);
-    let norm = seed.dot(&seed).sqrt();
-    if norm < 1e-14 {
-        return Ok((vec![0.0; k], Array2::zeros((n, k))));
-    }
-    seed /= norm;
-    let mut basis = vec![seed];
-    let mut actions: Vec<Array1<f64>> = Vec::new();
-    let cap = n.min(64.max(k.saturating_mul(4)));
-    let mut previous: Option<Vec<f64>> = None;
-    let mut kept: Option<(Vec<f64>, Array2<f64>)> = None;
-    let mut confirmed = false;
-    while basis.len() <= cap {
-        let j = basis.len() - 1;
-        let hq = projected_action(surface, x, basis[j].view(), modes, check.step, calls)?;
-        if hq.len() != n {
-            return Err(SaddleError::Shape(
-                "index-check Hessian action length changed".into(),
-            ));
-        }
-        let mut w = hq.clone();
-        for _ in 0..2 {
-            for q in &basis {
-                let coeff = w.dot(q);
-                w = &w - &(q * coeff);
-            }
-        }
-        actions.push(hq);
-        let off = w.dot(&w).sqrt();
-        let m = actions.len();
-        let chain_done = off < 1e-8 || m == n;
-        let ready = chain_done || (m >= k && m.is_multiple_of(4));
-        if ready {
-            let (values, vectors) = ritz_from_actions(&basis[..m], &actions)?;
-            let stable = previous.as_ref().is_some_and(|earlier| {
-                values
-                    .iter()
-                    .zip(earlier.iter())
-                    .take(k)
-                    .all(|(now, then)| {
-                        (now - then).abs() <= 1e-5 * (1.0 + now.abs().max(then.abs()))
-                    })
-            });
-            previous = Some(values.iter().take(k).copied().collect());
-            kept = Some((values, vectors));
-            // One chain misses a repeated eigenvalue. A fresh direction
-            // orthogonal to the basis picks up that copy.
-            if m < n
-                && (chain_done || (stable && !confirmed))
-                && let Some(next) = fresh_direction(&basis[..m], modes, n)
-            {
-                confirmed = stable;
-                basis.truncate(m);
-                basis.push(next);
-                continue;
-            }
-            if stable || chain_done || m == n {
-                break;
-            }
-        }
-        if m == n {
-            break;
-        }
-        w /= off;
-        basis.truncate(m);
-        basis.push(w);
-    }
-    let Some((values, vectors)) = kept else {
-        return Err(SaddleError::Solver(
-            "index check did not build a Ritz pair".into(),
-        ));
-    };
-    let take = k.min(values.len());
-    Ok((
-        values.into_iter().take(take).collect(),
-        vectors.slice(ndarray::s![.., ..take]).to_owned(),
-    ))
-}
-
-fn fresh_direction(basis: &[Array1<f64>], modes: &[Array1<f64>], n: usize) -> Option<Array1<f64>> {
-    for seed in 0..n {
-        let mut w = Array1::zeros(n);
-        w[seed] = 1.0;
-        w = remove_directions(&w, modes);
-        for q in basis {
-            let coeff = w.dot(q);
-            w = &w - &(q * coeff);
-        }
-        let norm = w.dot(&w).sqrt();
-        if norm > 1e-8 {
-            return Some(w / norm);
-        }
-    }
-    None
-}
-
-fn ritz_from_actions(
-    basis: &[Array1<f64>],
-    actions: &[Array1<f64>],
-) -> Result<(Vec<f64>, Array2<f64>), SaddleError> {
-    let m = actions.len().min(basis.len());
-    let mut projected = Array2::zeros((m, m));
-    for j in 0..m {
-        for i in 0..m {
-            projected[(i, j)] = basis[i].dot(&actions[j]);
-        }
-    }
-    for i in 0..m {
-        for j in (i + 1)..m {
-            let mean = 0.5 * (projected[(i, j)] + projected[(j, i)]);
-            projected[(i, j)] = mean;
-            projected[(j, i)] = mean;
-        }
-    }
-    let (vals, vecs) = crate::eigensolve::exact_eigh(projected.view())?;
-    let n = basis.first().map(|column| column.len()).unwrap_or(0);
-    let mut vectors = Array2::zeros((n, m));
-    for column in 0..m {
-        for (row_basis, q) in basis.iter().take(m).enumerate() {
-            let weight = vecs[(row_basis, column)];
-            for (i, value) in q.iter().enumerate() {
-                vectors[(i, column)] += weight * value;
-            }
-        }
-        let mut norm = 0.0_f64;
-        for row in vectors.column(column) {
-            norm += row * row;
-        }
-        norm = norm.sqrt();
-        if norm > 0.0 {
-            for row in vectors.column_mut(column) {
-                *row /= norm;
-            }
-        }
-    }
-    Ok((vals.to_vec(), vectors))
-}
-
 /// Step along `soft` until its Rayleigh quotient is no longer negative.
 ///
 /// The probe that chose `sign` is the downhill side. The hard mode is
@@ -1790,40 +1759,6 @@ fn orthonormal_excluded<S: PointSurface>(
     Ok(basis)
 }
 
-fn projected_action<S: PointSurface>(
-    surface: &S,
-    x: ArrayView1<f64>,
-    direction: ArrayView1<f64>,
-    modes: &[Array1<f64>],
-    step: f64,
-    calls: &std::cell::Cell<usize>,
-) -> Result<Array1<f64>, SaddleError> {
-    let direction = remove_directions(&direction.to_owned(), modes);
-    let norm = direction.dot(&direction).sqrt();
-    if norm < 1e-14 {
-        return Ok(Array1::zeros(x.len()));
-    }
-    let unit = &direction / norm;
-    let plus = x.to_owned() + &(&unit * step);
-    let minus = x.to_owned() - &(&unit * step);
-    let (_, g_plus) = surface.eval(plus.view())?;
-    let (_, g_minus) = surface.eval(minus.view())?;
-    calls.set(calls.get() + 2);
-    if g_plus.len() != x.len() || g_minus.len() != x.len() {
-        return Err(SaddleError::Shape(
-            "index-check gradient length changed".into(),
-        ));
-    }
-    if !g_plus.iter().all(|value| value.is_finite())
-        || !g_minus.iter().all(|value| value.is_finite())
-    {
-        return Err(SaddleError::NonFinite("index-check gradient"));
-    }
-    let mut action = (g_plus - g_minus) * (norm / (2.0 * step));
-    action = remove_directions(&action, modes);
-    Ok(action)
-}
-
 fn remove_directions(vector: &Array1<f64>, modes: &[Array1<f64>]) -> Array1<f64> {
     let mut out = vector.clone();
     for _ in 0..2 {
@@ -1833,6 +1768,15 @@ fn remove_directions(vector: &Array1<f64>, modes: &[Array1<f64>]) -> Array1<f64>
         }
     }
     out
+}
+
+/// A surface whose Hessian actions are differences of its gradients.
+struct Differenced<'a, S>(&'a S);
+
+impl<S: PointSurface> PointSurface for Differenced<'_, S> {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        self.0.eval(x)
+    }
 }
 
 struct JointSurface<'a, S> {
