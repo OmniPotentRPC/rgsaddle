@@ -381,7 +381,9 @@ pub struct MinModeConfig {
     /// [`MinModeConfig::time_step`]. A schedule other than the default
     /// needs FIRE 2.0. An index-k search with `k > 1` uses the same field.
     /// [`FireVariant::Rgmin`] still opens that search at timestep 1. Any
-    /// other schedule opens it at [`MinModeConfig::time_step`].
+    /// other schedule opens it at [`MinModeConfig::time_step`]. That step
+    /// has to be positive and finite. Otherwise [`crate::IndexKSession::new`]
+    /// returns [`SaddleError::Invalid`] and builds no session.
     pub fire_variant: FireVariant,
     /// Which rgmin stepper advances the assembled force.
     pub method: Method,

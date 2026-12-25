@@ -761,3 +761,52 @@ fn index_k_rebuilds_a_moved_block_with_the_same_opening_step() {
     assert_eq!(published, index_k_at(FireVariant::Guenole2020, 1.0));
     assert_eq!(opened, index_k_at(FireVariant::Guenole2020, 0.25));
 }
+
+#[test]
+fn index_k_refuses_a_non_rgmin_step_that_is_not_positive_and_finite() {
+    for step in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        match IndexKSession::new(
+            IndexKConfig::new(2, index_k_search(FireVariant::Guenole2020, step)),
+            array![0.4, 0.3, 0.0],
+            None,
+        ) {
+            Err(SaddleError::Invalid(message)) => {
+                assert_eq!(message, "FIRE time step must be finite and positive");
+            }
+            Err(err) => panic!("expected Invalid at {step}, got {err}"),
+            Ok(_) => panic!("expected a refusal at {step}"),
+        }
+    }
+}
+
+#[test]
+fn index_k_rgmin_keeps_opening_one_for_a_step_that_is_not_positive() {
+    let fresh = index_k_at(FireVariant::Rgmin, 1.0);
+    for step in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(index_k_at(FireVariant::Rgmin, step), fresh, "{step}");
+        assert_eq!(
+            index_k_after_move(FireVariant::Rgmin, step),
+            fresh,
+            "{step}"
+        );
+    }
+}
+
+#[test]
+fn index_k_one_mode_still_refuses_a_bad_time_step() {
+    for variant in [FireVariant::Rgmin, FireVariant::Guenole2020] {
+        for step in [0.0, f64::NAN, f64::INFINITY] {
+            match IndexKSession::new(
+                IndexKConfig::new(1, index_k_search(variant, step)),
+                array![0.4, 0.3, 0.0],
+                None,
+            ) {
+                Err(SaddleError::Invalid(message)) => {
+                    assert_eq!(message, "FIRE time step must be finite and positive");
+                }
+                Err(err) => panic!("expected the one-mode refusal, got {err}"),
+                Ok(_) => panic!("expected the one-mode refusal"),
+            }
+        }
+    }
+}

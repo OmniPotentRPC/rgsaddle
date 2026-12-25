@@ -420,6 +420,8 @@ struct BlockSession {
 
 /// Rgmin keeps the historical opening step of 1, for any configured
 /// time step. Another schedule opens at [`MinModeConfig::time_step`].
+/// [`IndexKSession::new`] builds that other schedule only when the step
+/// is positive and finite.
 fn fire_opening_step(search: &MinModeConfig) -> f64 {
     if search.fire_variant == rgmin::FireVariant::Rgmin {
         1.0
@@ -459,6 +461,13 @@ impl IndexKSession {
         }
         crate::band::check_force_driven(&config.search.method)?;
         crate::band::check_fire_variant(&config.search.method, config.search.fire_variant)?;
+        if config.search.fire_variant != rgmin::FireVariant::Rgmin
+            && !(config.search.time_step.is_finite() && config.search.time_step > 0.0)
+        {
+            return Err(SaddleError::Invalid(
+                "FIRE time step must be finite and positive".into(),
+            ));
+        }
         let negative_tol = config.negative_tol;
         let n = x.len();
         let opening = fire_opening_step(&config.search);
