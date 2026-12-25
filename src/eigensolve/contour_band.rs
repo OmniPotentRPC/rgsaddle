@@ -1,19 +1,20 @@
 //! Banded factorization of one FEAST contour shift.
 //!
-//! Entries farther than the `1e-12` band stay in the remainder `E`.
-//! The factored matrix is the band. `E` is enclosed and is not dropped.
+//! An entry farther than the band may sit in the remainder `E` when its
+//! magnitude is at most `1e-12` times the matrix scale. The factored matrix
+//! is the band. `E` is enclosed and is not dropped.
 
 use ndarray::ArrayView2;
 
 use crate::error::SaddleError;
 use rgsafemath_core::Interval;
 
-/// Magnitudes at most this large may sit outside the factored band.
-pub(super) const BAND_ENTRY: f64 = 1e-12;
+/// Relative height of an entry that may sit outside the factored band.
+const BAND_RELATIVE: f64 = 1e-12;
 
 /// Off-band pieces of `A` and `B`.
 pub(super) struct BandSplit {
-    /// Largest `|i - j|` of an entry above [`BAND_ENTRY`].
+    /// Largest `|i - j|` of an entry above the relative cut.
     pub kd: usize,
     /// Upper bound on the Frobenius norm of the off-band part of `A`.
     pub a_norm: f64,
@@ -21,17 +22,32 @@ pub(super) struct BandSplit {
     pub b_norm: f64,
 }
 
-pub(super) fn split_band(a: ArrayView2<f64>, b: ArrayView2<f64>) -> Result<BandSplit, SaddleError> {
+/// Upper bound on `1e-12` times the largest absolute entry of `A` or `B`.
+fn relative_cut(a: ArrayView2<f64>, b: ArrayView2<f64>) -> Result<f64, SaddleError> {
     let n = a.nrows();
-    let mut kd = 0usize;
+    let mut scale = Interval::point(0.0);
     for i in 0..n {
         for j in 0..n {
             let (av, bv) = (a[(i, j)], b[(i, j)]);
             if !av.is_finite() || !bv.is_finite() {
                 return Err(SaddleError::NonFinite("FEAST complex shift"));
             }
+            scale = scale.join(Interval::point(av.abs()));
+            scale = scale.join(Interval::point(bv.abs()));
+        }
+    }
+    Ok(Interval::point(BAND_RELATIVE).mul_interval(scale).hi)
+}
+
+pub(super) fn split_band(a: ArrayView2<f64>, b: ArrayView2<f64>) -> Result<BandSplit, SaddleError> {
+    let n = a.nrows();
+    let cut = relative_cut(a, b)?;
+    let mut kd = 0usize;
+    for i in 0..n {
+        for j in 0..n {
+            let (av, bv) = (a[(i, j)], b[(i, j)]);
             let dist = i.abs_diff(j);
-            if dist > kd && (av.abs() > BAND_ENTRY || bv.abs() > BAND_ENTRY) {
+            if dist > kd && (av.abs() > cut || bv.abs() > cut) {
                 kd = dist;
             }
         }
@@ -49,62 +65,46 @@ pub(super) fn split_band(a: ArrayView2<f64>, b: ArrayView2<f64>) -> Result<BandS
     }
     Ok(BandSplit {
         kd,
-        a_norm: sqrt_hi(a_sum.hi),
-        b_norm: sqrt_hi(b_sum.hi),
+        a_norm: sqrt_up(a_sum.hi),
+        b_norm: sqrt_up(b_sum.hi),
     })
 }
 
-/// Upper bound on `||E_A - value E_B||_F`.
-pub(super) fn pencil_off_band(value: f64, split: &BandSplit) -> f64 {
-    Interval::point(split.a_norm)
-        .add_interval(Interval::point(value.abs()).mul_interval(Interval::point(split.b_norm)))
-        .hi
-}
-
-/// Upper bound on the Frobenius norm of entries of a row-major matrix outside
-/// its `1e-12` band. Those entries are the remainder `E`.
-pub(super) fn flat_off_band(matrix: &[f64], n: usize) -> f64 {
-    if n == 0 || matrix.len() != n * n {
+/// Upper bound on a square root.
+///
+/// The rounded root is kept when [`Interval::square`] proves it is already
+/// on the high side of `value`. Otherwise it moves one step outward.
+pub(super) fn sqrt_up(value: f64) -> f64 {
+    if !(value > 0.0) {
         return 0.0;
     }
-    let mut kd = 0usize;
-    for i in 0..n {
-        for j in 0..n {
-            let dist = i.abs_diff(j);
-            if dist > kd && matrix[i * n + j].abs() > BAND_ENTRY {
-                kd = dist;
-            }
-        }
+    let root = value.sqrt();
+    if !root.is_finite() {
+        return root;
     }
-    let mut sum = Interval::point(0.0);
-    for i in 0..n {
-        for j in 0..n {
-            if i.abs_diff(j) <= kd {
-                continue;
-            }
-            sum = sum.add_interval(Interval::point(matrix[i * n + j]).square());
-        }
-    }
-    sqrt_hi(sum.hi)
-}
-
-/// Upper bound on `||(shift + i height) E_B - E_A||_F`.
-pub(super) fn contour_remainder(shift: f64, height: f64, split: &BandSplit) -> f64 {
-    let z2 = Interval::point(shift)
-        .square()
-        .add_interval(Interval::point(height).square());
-    let z = sqrt_hi(z2.hi);
-    Interval::point(z)
-        .mul_interval(Interval::point(split.b_norm))
-        .add_interval(Interval::point(split.a_norm))
-        .hi
-}
-
-fn sqrt_hi(value: f64) -> f64 {
-    if !(value > 0.0) {
-        0.0
+    if Interval::point(root).square().lo >= value {
+        root
     } else {
-        value.sqrt().next_up()
+        root.next_up()
+    }
+}
+
+/// Lower bound on a positive square root.
+///
+/// The rounded root is kept when [`Interval::square`] proves it is already
+/// on the low side of `value`. Otherwise it moves one step outward.
+pub(super) fn sqrt_down(value: f64) -> f64 {
+    if !(value > 0.0) {
+        return 0.0;
+    }
+    let root = value.sqrt();
+    if !root.is_finite() {
+        return root;
+    }
+    if Interval::point(root).square().hi <= value {
+        root
+    } else {
+        root.next_down().max(0.0)
     }
 }
 
@@ -451,5 +451,57 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_proved_square_root_is_not_stepped() {
+        let root = sqrt_up(4.0);
+        assert_eq!(
+            root.to_bits(),
+            2.0_f64.to_bits(),
+            "a proved square root was stepped outward, got {root:e}"
+        );
+    }
+
+    #[test]
+    fn an_unproved_square_root_steps_outward() {
+        let mut value = 2.0_f64;
+        let mut low = None;
+        for _ in 0..10_000 {
+            let rounded = value.sqrt();
+            if rounded.is_finite() && Interval::point(rounded).square().lo < value {
+                low = Some(value);
+                break;
+            }
+            value = value.next_up();
+        }
+        let value = low.expect("a rounded root on the low side");
+        let root = sqrt_up(value);
+        assert_eq!(
+            root.to_bits(),
+            value.sqrt().next_up().to_bits(),
+            "an unproved square root stayed on the low side, got {root:e}"
+        );
+    }
+
+    #[test]
+    fn the_band_cut_follows_the_matrix_scale() {
+        let n = 4usize;
+        let mut a = Array2::zeros((n, n));
+        let mut b = Array2::eye(n);
+        b *= 1.0e-3;
+        for i in 0..n {
+            a[(i, i)] = 1.0e-3;
+        }
+        a[(0, n - 1)] = 1.0e-14;
+        a[(n - 1, 0)] = 1.0e-14;
+        let split = split_band(a.view(), b.view()).expect("split");
+        assert_eq!(
+            split.kd,
+            n - 1,
+            "the band cut ignored the matrix scale, kd {}",
+            split.kd
+        );
+        assert!(split.a_norm.is_finite());
     }
 }

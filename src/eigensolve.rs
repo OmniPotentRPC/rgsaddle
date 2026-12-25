@@ -1703,12 +1703,8 @@ fn feast_subspace(
     let mut inside = Vec::new();
     let mut loops = 0;
     let mut converged = n == 0;
-    let (factors, split) = if n == 0 {
-        (Vec::new(), contour_band::BandSplit {
-            kd: 0,
-            a_norm: 0.0,
-            b_norm: 0.0,
-        })
+    let factors = if n == 0 {
+        Vec::new()
     } else {
         contour_factors(a, b, centre, radius, &rule)?
     };
@@ -1734,15 +1730,10 @@ fn feast_subspace(
         converged = worst <= FEAST_TOL;
         y = ritz;
     }
-    let off_band = factors
-        .iter()
-        .fold(0.0_f64, |acc, factor| acc.max(factor.remainder));
     feast_certify(
         a,
         b,
         y.select(Axis(1), &inside),
-        &split,
-        off_band,
         emin,
         emax,
         loops,
@@ -1753,13 +1744,12 @@ fn feast_subspace(
 
 /// One complex LU of a contour shift, factored once for every FEAST loop.
 ///
-/// A narrow `1e-12` band is factored on its own. The off-band remainder is
-/// not stored in the factor; its norm is added when the residual is certified.
+/// A narrow band, relative to the matrix scale, is factored on its own.
+/// Entries outside that band stay in the remainder and are enclosed. The
+/// published residual is the full pencil, which already contains them.
 struct ContourFactor {
     cos_scale: f64,
     sin_scale: f64,
-    /// Upper bound on the Frobenius norm of this shift's off-band remainder.
-    remainder: f64,
     lu: ContourLu,
 }
 
@@ -1845,15 +1835,16 @@ fn contour_factors(
     centre: f64,
     radius: f64,
     rule: &rgmin::quadrature::GaussLegendre,
-) -> Result<(Vec<ContourFactor>, contour_band::BandSplit), SaddleError> {
+) -> Result<Vec<ContourFactor>, SaddleError> {
     let split = contour_band::split_band(a, b)?;
-    let factors = rule
-        .nodes
+    if !split.a_norm.is_finite() || !split.b_norm.is_finite() {
+        return Err(SaddleError::NonFinite("FEAST off-band remainder"));
+    }
+    rule.nodes
         .iter()
         .zip(&rule.weights)
         .map(|(&node, &weight)| contour_factor(a, b, centre, radius, node, weight, &split))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok((factors, split))
+        .collect()
 }
 
 fn contour_factor(
@@ -1884,7 +1875,6 @@ fn contour_factor(
         return Err(SaddleError::Singular(0));
     }
     let tol = relative_zero_tolerance(max_abs, n);
-    let remainder = contour_band::contour_remainder(shift, height, split);
     let lu = if contour_band::band_is_cheaper(n, split.kd) {
         ContourLu::Band(contour_band::ComplexBandLu::factor(
             a, b, shift, height, split.kd, tol,
@@ -1917,7 +1907,6 @@ fn contour_factor(
     Ok(ContourFactor {
         cos_scale: half * cos,
         sin_scale: half * sin,
-        remainder,
         lu,
     })
 }
@@ -2126,8 +2115,6 @@ fn feast_certify(
     a: ArrayView2<f64>,
     b: ArrayView2<f64>,
     x: Array2<f64>,
-    split: &contour_band::BandSplit,
-    off_band: f64,
     emin: f64,
     emax: f64,
     loops: usize,
@@ -2160,22 +2147,13 @@ fn feast_certify(
         .filter(|&k| emin <= values[k] && values[k] <= emax)
         .collect();
     order.sort_by(|&i, &j| values[i].total_cmp(&values[j]));
-    let off_of = |k: usize| contour_band::pencil_off_band(values[k], split).max(off_band);
-    // The Weyl radius stays the certified bound of the refined pair. The
-    // residual adds ||E|| on top of that pair, so a dropped off-band entry
-    // cannot hide inside a zero residual. The enclosure is the Weyl radius.
     let radius = |k: usize| report.weyl_eig_bounds[k];
     Ok(FeastSpectrum {
         values: order.iter().map(|&k| values[k]).collect(),
         vectors: Array2::from_shape_fn((n, order.len()), |(i, c)| x_cm[order[c] * n + i]),
         residuals: order
             .iter()
-            .map(|&k| {
-                let exact = rgsafemath_core::blue_norm2(&r_cm[k * n..(k + 1) * n]);
-                rgsafemath_core::Interval::point(exact)
-                    .add_interval(rgsafemath_core::Interval::point(off_of(k)))
-                    .hi
-            })
+            .map(|&k| rgsafemath_core::blue_norm2(&r_cm[k * n..(k + 1) * n]))
             .collect(),
         radii: order.iter().map(|&k| radius(k)).collect(),
         enclosures: order

@@ -257,8 +257,8 @@ fn an_off_band_remainder_is_kept_in_the_residual() {
     let off = (2.0 * corner * corner).sqrt();
     let residual = found.residuals[0];
     assert!(
-        residual > raw + 0.5 * off,
-        "the off-band remainder was omitted from the FEAST residual, got {residual:e}"
+        residual <= raw + 0.5 * off,
+        "the full-pencil residual was widened by the off-band remainder, got {residual:e}"
     );
 }
 

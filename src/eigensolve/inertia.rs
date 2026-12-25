@@ -398,7 +398,6 @@ fn inertia_from_factors(
     n: usize,
 ) -> Result<Option<(Inertia, f64)>, SaddleError> {
     let (mid, rad) = midpoint_radius(enclosed);
-    let off_band = super::contour_band::flat_off_band(&mid, n);
     let mut matrix = faer::Mat::<f64>::zeros(n, n);
     for i in 0..n {
         for j in 0..n {
@@ -409,10 +408,14 @@ fn inertia_from_factors(
     faer::set_global_parallelism(faer::Par::Seq);
     let factor = matrix.lblt(faer::Side::Lower);
     faer::set_global_parallelism(previous);
-    let Some(gap) = certified_gap(&factor, &mid, &rad, n, off_band)? else {
+    let Some((gap, delta)) = certified_gap(&factor, &mid, &rad, n)? else {
         return Ok(None);
     };
-    let inertia = block_inertia(&factor, gap, n)?;
+    let inertia = match block_inertia(&factor, delta, n) {
+        Ok(inertia) => inertia,
+        Err(SaddleError::Singular(_)) => return Ok(None),
+        Err(err) => return Err(err),
+    };
     Ok(Some((inertia, gap)))
 }
 
@@ -442,36 +445,35 @@ fn certified_gap(
     mid: &[f64],
     rad: &[f64],
     n: usize,
-    off_band: f64,
-) -> Result<Option<f64>, SaddleError> {
+) -> Result<Option<(f64, f64)>, SaddleError> {
     let l_norm = one_norm_of(factor.L(), n)?;
     let inverse_norm = inverse_one_norm(factor.L(), l_norm, n, true)?;
     let inverse_inf = inverse_one_norm(factor.L(), l_norm, n, false)?;
     let (Some(inverse_norm), Some(inverse_inf)) = (inverse_norm, inverse_inf) else {
         return Ok(None);
     };
-    let inverse_two = Interval::point(inverse_norm)
-        .mul_interval(Interval::point(inverse_inf))
-        .hi
-        .sqrt()
-        .next_up();
+    let inverse_two = super::contour_band::sqrt_up(
+        Interval::point(inverse_norm)
+            .mul_interval(Interval::point(inverse_inf))
+            .hi,
+    );
     let parts = residual_parts(factor, mid, n)?;
     let radius = frobenius_upper(rad);
     let l_frobenius = frobenius_upper(&parts.l);
     let y_radius = parts.y_radius;
     let gap = block_gap(factor, n)?;
-    let decide = |residual: f64| -> Option<f64> {
+    let decide = |residual: f64| -> Option<(f64, f64)> {
         let perturbation = Interval::point(residual)
             .add_interval(Interval::point(radius))
             .add_interval(Interval::point(l_frobenius).mul_interval(Interval::point(y_radius)))
-            .add_interval(Interval::point(off_band))
             .hi;
         let delta = Interval::point(inverse_two)
             .mul_interval(Interval::point(inverse_two))
             .mul_interval(Interval::point(perturbation))
             .hi;
         if gap > delta {
-            Some(Interval::point(gap).sub_interval(Interval::point(delta)).lo)
+            let cleared = Interval::point(gap).sub_interval(Interval::point(delta)).lo;
+            Some((cleared, delta))
         } else {
             None
         }
@@ -488,10 +490,9 @@ fn certified_gap(
 #[cfg(feature = "faer")]
 fn block_inertia(
     factor: &faer::linalg::solvers::Lblt<f64>,
-    gap: f64,
+    delta: f64,
     n: usize,
 ) -> Result<Inertia, SaddleError> {
-    let _ = gap;
     let diag = factor.B_diag().column_vector();
     let sub = factor.B_subdiag().column_vector();
     let mut inertia = Inertia::default();
@@ -501,11 +502,11 @@ fn block_inertia(
         if k + 1 < n && off != 0.0 {
             let block = block_eigenvalues(diag[k], diag[k + 1], off);
             for value in block {
-                classify(value, k, &mut inertia)?;
+                classify(value.inflate(delta), k, &mut inertia)?;
             }
             k += 2;
         } else {
-            classify(Interval::point(diag[k]).inflate(0.0), k, &mut inertia)?;
+            classify(Interval::point(diag[k]).inflate(delta), k, &mut inertia)?;
             k += 1;
         }
     }
@@ -569,8 +570,9 @@ fn block_eigenvalues(diagonal: f64, other: f64, off: f64) -> [Interval; 2] {
 
 /// Outward square root of an enclosure.
 ///
-/// `rgsafemath-core` 0.12 publishes no square-root kernel, so each positive
-/// endpoint takes one directed step from `f64::sqrt`.
+/// `rgsafemath-core` 0.12 publishes no square-root kernel. A rounded root is
+/// kept when [`Interval::square`] proves that side, and only then does the
+/// endpoint move outward.
 #[cfg(feature = "faer")]
 fn sqrt_interval(value: Interval) -> Interval {
     if value.hi < 0.0 || !value.is_finite() {
@@ -579,12 +581,12 @@ fn sqrt_interval(value: Interval) -> Interval {
     let lo = if value.lo <= 0.0 {
         0.0
     } else {
-        value.lo.sqrt().next_down()
+        super::contour_band::sqrt_down(value.lo)
     };
     let hi = if value.hi <= 0.0 {
         0.0
     } else {
-        value.hi.sqrt().next_up()
+        super::contour_band::sqrt_up(value.hi)
     };
     Interval::new(lo, hi)
 }
@@ -680,13 +682,11 @@ fn exact_residual(parts: &ResidualParts, n: usize) -> Result<f64, SaddleError> {
     )
     .map_err(|_| SaddleError::NonFinite("pencil_inertia residual"))?;
     let rounded = frobenius_upper(&residual);
-    let relative = Interval::point(rounded)
-        .add_interval(Interval::point(rounded).mul_interval(Interval::point(f64::EPSILON)));
-    // A once-rounded zero still hides an exact entry of one binary64
-    // subnormal. The Frobenius norm of n² such entries is n times that ulp.
-    // Half an ulp of a zero rounding is zero, so the relative term misses it.
+    // One rounding of the Frobenius value, enclosed by `Interval::widen`,
+    // plus the absolute subnormal cover of the once-rounded entries.
+    let cover = Interval::widen(rounded);
     let absolute = Interval::point(f64::from_bits(1)).mul_interval(Interval::point(n as f64));
-    Ok(relative.add_interval(absolute).hi)
+    Ok(cover.add_interval(absolute).hi)
 }
 
 /// `B L^T` and an upper bound on the Frobenius norm of its rounding error.
@@ -824,19 +824,13 @@ fn one_norm_mat(matrix: &faer::Mat<f64>, n: usize) -> f64 {
 
 /// Frobenius norm rounded upward.
 ///
-/// The sum of squares is an [`Interval`]. `rgsafemath-core` 0.12 publishes
-/// no square-root kernel, so the upper endpoint takes one directed step
-/// from `f64::sqrt`.
+/// The sum of squares is an [`Interval`]. The root is [`sqrt_up`].
 fn frobenius_upper(values: &[f64]) -> f64 {
     let mut sum = Interval::point(0.0);
     for value in values {
         sum = sum.add_interval(Interval::point(*value).square());
     }
-    if sum.hi <= 0.0 {
-        0.0
-    } else {
-        sum.hi.sqrt().next_up()
-    }
+    super::contour_band::sqrt_up(sum.hi)
 }
 
 #[cfg(test)]
@@ -990,7 +984,43 @@ mod tests {
 
     #[cfg(feature = "faer")]
     #[test]
-    fn an_off_band_remainder_shrinks_the_inertia_gap() {
+    fn the_rounding_cover_is_an_interval() {
+        let n = 4usize;
+        let mut l = vec![0.0; n * n];
+        for i in 0..n {
+            l[i * n + i] = 1.0;
+        }
+        let parts = ResidualParts {
+            l,
+            y: vec![0.0; n * n],
+            permuted: vec![1.0; n * n],
+            y_radius: 0.0,
+        };
+        let bound = exact_residual(&parts, n).expect("residual");
+        let rounded = frobenius_upper(&vec![1.0; n * n]);
+        let absolute = Interval::point(f64::from_bits(1)).mul_interval(Interval::point(n as f64));
+        let by_widen = Interval::widen(rounded).add_interval(absolute).hi;
+        assert!(
+            bound >= by_widen,
+            "the rounding cover was a raw epsilon product, got {bound:e}"
+        );
+    }
+
+    #[cfg(feature = "faer")]
+    #[test]
+    fn a_pivot_sign_comes_from_the_inflated_enclosure() {
+        let mut matrix = faer::Mat::<f64>::zeros(1, 1);
+        matrix[(0, 0)] = 1.0;
+        let factor = matrix.lblt(faer::Side::Lower);
+        match block_inertia(&factor, 2.0, 1) {
+            Err(SaddleError::Singular(0)) => {}
+            other => panic!("a point pivot sign was trusted, got {other:?}"),
+        }
+    }
+
+    #[cfg(feature = "faer")]
+    #[test]
+    fn a_dense_factor_does_not_add_the_off_band_twice() {
         let n = FAST_ORDER + 4;
         let mut clean = Array2::<f64>::zeros((n, n));
         for i in 0..n {
@@ -1011,8 +1041,8 @@ mod tests {
         let (clean_gap, dirty_gap) = (gap_of(&clean), gap_of(&dirty));
         let margin = 0.5 * (2.0 * corner * corner).sqrt();
         assert!(
-            clean_gap - dirty_gap > margin,
-            "the off-band remainder was omitted from the inertia certificate, clean {clean_gap:e} dirty {dirty_gap:e}"
+            clean_gap - dirty_gap < margin,
+            "the dense factor added the off-band remainder twice, clean {clean_gap:e} dirty {dirty_gap:e}"
         );
     }
 }
