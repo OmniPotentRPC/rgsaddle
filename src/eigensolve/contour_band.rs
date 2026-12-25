@@ -1132,6 +1132,32 @@ fn signed_inverse_two_norm(lower: &[f64], n: usize, kd: usize, w: usize) -> Opti
     best
 }
 
+/// Upper bound on a nonnegative sum accumulated in nearest rounding.
+///
+/// `gamma` covers the roundings of that sum. `tiny` covers products and
+/// sums that underflow.
+fn upper_nearest_sum(value: f64, gamma: f64, tiny: f64) -> Option<f64> {
+    if !value.is_finite() || value < 0.0 || !gamma.is_finite() || gamma < 0.0 {
+        return None;
+    }
+    let denom = Interval::point(1.0).sub_interval(Interval::point(gamma)).lo;
+    if denom.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+    let lifted = Interval::point(value)
+        .add_interval(Interval::point(tiny))
+        .hi;
+    let upper = Interval::point(lifted).div_scalar(denom).hi;
+    upper.is_finite().then_some(upper)
+}
+
+/// Upper bound on `||S L^{-1}||_2` from a truncated signed inverse `X`.
+///
+/// `S` is the pivot scale when `scale` is given and the identity otherwise.
+/// Each column of `X` is stored contiguously. The residual `R = I - L X`
+/// keeps the truncation tail past width `v`. Its magnitudes and the
+/// absolute dots are summed in nearest rounding and enclosed once per
+/// column and once per row.
 fn truncated_inverse_two_norm(
     lower: &[f64],
     n: usize,
@@ -1143,102 +1169,110 @@ fn truncated_inverse_two_norm(
     let xs = v + 1;
     let mut x = vec![0.0_f64; n * xs];
     for j in 0..n {
-        x[j * xs] = 1.0;
-        let last = (j + v).min(n - 1);
-        for i in (j + 1)..=last {
+        let col = &mut x[j * xs..(j + 1) * xs];
+        col[0] = 1.0;
+        let span = v.min(n - 1 - j);
+        for offset in 1..=span {
+            let i = j + offset;
+            let reach = kd.min(offset);
             let mut sum = 0.0_f64;
-            for k in j.max(i.saturating_sub(kd))..i {
-                sum += unit_lower_at(lower, w, i, k) * band_at(&x, xs, k, j);
+            if reach > 0 {
+                let row = &lower[i * w + 1..=i * w + reach];
+                for (ell, xk) in row.iter().zip(col[..offset].iter().rev()) {
+                    sum += ell * xk;
+                }
             }
             if !sum.is_finite() {
                 return None;
             }
-            x[i * xs + (i - j)] = -sum;
+            col[offset] = -sum;
         }
     }
-    let mut x_one = 0.0_f64;
-    let mut x_rows = vec![0.0_f64; n];
-    for j in 0..n {
-        let mut column = 0.0_f64;
-        let end = (j + v).min(n - 1);
-        if j <= end {
-            for (offset, row) in x_rows[j..=end].iter_mut().enumerate() {
-                let i = j + offset;
-                let mut value = band_at(&x, xs, i, j).abs();
-                if let Some(scale) = scale {
-                    value = Interval::point(value)
-                        .mul_interval(Interval::point(scale[i]))
-                        .hi;
-                }
-                column = Interval::point(column)
-                    .add_interval(Interval::point(value))
-                    .hi;
-                *row = Interval::point(*row)
-                    .add_interval(Interval::point(value))
-                    .hi;
-            }
-        }
-        x_one = x_one.max(column);
-    }
-    let x_inf = x_rows.iter().copied().fold(0.0_f64, f64::max);
 
-    let gamma = rgsafemath_core::gamma(2 * (kd + 2));
-    if !gamma.is_finite() {
+    let gamma_dot = rgsafemath_core::gamma(2 * (kd + 2));
+    let gamma_col = rgsafemath_core::gamma(2 * (v + kd + 3));
+    let gamma_row = rgsafemath_core::gamma(2 * (n + 2));
+    if !gamma_dot.is_finite() || !gamma_col.is_finite() || !gamma_row.is_finite() {
         return None;
     }
-    let tiny = Interval::point(f64::from_bits(1))
+    let unit = f64::from_bits(1);
+    let tiny_dot = Interval::point(unit)
         .mul_interval(Interval::point((kd + 2) as f64))
         .hi;
+    let tiny_col = Interval::point(tiny_dot)
+        .mul_interval(Interval::point((v + kd + 3) as f64))
+        .hi;
+    let tiny_row = Interval::point(tiny_dot)
+        .mul_interval(Interval::point((n + 2) as f64))
+        .hi;
+
+    let mut x_one = 0.0_f64;
+    let mut x_rows = vec![0.0_f64; n];
     let mut r_one = 0.0_f64;
     let mut r_rows = vec![0.0_f64; n];
+    let mut a_rows = vec![0.0_f64; n];
     for j in 0..n {
-        let mut column = 0.0_f64;
-        let last = (j + v + kd).min(n - 1);
-        if j <= last {
-            for (offset, row) in r_rows[j..=last].iter_mut().enumerate() {
-                let i = j + offset;
-                let mut sum = 0.0_f64;
-                let mut abs_sum = 0.0_f64;
-                let from = j.max(i.saturating_sub(kd));
-                let to = i.min(j + v);
-                for k in from..=to {
-                    let prod = unit_lower_at(lower, w, i, k) * band_at(&x, xs, k, j);
-                    sum += prod;
-                    abs_sum += prod.abs();
-                }
-                if !sum.is_finite() || !abs_sum.is_finite() {
-                    return None;
-                }
-                // The absolute sum is itself rounded. Cover that rounding and
-                // the rounding of the signed sum.
-                let abs_up = Interval::point(abs_sum)
-                    .mul_interval(Interval::point(1.0).add_interval(Interval::point(gamma)))
-                    .add_interval(Interval::point(tiny))
-                    .hi;
-                let err = Interval::point(gamma)
-                    .mul_interval(Interval::point(abs_up))
-                    .add_interval(Interval::point(tiny))
-                    .hi;
-                let residual = if i == j {
-                    Interval::point(1.0).sub_interval(Interval::point(sum))
-                } else {
-                    Interval::point(-sum)
-                };
-                let magnitude = residual.lo.abs().max(residual.hi.abs());
-                let value = Interval::point(magnitude)
-                    .add_interval(Interval::point(err))
-                    .hi;
-                column = Interval::point(column)
-                    .add_interval(Interval::point(value))
-                    .hi;
-                *row = Interval::point(*row)
-                    .add_interval(Interval::point(value))
-                    .hi;
+        let col = &x[j * xs..(j + 1) * xs];
+        let span = v.min(n - 1 - j);
+        let mut c_x = 0.0_f64;
+        for (offset, value) in col[..=span].iter().enumerate() {
+            let i = j + offset;
+            let mut magnitude = value.abs();
+            if let Some(scale) = scale {
+                magnitude *= scale[i];
             }
+            c_x += magnitude;
+            x_rows[i] += magnitude;
         }
-        r_one = r_one.max(column);
+        let c_x = upper_nearest_sum(c_x, gamma_col, tiny_col)?;
+        x_one = x_one.max(c_x);
+
+        let mut c_r = 0.0_f64;
+        let mut c_a = 0.0_f64;
+        let last = (j + v + kd).min(n - 1);
+        for i in j..=last {
+            let offset = i - j;
+            let from = j.max(i.saturating_sub(kd));
+            let to = i.min(j + v);
+            let lag0 = i - to;
+            let lag1 = i - from;
+            let row = &lower[i * w + lag0..=i * w + lag1];
+            let mut sum = 0.0_f64;
+            let mut abs_sum = 0.0_f64;
+            let first = if lag0 == 0 {
+                let xk = col[offset];
+                sum = xk;
+                abs_sum = xk.abs();
+                1
+            } else {
+                0
+            };
+            for (step, ell) in row.iter().enumerate().skip(first) {
+                let lag = lag0 + step;
+                let prod = ell * col[offset - lag];
+                sum += prod;
+                abs_sum += prod.abs();
+            }
+            if !sum.is_finite() || !abs_sum.is_finite() {
+                return None;
+            }
+            let residual = if i == j { (1.0 - sum).abs() } else { sum.abs() };
+            c_r += residual;
+            c_a += abs_sum;
+            r_rows[i] += residual;
+            a_rows[i] += abs_sum;
+        }
+        let resid = residual_sum_upper(c_r, c_a, gamma_dot, gamma_col, tiny_col)?;
+        r_one = r_one.max(resid);
     }
-    let r_inf = r_rows.iter().copied().fold(0.0_f64, f64::max);
+    let mut x_inf = 0.0_f64;
+    let mut r_inf = 0.0_f64;
+    for ((xrow, rrow), arow) in x_rows.iter().zip(r_rows.iter()).zip(a_rows.iter()) {
+        x_inf = x_inf.max(upper_nearest_sum(*xrow, gamma_row, tiny_row)?);
+        r_inf = r_inf.max(residual_sum_upper(
+            *rrow, *arow, gamma_dot, gamma_row, tiny_row,
+        )?);
+    }
     let one_gap = Interval::point(1.0).sub_interval(Interval::point(r_one)).lo;
     let inf_gap = Interval::point(1.0).sub_interval(Interval::point(r_inf)).lo;
     if one_gap.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
@@ -1250,6 +1284,32 @@ fn truncated_inverse_two_norm(
     let inf = Interval::point(x_inf).div_scalar(inf_gap).hi;
     let bound = sqrt_up(Interval::point(one).mul_interval(Interval::point(inf)).hi);
     bound.is_finite().then_some(bound)
+}
+
+/// Upper bound on a sum of residual magnitudes from nearest sums.
+///
+/// `magnitude` sums the computed residual entries. `absolute` sums the
+/// absolute dots behind them. The dot error is `gamma_dot` times those
+/// absolute dots.
+fn residual_sum_upper(
+    magnitude: f64,
+    absolute: f64,
+    gamma_dot: f64,
+    gamma_sum: f64,
+    tiny: f64,
+) -> Option<f64> {
+    let r_up = upper_nearest_sum(magnitude, gamma_sum, tiny)?;
+    let a_up = upper_nearest_sum(absolute, gamma_sum, tiny)?;
+    let abs_exact = upper_nearest_sum(a_up, gamma_dot, tiny)?;
+    let grown = Interval::point(1.0)
+        .add_interval(Interval::point(gamma_dot))
+        .hi;
+    let resid = Interval::point(r_up)
+        .mul_interval(Interval::point(grown))
+        .add_interval(Interval::point(gamma_dot).mul_interval(Interval::point(abs_exact)))
+        .add_interval(Interval::point(tiny))
+        .hi;
+    resid.is_finite().then_some(resid)
 }
 
 /// Gap from a truncated signed inverse of `L`, scaled by `|D|^{-1/2}`.
@@ -1268,8 +1328,10 @@ fn weighted_truncated_gap(
         return gap_from_weighted_norm(scale.first().copied().unwrap_or(0.0), perturb);
     }
     let mut widths = Vec::new();
+    // Width 256 refuses one positive order-4098 edge, so the wider
+    // window is tried first.
     let seeds: &[usize] = if n >= 1024 {
-        &[256, 512, 768]
+        &[512, 768, 256]
     } else {
         &[32, 64, 128, 256]
     };
@@ -2414,6 +2476,65 @@ mod tests {
         assert!(
             bound + 1.0e-8 >= spectral,
             "the weighted comparison undercut the factor inverse, bound {bound:e} spectrum {spectral:e}"
+        );
+    }
+
+    /// A truncated pivot-weighted inverse of a slowly decaying band stays
+    /// above the spectral norm of the explicit weighted inverse.
+    #[test]
+    fn the_truncated_weighted_inverse_keeps_the_tail() {
+        let n = 16usize;
+        let kd = 2usize;
+        let w = kd + 1;
+        let mut lower = vec![0.0_f64; n * w];
+        let mut scale = vec![0.0_f64; n];
+        for i in 0..n {
+            let pivot = if i == 4 {
+                -3.0e-3
+            } else {
+                1.0 + 0.02 * i as f64
+            };
+            scale[i] = 1.0 / pivot.abs().sqrt();
+            if i >= 1 {
+                lower[i * w + 1] = -0.85;
+            }
+            if i >= 2 {
+                lower[i * w + 2] = 0.05;
+            }
+        }
+        let mut weighted = vec![0.0_f64; n * n];
+        for j in 0..n {
+            let mut y = vec![0.0_f64; n];
+            y[j] = 1.0;
+            for i in (j + 1)..n {
+                let mut acc = 0.0_f64;
+                for k in i.saturating_sub(kd).max(j)..i {
+                    acc += lower[i * w + (i - k)] * y[k];
+                }
+                y[i] = -acc;
+            }
+            for (i, value) in y.iter().enumerate().skip(j) {
+                weighted[i * n + j] = scale[i] * value;
+            }
+        }
+        let mut gram = Array2::<f64>::zeros((n, n));
+        for a in 0..n {
+            for b in 0..=a {
+                let mut dot = 0.0_f64;
+                for k in 0..n {
+                    dot += weighted[k * n + a] * weighted[k * n + b];
+                }
+                gram[(a, b)] = dot;
+                gram[(b, a)] = dot;
+            }
+        }
+        let values = super::super::exact_eigvalsh(gram.view()).expect("gram eigenvalues");
+        let spectral = values.iter().copied().fold(0.0_f64, f64::max).sqrt();
+        let bound = super::truncated_inverse_two_norm(&lower, n, kd, w, 1, Some(&scale))
+            .expect("the truncated pivot-weighted inverse refused a contractive band");
+        assert!(
+            bound + 1.0e-8 >= spectral,
+            "the truncated pivot-weighted inverse dropped the truncation tail, bound {bound:e} spectrum {spectral:e}"
         );
     }
 
