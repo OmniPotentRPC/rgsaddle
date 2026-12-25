@@ -16,6 +16,13 @@ The default schedule keeps the ceiling of 2.5 times the opening step that rgmin
 Gumbsch publish.
 A band on the trust-region stepper takes no schedule other than
 ~FireVariant::Rgmin~.
+An index-k search with ~k > 1~ reads ~MinModeConfig::fire_variant~.
+~FireVariant::Rgmin~ still opens that search at timestep 1.
+Any other schedule opens it at ~MinModeConfig::time_step~.
+That step has to be finite and positive.
+Otherwise ~IndexKSession::new~ returns ~SaddleError::Invalid~.
+The message is ~FIRE time step must be finite and positive~.
+No session is built.
 The C codes are ~RGSADDLE_FIRE_RGMIN~ and ~RGSADDLE_FIRE_GUENOLE2020~ (ABI minor
 79).
 Python ~Band~ and ~MinMode~ take ~fire_variant~ (~rgmin~ or ~guenole2020~).

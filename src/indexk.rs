@@ -421,7 +421,7 @@ struct BlockSession {
 /// Rgmin keeps the historical opening step of 1, for any configured
 /// time step. Another schedule opens at [`MinModeConfig::time_step`].
 /// [`IndexKSession::new`] builds that other schedule only when the step
-/// is positive and finite.
+/// is finite and positive.
 fn fire_opening_step(search: &MinModeConfig) -> f64 {
     if search.fire_variant == rgmin::FireVariant::Rgmin {
         1.0
@@ -434,6 +434,12 @@ impl IndexKSession {
     /// `modes` is an optional warm start, shape `(n, k)`, and may be
     /// omitted. A missing block is the first `k` coordinate axes.
     /// `k = 1` opens a [`MinModeSession`].
+    /// For `k > 1`, [`rgmin::FireVariant::Rgmin`] still opens the block at 1.
+    /// Any other schedule opens at [`MinModeConfig::time_step`].
+    /// That step has to be finite and positive.
+    /// Otherwise this returns [`SaddleError::Invalid`].
+    /// The message is `FIRE time step must be finite and positive`.
+    /// No session is built.
     pub fn new(
         config: IndexKConfig,
         x: Array1<f64>,

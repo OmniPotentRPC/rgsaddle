@@ -148,8 +148,10 @@ For ~k > 1~ the block stepper reads the same field.
 ~FireVariant::Rgmin~ still opens that search at timestep 1, for any configured
 time step.
 Any other schedule opens it at ~MinModeConfig::time_step~.
-That step has to be positive and finite.
-Otherwise the search is ~SaddleError::Invalid~ and no session is built.
+That step has to be finite and positive.
+Otherwise ~IndexKSession::new~ returns ~SaddleError::Invalid~.
+The message is ~FIRE time step must be finite and positive~.
+No session is built.
 From C, ~rgsaddle_minmode_set_fire_variant~ and ~rgsaddle_minmode_fire_variant~
 use the same codes as the band.
 A C index-k search stays on the default schedule.

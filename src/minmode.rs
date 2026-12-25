@@ -382,8 +382,10 @@ pub struct MinModeConfig {
     /// needs FIRE 2.0. An index-k search with `k > 1` uses the same field.
     /// [`FireVariant::Rgmin`] still opens that search at timestep 1. Any
     /// other schedule opens it at [`MinModeConfig::time_step`]. That step
-    /// has to be positive and finite. Otherwise [`crate::IndexKSession::new`]
-    /// returns [`SaddleError::Invalid`] and builds no session.
+    /// has to be finite and positive. Otherwise
+    /// [`crate::IndexKSession::new`] returns [`SaddleError::Invalid`].
+    /// The message is `FIRE time step must be finite and positive`.
+    /// No session is built.
     pub fire_variant: FireVariant,
     /// Which rgmin stepper advances the assembled force.
     pub method: Method,
