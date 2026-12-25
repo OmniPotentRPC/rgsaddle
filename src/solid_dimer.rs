@@ -380,7 +380,7 @@ pub enum VineyardIndexError {
         /// Number of projected modes below the registered cutoff.
         negative: usize,
         /// Full lowest-spectrum diagnostic.
-        report: Box<IndexReport>,
+        report: IndexReport,
     },
     /// The transition state is not projected index one.
     #[error("Vineyard saddle has {negative} projected negative modes")]
@@ -388,7 +388,7 @@ pub enum VineyardIndexError {
         /// Number of projected modes below the registered cutoff.
         negative: usize,
         /// Full lowest-spectrum diagnostic.
-        report: Box<IndexReport>,
+        report: IndexReport,
     },
     /// The reactant has too few resolved modes to call it a minimum.
     #[error("Vineyard minimum has {unresolved} projected modes of unresolved sign")]
@@ -396,7 +396,7 @@ pub enum VineyardIndexError {
         /// Number of projected modes on neither side of the cutoff.
         unresolved: usize,
         /// Full lowest-spectrum diagnostic.
-        report: Box<IndexReport>,
+        report: IndexReport,
     },
     /// The transition state has too few resolved modes to call it index one.
     #[error("Vineyard saddle has {unresolved} projected modes of unresolved sign")]
@@ -404,7 +404,7 @@ pub enum VineyardIndexError {
         /// Number of projected modes on neither side of the cutoff.
         unresolved: usize,
         /// Full lowest-spectrum diagnostic.
-        report: Box<IndexReport>,
+        report: IndexReport,
     },
 }
 
@@ -451,6 +451,8 @@ fn projected_max_force<S: PointSurface>(
 /// cluster must name them there. An eigenvalue between
 /// [`IndexCheck::negative`] and zero is not counted, so the cutoff is the
 /// resolution of the certificate.
+// Boxing the reports would change the published variants of the error.
+#[allow(clippy::result_large_err)]
 pub fn certify_vineyard_pair<M: PointSurface, S: PointSurface>(
     minimum_surface: &M,
     minimum: ArrayView1<f64>,
@@ -494,26 +496,26 @@ pub fn certify_vineyard_pair<M: PointSurface, S: PointSurface>(
     if minimum.unresolved != 0 {
         return Err(VineyardIndexError::MinimumUnresolved {
             unresolved: minimum.unresolved,
-            report: Box::new(minimum),
+            report: minimum,
         });
     }
     if minimum.negative != 0 {
         return Err(VineyardIndexError::Minimum {
             negative: minimum.negative,
-            report: Box::new(minimum),
+            report: minimum,
         });
     }
     let saddle = index_at(saddle_surface, saddle, check)?;
     if saddle.unresolved != 0 {
         return Err(VineyardIndexError::SaddleUnresolved {
             unresolved: saddle.unresolved,
-            report: Box::new(saddle),
+            report: saddle,
         });
     }
     if saddle.negative != 1 {
         return Err(VineyardIndexError::Saddle {
             negative: saddle.negative,
-            report: Box::new(saddle),
+            report: saddle,
         });
     }
     Ok(VineyardIndexReport { minimum, saddle })
