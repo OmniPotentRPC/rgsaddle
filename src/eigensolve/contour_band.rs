@@ -627,14 +627,18 @@ fn truncated_inverse_two_norm(
     let mut x_rows = vec![0.0_f64; n];
     for j in 0..n {
         let mut column = 0.0_f64;
-        for i in j..=(j + v).min(n - 1) {
-            let value = band_at(&x, xs, i, j).abs();
-            column = Interval::point(column)
-                .add_interval(Interval::point(value))
-                .hi;
-            x_rows[i] = Interval::point(x_rows[i])
-                .add_interval(Interval::point(value))
-                .hi;
+        let end = (j + v).min(n - 1);
+        if j <= end {
+            for (offset, row) in x_rows[j..=end].iter_mut().enumerate() {
+                let i = j + offset;
+                let value = band_at(&x, xs, i, j).abs();
+                column = Interval::point(column)
+                    .add_interval(Interval::point(value))
+                    .hi;
+                *row = Interval::point(*row)
+                    .add_interval(Interval::point(value))
+                    .hi;
+            }
         }
         x_one = x_one.max(column);
     }
@@ -652,44 +656,47 @@ fn truncated_inverse_two_norm(
     for j in 0..n {
         let mut column = 0.0_f64;
         let last = (j + v + kd).min(n - 1);
-        for i in j..=last {
-            let mut sum = 0.0_f64;
-            let mut abs_sum = 0.0_f64;
-            let from = j.max(i.saturating_sub(kd));
-            let to = i.min(j + v);
-            for k in from..=to {
-                let prod = unit_lower_at(lower, w, i, k) * band_at(&x, xs, k, j);
-                sum += prod;
-                abs_sum += prod.abs();
+        if j <= last {
+            for (offset, row) in r_rows[j..=last].iter_mut().enumerate() {
+                let i = j + offset;
+                let mut sum = 0.0_f64;
+                let mut abs_sum = 0.0_f64;
+                let from = j.max(i.saturating_sub(kd));
+                let to = i.min(j + v);
+                for k in from..=to {
+                    let prod = unit_lower_at(lower, w, i, k) * band_at(&x, xs, k, j);
+                    sum += prod;
+                    abs_sum += prod.abs();
+                }
+                if !sum.is_finite() || !abs_sum.is_finite() {
+                    return None;
+                }
+                // The absolute sum is itself rounded. Cover that rounding and
+                // the rounding of the signed sum.
+                let abs_up = Interval::point(abs_sum)
+                    .mul_interval(Interval::point(1.0).add_interval(Interval::point(gamma)))
+                    .add_interval(Interval::point(tiny))
+                    .hi;
+                let err = Interval::point(gamma)
+                    .mul_interval(Interval::point(abs_up))
+                    .add_interval(Interval::point(tiny))
+                    .hi;
+                let residual = if i == j {
+                    Interval::point(1.0).sub_interval(Interval::point(sum))
+                } else {
+                    Interval::point(-sum)
+                };
+                let magnitude = residual.lo.abs().max(residual.hi.abs());
+                let value = Interval::point(magnitude)
+                    .add_interval(Interval::point(err))
+                    .hi;
+                column = Interval::point(column)
+                    .add_interval(Interval::point(value))
+                    .hi;
+                *row = Interval::point(*row)
+                    .add_interval(Interval::point(value))
+                    .hi;
             }
-            if !sum.is_finite() || !abs_sum.is_finite() {
-                return None;
-            }
-            // The absolute sum is itself rounded. Cover that rounding and
-            // the rounding of the signed sum.
-            let abs_up = Interval::point(abs_sum)
-                .mul_interval(Interval::point(1.0).add_interval(Interval::point(gamma)))
-                .add_interval(Interval::point(tiny))
-                .hi;
-            let err = Interval::point(gamma)
-                .mul_interval(Interval::point(abs_up))
-                .add_interval(Interval::point(tiny))
-                .hi;
-            let residual = if i == j {
-                Interval::point(1.0).sub_interval(Interval::point(sum))
-            } else {
-                Interval::point(-sum)
-            };
-            let magnitude = residual.lo.abs().max(residual.hi.abs());
-            let value = Interval::point(magnitude)
-                .add_interval(Interval::point(err))
-                .hi;
-            column = Interval::point(column)
-                .add_interval(Interval::point(value))
-                .hi;
-            r_rows[i] = Interval::point(r_rows[i])
-                .add_interval(Interval::point(value))
-                .hi;
         }
         r_one = r_one.max(column);
     }
