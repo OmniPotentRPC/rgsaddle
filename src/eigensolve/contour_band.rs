@@ -249,7 +249,11 @@ pub(super) fn banded_certified_inertia(
         for j in 0..n {
             let sym = 0.5 * (a[(i, j)] + a[(j, i)]);
             if i.abs_diff(j) > kd {
-                e_sq = e_sq.add_interval(enclosed_band(a, 0.0, i, j).square());
+                // An exact zero is its own enclosure. Only a nonzero corner
+                // needs the interval average.
+                if a[(i, j)] != 0.0 || a[(j, i)] != 0.0 {
+                    e_sq = e_sq.add_interval(enclosed_band(a, 0.0, i, j).square());
+                }
                 continue;
             }
             if j > i {
@@ -266,30 +270,54 @@ pub(super) fn banded_certified_inertia(
         }
     }
     let mut diag = vec![0.0_f64; n];
+    // Absolute products and |stored - rounded product|, filled while L and D
+    // are computed so the residual does not form L D L^T a second time.
+    let mut term_abs = vec![0.0_f64; n * w];
+    let mut diff_abs = vec![0.0_f64; n * w];
     for j in 0..n {
         let start = j.saturating_sub(kd);
-        let mut pivot = lower[j * w];
+        let stored = lower[j * w];
+        let mut pivot = stored;
+        let mut recon = 0.0_f64;
+        let mut abs_sum = 0.0_f64;
         for k in start..j {
             let ljk = lower[j * w + (j - k)];
             let term = ljk * ljk * diag[k];
             pivot -= term;
+            recon += term;
+            abs_sum += term.abs();
         }
         if !pivot.is_finite() || pivot == 0.0 {
             return None;
         }
+        recon += pivot;
+        abs_sum += pivot.abs();
         diag[j] = pivot;
+        term_abs[j * w] = abs_sum;
+        diff_abs[j * w] = (stored - recon).abs();
         let end = (j + kd).min(n - 1);
         for i in (j + 1)..=end {
-            let mut acc = lower[i * w + (i - j)];
+            let stored_ij = lower[i * w + (i - j)];
+            let mut acc = stored_ij;
+            let mut recon = 0.0_f64;
+            let mut abs_sum = 0.0_f64;
             let from = i.saturating_sub(kd).max(start);
             for k in from..j {
-                acc -= lower[i * w + (i - k)] * lower[j * w + (j - k)] * diag[k];
+                let term = lower[i * w + (i - k)] * lower[j * w + (j - k)] * diag[k];
+                acc -= term;
+                recon += term;
+                abs_sum += term.abs();
             }
             let l = acc / pivot;
             if !l.is_finite() {
                 return None;
             }
             lower[i * w + (i - j)] = l;
+            let last = l * pivot;
+            recon += last;
+            abs_sum += last.abs();
+            term_abs[i * w + (i - j)] = abs_sum;
+            diff_abs[i * w + (i - j)] = (stored_ij - recon).abs();
         }
     }
     let mut negative = 0_usize;
@@ -308,7 +336,7 @@ pub(super) fn banded_certified_inertia(
         }
     }
     let e_norm = sqrt_up(e_sq.hi);
-    let factor = band_factor_residual(a, shift, &lower, &diag, n, kd, w)?;
+    let factor = band_factor_residual(a, shift, &term_abs, &diff_abs, n, kd, w)?;
     #[cfg(test)]
     BANDED_RESIDUALS.with(|count| count.set(count.get() + 1));
     let perturb = Interval::point(e_norm)
@@ -333,6 +361,7 @@ pub(super) fn banded_certified_inertia(
 thread_local! {
     pub(super) static BANDED_CERTIFIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static BANDED_RESIDUALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static OFF_DIAG_RESIDUAL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Enclosure of the symmetrized entry `(A_ij + A_ji) / 2 - shift δ_ij`.
@@ -358,14 +387,16 @@ fn stored_band(a: ArrayView2<f64>, shift: f64, i: usize, j: usize) -> f64 {
 
 /// Upper bound on the Frobenius norm of `M - L D L^T` inside the band.
 ///
-/// `M` is the enclosed symmetrized `A - shift I`. Each entry is the numeric
-/// difference plus a [`rgsafemath_core::gamma`] cover of the product and the
-/// sum, and plus the distance from the stored entry to `M`.
+/// `M` is the enclosed symmetrized `A - shift I`. `term_abs` and `diff_abs`
+/// are the absolute product and the rounded-product gap recorded while the
+/// factor was computed. Each entry is that gap plus a
+/// [`rgsafemath_core::gamma`] cover of the product and the sum, plus the
+/// distance from the stored entry to `M`.
 fn band_factor_residual(
     a: ArrayView2<f64>,
     shift: f64,
-    lower: &[f64],
-    diag: &[f64],
+    term_abs: &[f64],
+    diff_abs: &[f64],
     n: usize,
     kd: usize,
     w: usize,
@@ -382,20 +413,11 @@ fn band_factor_residual(
     for i in 0..n {
         let k0 = i.saturating_sub(kd);
         for j in k0..=i {
-            let mut acc = 0.0_f64;
-            let mut abs_sum = 0.0_f64;
-            for k in k0..=j {
-                let lik = if k == i { 1.0 } else { lower[i * w + (i - k)] };
-                let ljk = if k == j { 1.0 } else { lower[j * w + (j - k)] };
-                let term = lik * diag[k] * ljk;
-                acc += term;
-                abs_sum += term.abs();
-            }
             let stored = stored_band(a, shift, i, j);
-            let diff = stored - acc;
             let input = enclosed_band(a, shift, i, j).sub_interval(Interval::point(stored));
             let input_err = input.lo.abs().max(input.hi.abs());
-            let magnitude = Interval::point(abs_sum)
+            let slot = i * w + (i - j);
+            let magnitude = Interval::point(term_abs[slot])
                 .mul_interval(Interval::point(inflate))
                 .add_interval(Interval::point(stored.abs()))
                 .hi;
@@ -403,7 +425,7 @@ fn band_factor_residual(
                 .mul_interval(Interval::point(magnitude))
                 .add_interval(Interval::point(tiny))
                 .hi;
-            let bound = Interval::point(diff.abs())
+            let bound = Interval::point(diff_abs[slot])
                 .add_interval(Interval::point(round))
                 .add_interval(Interval::point(input_err))
                 .hi;
@@ -414,6 +436,8 @@ fn band_factor_residual(
             squares = squares.add_interval(square);
             if i != j {
                 squares = squares.add_interval(square);
+                #[cfg(test)]
+                OFF_DIAG_RESIDUAL.with(|count| count.set(count.get() + 1));
             }
         }
     }
@@ -1025,6 +1049,30 @@ mod tests {
         );
         assert_eq!((negative, zero, positive), (0, 0, n));
         assert!(gap > 0.0, "the enclosed band residual cleared no gap");
+    }
+
+    #[test]
+    fn the_factor_residual_counts_off_diagonal_products() {
+        let n = 96usize;
+        let mut a = Array2::<f64>::zeros((n, n));
+        for i in 0..n {
+            a[(i, i)] = 4.0 + 0.01 * i as f64;
+            if i + 1 < n {
+                a[(i, i + 1)] = -0.2;
+                a[(i + 1, i)] = -0.2;
+            }
+        }
+        OFF_DIAG_RESIDUAL.with(|count| count.set(0));
+        let certified = banded_certified_inertia(a.view(), 0.0).expect("banded inertia");
+        let off = OFF_DIAG_RESIDUAL.with(|count| count.get());
+        assert!(
+            off >= 1,
+            "the banded factor residual ignored the off-diagonal products"
+        );
+        assert!(
+            certified.3 > 0.0,
+            "the off-diagonal residual cleared no gap"
+        );
     }
 
     #[test]
