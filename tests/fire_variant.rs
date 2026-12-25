@@ -810,3 +810,102 @@ fn index_k_one_mode_still_refuses_a_bad_time_step() {
         }
     }
 }
+
+#[test]
+fn index_k_keeps_a_positive_step_below_the_rgmin_fallback() {
+    let fallback = index_k_at(FireVariant::Guenole2020, 0.1);
+    let historical = index_k_at(FireVariant::Guenole2020, 1.0);
+    let opened = index_k_at(FireVariant::Guenole2020, 0.05);
+    assert_ne!(opened, fallback);
+    assert_ne!(opened, historical);
+    assert_ne!(fallback, historical);
+    assert_eq!(index_k_after_move(FireVariant::Guenole2020, 0.05), opened);
+    assert_eq!(
+        index_k_at(FireVariant::Rgmin, 0.05),
+        index_k_at(FireVariant::Rgmin, 1.0)
+    );
+    assert!(f64::from_bits(1).is_subnormal());
+    for step in [f64::MIN_POSITIVE, f64::from_bits(1)] {
+        let mut session = IndexKSession::new(
+            IndexKConfig::new(2, index_k_search(FireVariant::Guenole2020, step)),
+            array![0.4, 0.3, 0.0],
+            None,
+        )
+        .unwrap_or_else(|err| panic!("a finite positive step {step:e} was refused: {err}"));
+        session.step(&Hill).unwrap();
+        assert_ne!(bits_1(session.position()), fallback, "{step:e}");
+    }
+    IndexKSession::new(
+        IndexKConfig::new(2, index_k_search(FireVariant::Guenole2020, f64::MAX)),
+        array![0.4, 0.3, 0.0],
+        None,
+    )
+    .unwrap_or_else(|err| panic!("a finite positive step was refused: {err}"));
+}
+
+#[test]
+fn index_k_reports_the_stepper_before_a_bad_time_step() {
+    let methods = [
+        Method::lbfgs_with_memory(7),
+        Method::fire(FireKind::V1),
+        Method::QuickMin,
+    ];
+    let steps = [0.0, -1.0, -0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+    for method in methods {
+        for step in steps {
+            let search = index_k_search(FireVariant::Guenole2020, step).with_method(method.clone());
+            match IndexKSession::new(IndexKConfig::new(2, search), array![0.4, 0.3, 0.0], None) {
+                Err(SaddleError::Invalid(message)) => {
+                    assert!(
+                        message.contains("FIRE 2.0"),
+                        "{method:?} at {step} -> {message}"
+                    );
+                    assert_ne!(
+                        message, "FIRE time step must be finite and positive",
+                        "{method:?} at {step}"
+                    );
+                }
+                Err(err) => panic!("{method:?} at {step} -> {err}"),
+                Ok(_) => panic!("{method:?} at {step} was accepted"),
+            }
+        }
+    }
+}
+
+#[test]
+fn index_k_refuses_negative_zero_and_a_block_wider_than_two() {
+    for k in [2_usize, 3] {
+        match IndexKSession::new(
+            IndexKConfig::new(k, index_k_search(FireVariant::Guenole2020, -0.0)),
+            array![0.4, 0.3, 0.0],
+            None,
+        ) {
+            Err(SaddleError::Invalid(message)) => {
+                assert_eq!(message, "FIRE time step must be finite and positive");
+            }
+            Err(err) => panic!("k = {k} refused -0.0 with {err}"),
+            Ok(_) => panic!("k = {k} accepted -0.0"),
+        }
+    }
+    for step in [0.0, f64::NAN, f64::INFINITY] {
+        match IndexKSession::new(
+            IndexKConfig::new(3, index_k_search(FireVariant::Guenole2020, step)),
+            array![0.4, 0.3, 0.0],
+            None,
+        ) {
+            Err(SaddleError::Invalid(message)) => {
+                assert_eq!(message, "FIRE time step must be finite and positive");
+            }
+            Err(err) => panic!("k = 3 refused {step} with {err}"),
+            Ok(_) => panic!("k = 3 accepted {step}"),
+        }
+        let mut kept = IndexKSession::new(
+            IndexKConfig::new(3, index_k_search(FireVariant::Rgmin, step)),
+            array![0.4, 0.3, 0.0],
+            None,
+        )
+        .unwrap_or_else(|err| panic!("Rgmin k = 3 refused {step}: {err}"));
+        kept.set_position(array![0.2, 0.2, 0.1], None)
+            .unwrap_or_else(|err| panic!("Rgmin k = 3 move refused {step}: {err}"));
+    }
+}
