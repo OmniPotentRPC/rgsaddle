@@ -10,8 +10,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ORG_DIR = ROOT / "docs" / "orgmode"
-LLMS_OUT = ROOT / "llms.txt"
-LLMS_FULL_OUT = ROOT / "llms-full.txt"
+PAGE_INDEX_OUT = ROOT / "llms.txt"
+FULL_TEXT_OUT = ROOT / "llms-full.txt"
 SITE_URL = "https://rgsaddle.rgoswami.me"
 
 SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
@@ -285,7 +285,7 @@ def clean_inline_org(text: str) -> str:
     return _replace_org_mono(text)
 
 
-def render_llms_txt() -> str:
+def render_page_index() -> str:
     lines = [
         "# rgsaddle",
         "",
@@ -312,11 +312,11 @@ def render_llms_txt() -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def render_llms_full_txt() -> str:
+def render_full_text() -> str:
     chunks = [
         "# rgsaddle: Complete Documentation Corpus",
         "",
-        "> Generated from `docs/orgmode/*.org` by `docs/render_llms.py`. Edit the Org sources and rerun `python3 docs/render_llms.py`.",
+        "> Generated from `docs/orgmode/*.org`. Edit the Org sources and render the text again.",
         "",
     ]
     for _section_title, entries in SECTIONS:
@@ -357,16 +357,16 @@ def main_check_only() -> int:
     missing = unlisted_guides()
     if missing:
         print(
-            "Org guides missing from the llms page list:\n" + "\n".join(missing),
+            "Org guides missing from the page list:\n" + "\n".join(missing),
             file=sys.stderr,
         )
         return 1
-    expected_llms = render_llms_txt()
-    expected_full = render_llms_full_txt()
-    if not LLMS_OUT.is_file() or LLMS_OUT.read_text(encoding="utf-8") != expected_llms:
+    expected_index = render_page_index()
+    expected_full = render_full_text()
+    if not PAGE_INDEX_OUT.is_file() or PAGE_INDEX_OUT.read_text(encoding="utf-8") != expected_index:
         print("llms.txt is missing or stale; run python3 docs/render_llms.py", file=sys.stderr)
         return 1
-    if not LLMS_FULL_OUT.is_file() or LLMS_FULL_OUT.read_text(encoding="utf-8") != expected_full:
+    if not FULL_TEXT_OUT.is_file() or FULL_TEXT_OUT.read_text(encoding="utf-8") != expected_full:
         print(
             "llms-full.txt is missing or stale; run python3 docs/render_llms.py",
             file=sys.stderr,
@@ -401,14 +401,14 @@ def main() -> int:
     if unlisted_guides():
         return main_check_only()
 
-    expected_llms = render_llms_txt()
-    expected_full = render_llms_full_txt()
+    expected_index = render_page_index()
+    expected_full = render_full_text()
 
-    LLMS_OUT.write_text(expected_llms, encoding="utf-8")
-    LLMS_FULL_OUT.write_text(expected_full, encoding="utf-8")
+    PAGE_INDEX_OUT.write_text(expected_index, encoding="utf-8")
+    FULL_TEXT_OUT.write_text(expected_full, encoding="utf-8")
     print(
-        f"wrote {LLMS_OUT.name} ({len(expected_llms)} bytes) and "
-        f"{LLMS_FULL_OUT.name} ({len(expected_full)} bytes)"
+        f"wrote {PAGE_INDEX_OUT.name} ({len(expected_index)} bytes) and "
+        f"{FULL_TEXT_OUT.name} ({len(expected_full)} bytes)"
     )
     return 0
 

@@ -72,26 +72,22 @@ fn walk(symmetrized: Option<bool>) -> (Vec<usize>, Array1<f64>) {
 }
 
 /// Bits of the four-step walk with the default config and the atom
-/// ceiling off. Recorded before either option existed and refreshed when
-/// rgmin c0ad19f1 normalized the rigid-motion candidates.
-/// Refreshed again for rgmin 1.4, whose rigid-frame centre uses `Sum2`.
-/// Refreshed for rgmin develop `ddc7fd5c`: the same four steps and the
-/// same per-step evaluation counts `[8, 2, 2, 2]`, with positions moved
-/// by at most 6.7e-13 relative to the `c5db52aa` walk by the compensated
-/// reductions.
+/// ceiling off, recorded with rgmin 2.2. The rounding of its reductions
+/// and of its small eigensolver is part of them. A new recording keeps
+/// the evaluation counts `[8, 2, 2, 2]`.
 const DEFAULT_BITS: [u64; 12] = [
     0xbfff7a56b3b930c4,
-    0xbfec29aa047b93ce,
-    0xbfa8f3f517a5185f,
-    0x3fecdce5b34f0b3a,
-    0x3fe15c67823c9e0e,
-    0x3fa1bca4339c308c,
-    0x3fe709b76c7b616a,
-    0x3fd43e6e43dc4793,
-    0x3fbdb120d09b136a,
-    0x3fe0d09fa3d0eab7,
-    0x3fc87abcdd6c3dbd,
-    0x3fadc094618b12f6,
+    0xbfec29aa047b9404,
+    0xbfa8f3f517a51752,
+    0x3fecdce5b34f0b21,
+    0x3fe15c67823c9e2c,
+    0x3fa1bca4339c2fd3,
+    0x3fe709b76c7b6170,
+    0x3fd43e6e43dc4786,
+    0x3fbdb120d09b1460,
+    0x3fe0d09fa3d0eace,
+    0x3fc87abcdd6c3e3a,
+    0x3fadc094618b10b6,
 ];
 
 #[test]

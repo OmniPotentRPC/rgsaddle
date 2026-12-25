@@ -1,9 +1,9 @@
 {
-  "note": "sha256 of the index1_probe trace and the %.17g bench checksums. The fixture is rational. The bytes match at dev opt-level 0 and opt-level 3.",
+  "note": "sha256 of the index1_probe trace and the %.17g bench checksums. The fixture is rational. The bytes match at dev opt-level 0 and opt-level 3. Pinned with the spectrum of faer 0.24. Against the trace of 3.1.0 (cyclic Jacobi) every integer field is equal, the Hessians differ by at most 5.4e-13 (1.8e-13 of the largest entry), the reported force and curvature by at most 8.3e-14 and the positions by at most 4.8e-15.",
   "cases": 128,
   "steps": 768,
   "trace_bytes": 9280512,
-  "trace_sha256": "2e408fa3f461c16627db1b7de3be4df29035f5e8c9594b27c5a6dbfab8aa20f8",
+  "trace_sha256": "9d0b4f2e3c8302072a08c858332d8a3f6edbaec81bc576c190c3d9f2a269075c",
   "bench": [
     {
       "dimension": 3,
@@ -15,25 +15,25 @@
       "dimension": 15,
       "repeats": 100,
       "calls": 400,
-      "checksum": "-601.7681673628357"
+      "checksum": "-601.76816736283558"
     },
     {
       "dimension": 75,
       "repeats": 8,
       "calls": 32,
-      "checksum": "-48.116224386396809"
+      "checksum": "-48.116224386396645"
     },
     {
       "dimension": 150,
       "repeats": 3,
       "calls": 12,
-      "checksum": "-18.043222206808053"
+      "checksum": "-18.043222206807727"
     },
     {
       "dimension": 300,
       "repeats": 1,
       "calls": 4,
-      "checksum": "-6.0141132700416975"
+      "checksum": "-6.0141132700413849"
     }
   ]
 }

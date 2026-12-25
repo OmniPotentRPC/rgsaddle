@@ -156,7 +156,11 @@ impl GrowingStringConfig {
     /// Equal arc-length reparametrization scheme for fragment and full-string placement.
     #[must_use]
     pub fn with_reparametrization(mut self, reparametrization: Reparametrization) -> Self {
-        self.band.string = Some(StringConfig::default().with_reparametrization(reparametrization));
+        let string = match self.band.string {
+            Some(cfg) => cfg.with_reparametrization(reparametrization),
+            None => StringConfig::default().with_reparametrization(reparametrization),
+        };
+        self.band.string = Some(string);
         self
     }
 
@@ -900,8 +904,9 @@ impl GrowingStringSession {
     /// Replace the per-atom fixed mask.
     pub fn set_fixed_atoms(&mut self, fixed: Vec<bool>) -> Result<(), SaddleError> {
         if let Some(joined) = &mut self.joined {
-            self.config.band.fixed_atoms.clone_from(&fixed);
-            return joined.set_fixed_atoms(fixed);
+            joined.set_fixed_atoms(fixed.clone())?;
+            self.config.band.fixed_atoms = fixed;
+            return Ok(());
         }
         let mut candidate = self.config.clone();
         candidate.band.fixed_atoms = fixed;
@@ -1439,11 +1444,23 @@ impl GrowingStringSession {
 
     /// Loop [`GrowingStringSession::step`] until the fragments join and
     /// the resulting [`StringSession`] converges, or until `max_steps`.
+    ///
+    /// `max_steps` counts the steps of earlier calls too.
+    ///
+    /// # Errors
+    ///
+    /// [`SaddleError::Invalid`] when `max_steps` is zero or not above the
+    /// steps already taken, and any error of [`GrowingStringSession::step`].
     pub fn run<S: BandSurface>(
         &mut self,
         surface: &S,
         max_steps: usize,
     ) -> Result<GrowingStringReport, SaddleError> {
+        if max_steps == 0 || self.iteration >= max_steps {
+            return Err(SaddleError::Invalid(
+                "growing string run requires max_steps greater than the steps already taken".into(),
+            ));
+        }
         let mut report = self.step(surface)?;
         while report.status == BandStatus::Running && self.iteration < max_steps {
             report = self.step(surface)?;
@@ -1531,5 +1548,29 @@ mod tests {
             report.nodes_added > 0,
             "automatic cap must force growth when tolerance is never met"
         );
+    }
+
+    #[test]
+    fn run_refuses_a_step_budget_that_is_used_up() {
+        let config = GrowingStringConfig::default()
+            .with_n_images(9)
+            .with_remove_translation(false);
+        let mut session =
+            GrowingStringSession::new(config, array![-1.0, 0.0, 0.0], array![1.0, 0.0, 0.0])
+                .expect("session");
+        assert!(matches!(
+            session.run(&ConstantPush, 0),
+            Err(SaddleError::Invalid(_))
+        ));
+        let report = session.run(&ConstantPush, 2).expect("two steps");
+        assert_eq!(report.iteration, 2);
+        // The budget counts the steps of earlier calls.
+        assert!(matches!(
+            session.run(&ConstantPush, 2),
+            Err(SaddleError::Invalid(_))
+        ));
+        assert_eq!(session.iteration(), 2, "a refused run takes no step");
+        let report = session.run(&ConstantPush, 3).expect("one more step");
+        assert_eq!(report.iteration, 3);
     }
 }

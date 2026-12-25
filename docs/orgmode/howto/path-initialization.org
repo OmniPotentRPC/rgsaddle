@@ -12,6 +12,16 @@ Cartesian path.
 | =Idpp= | Pair-distance interpolation is enough to remove collisions. | Each image is relaxed independently. |
 | =Trics= | Bonds, bends, torsions, or fragment rotations should change in molecular internal coordinates, especially when one coordinate chart becomes singular. | Coordinates must be unwrapped and nonperiodic. |
 
+=IdppConfig::weight= selects the distance whose inverse fourth power weighs a
+pair in the IDPP objective.  =IdppWeight::Current=, the default, takes the
+distance in the image (Smidstrup, Pedersen, Stokbro, and Jónsson, J. Chem.
+Phys. 140, 214106 (2014), doi:10.1063/1.4878664
+@@rst::cite:`smidstrupImprovedInitialGuess2014`@@).  That weight grows without
+bound as two atoms meet and keeps them apart.
+=IdppWeight::Interpolated= takes the interpolated distance.  That weight stays
+constant while an image relaxes and finite where two atoms meet, and =connect=
+starts from it.
+
 TRICS refines a seed path.  =TricsSeed::Linear= is the default.
 =TricsSeed::Idpp= first creates an IDPP path and then applies the TRICS
 diagnostic, segmented interpolation, and splicing.

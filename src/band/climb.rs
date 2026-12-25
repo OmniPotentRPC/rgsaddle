@@ -26,6 +26,7 @@ use ndarray::{Array1, Array2};
 
 use super::Cell;
 use super::pair_model::{impose, pair_hessian, project, project_both};
+use crate::eigensolve::faer_eigh;
 use crate::error::SaddleError;
 use crate::prfo::PartitionedRationalFunctionOptimization;
 use crate::restricted::ras_cons;
@@ -43,7 +44,7 @@ pub(super) struct ModelClimb {
     follow: Array1<f64>,
     followed_curvature: f64,
     overlap: f64,
-    /// Curvature of the last measured mode, at most `-1e-3`.
+    /// Curvature of the last measured mode.
     reference: f64,
 }
 
@@ -69,15 +70,36 @@ impl ModelClimb {
             p = project_both(&p, q);
         }
         let mut mu = f64::INFINITY;
+        let mut bad_curvature = false;
         for (v, hv) in block {
             let measured = v.dot(hv);
-            let model = v.dot(&p.dot(v));
-            if measured > 0.0 && model > 0.0 {
-                mu = mu.min(measured / model);
+            let model_c = v.dot(&p.dot(v));
+            if !measured.is_finite() || !model_c.is_finite() {
+                bad_curvature = true;
+                break;
+            }
+            if measured > 0.0 && model_c > 0.0 {
+                let ratio = measured / model_c;
+                if !ratio.is_finite() {
+                    bad_curvature = true;
+                    break;
+                }
+                mu = mu.min(ratio);
             }
         }
         if !mu.is_finite() {
             mu = 1.0;
+        }
+        if p.iter().any(|v| !v.is_finite()) {
+            bad_curvature = true;
+        } else {
+            let peak = p.iter().fold(0.0_f64, |acc, v| acc.max(v.abs()));
+            if peak > 0.0 {
+                let cap = (f64::MAX / peak) * 0.5;
+                if cap.is_finite() && mu > cap {
+                    mu = cap;
+                }
+            }
         }
         let mut climb = Self {
             b: p * mu,
@@ -88,9 +110,21 @@ impl ModelClimb {
             follow: mode.clone(),
             followed_curvature: curvature,
             overlap: 1.0,
-            reference: curvature.min(-1e-3),
+            reference: curvature,
         };
+        if bad_curvature || climb.b.iter().any(|v| !v.is_finite()) {
+            climb.b.fill(f64::NAN);
+            climb.follow.fill(0.0);
+            climb.overlap = 0.0;
+            return climb;
+        }
         climb.refresh(block, mode, curvature);
+        if climb.b.iter().any(|v| !v.is_finite()) || climb.follow.iter().any(|v| !v.is_finite()) {
+            climb.b.fill(f64::NAN);
+            climb.spectrum = None;
+            climb.follow.fill(0.0);
+            climb.overlap = 0.0;
+        }
         climb
     }
 
@@ -106,13 +140,21 @@ impl ModelClimb {
         self.spectrum = None;
         self.follow = self.free(mode);
         self.followed_curvature = curvature;
-        self.overlap = 1.0;
-        self.reference = curvature.min(-1e-3);
+        self.overlap = if mode_is_usable(&self.follow) {
+            1.0
+        } else {
+            0.0
+        };
+        self.reference = curvature;
     }
 
     /// The followed mode has kept under `retained` of the curvature last
     /// measured, or turned under `min_overlap` from the one before.
+    /// A non-finite curvature or overlap is stale.
     pub(super) fn stale(&self, retained: f64, min_overlap: f64) -> bool {
+        if !(self.followed_curvature.is_finite() && self.overlap.is_finite()) {
+            return true;
+        }
         self.followed_curvature > retained * self.reference || self.overlap < min_overlap
     }
 
@@ -121,36 +163,63 @@ impl ModelClimb {
         self.rigid = rigid;
         self.spectrum = None;
         self.follow = self.free(&self.follow);
+        self.overlap = if mode_is_usable(&self.follow) {
+            1.0
+        } else {
+            0.0
+        };
     }
 
-    /// `v` off the rigid motions, normalized; `v` itself when it is
-    /// rigid or there are none, since the model then has no free
-    /// direction closer to it.
+    /// `v` off the rigid motions, normalized. A non-finite `v` is
+    /// returned unchanged. A vanishing free component is a zero vector,
+    /// so the next step fails instead of walking the rigid subspace.
     fn free(&self, v: &Array1<f64>) -> Array1<f64> {
-        let Some(q) = &self.rigid else {
+        if v.iter().any(|x| !x.is_finite()) {
             return v.clone();
+        }
+        let w = match &self.rigid {
+            Some(q) => project(v, q),
+            None => v.clone(),
         };
-        let p = project(v, q);
-        let norm = p.dot(&p).sqrt();
-        if norm > 1e-12 { p / norm } else { v.clone() }
+        let norm = euclidean_norm(&w);
+        if norm.is_finite() && norm > 1e-12 {
+            w / norm
+        } else {
+            Array1::zeros(w.len())
+        }
     }
 
     /// TS-BFGS on the last step and the trust update from the ratio of
     /// the actual to the predicted energy change.
     pub(super) fn update(&mut self, s: &Array1<f64>, y: &Array1<f64>, energy: f64) {
-        if let Some((e0, predicted, size)) = self.pending.take()
-            && predicted.abs() >= 1e-14
-        {
-            let rho = (energy - e0) / predicted;
-            if !(0.25..=4.0).contains(&rho) {
-                self.trust = (0.5 * size).max(TRUST_MIN);
-            } else if rho > 0.75 && rho < 4.0 / 3.0 && size > 0.9 * self.trust {
-                self.trust *= 2.0;
+        if let Some((e0, predicted, size)) = self.pending.take() {
+            let actual = energy - e0;
+            let inputs_finite =
+                actual.is_finite() && predicted.is_finite() && size.is_finite() && size >= 0.0;
+            if !inputs_finite {
+                self.trust = TRUST_MIN;
+            } else if predicted.abs() < 1e-14 {
+                if actual.abs() > 1e-8 {
+                    self.trust = (0.5 * size).max(TRUST_MIN);
+                }
+            } else {
+                let rho = actual / predicted;
+                if !(0.25..=4.0).contains(&rho) {
+                    self.trust = (0.5 * size).max(TRUST_MIN);
+                } else if rho > 0.75 && rho < 4.0 / 3.0 && size > 0.9 * self.trust {
+                    let grown = self.trust * 2.0;
+                    if grown.is_finite() {
+                        self.trust = grown;
+                    }
+                }
             }
         }
-        match &self.rigid {
-            Some(q) => ts_bfgs_model(&mut self.b, &project(s, q), &project(y, q)),
-            None => ts_bfgs_model(&mut self.b, s, y),
+        let secant_finite = s.iter().all(|v| v.is_finite()) && y.iter().all(|v| v.is_finite());
+        if secant_finite {
+            match &self.rigid {
+                Some(q) => ts_bfgs_model(&mut self.b, &project(s, q), &project(y, q)),
+                None => ts_bfgs_model(&mut self.b, s, y),
+            }
         }
         self.spectrum = None;
     }
@@ -171,16 +240,30 @@ impl ModelClimb {
 
     fn spectrum(&mut self) -> Result<&(Array1<f64>, Array2<f64>), SaddleError> {
         if self.spectrum.is_none() {
-            self.spectrum = Some(eigh(&self.model())?);
+            self.spectrum = Some(faer_eigh(&self.model())?);
         }
         Ok(self.spectrum.as_ref().expect("spectrum"))
     }
 
     /// Index of the model eigenvector closest to the followed mode.
     fn followed(&mut self) -> Result<usize, SaddleError> {
+        if self.follow.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("climb followed mode"));
+        }
+        if euclidean_norm(&self.follow) == 0.0 {
+            return Err(SaddleError::Invalid(
+                "climb followed mode has no free direction".into(),
+            ));
+        }
         let follow = self.follow.clone();
         let (_, vecs) = self.spectrum()?;
         let overlaps = vecs.t().dot(&follow);
+        if overlaps.is_empty() {
+            return Err(SaddleError::Invalid("climb model has no mode".into()));
+        }
+        if overlaps.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("climb mode overlap"));
+        }
         let mut k = 0;
         for i in 1..overlaps.len() {
             if overlaps[i].abs() > overlaps[k].abs() {
@@ -198,11 +281,22 @@ impl ModelClimb {
         let (vals, vecs) = self.spectrum()?;
         let mut v = vecs.column(k).to_owned();
         let curvature = vals[k];
-        let overlap = v.dot(&previous);
-        if overlap < 0.0 {
+        if !curvature.is_finite() || !v.iter().all(|c| c.is_finite()) {
+            return Err(SaddleError::NonFinite("followed mode"));
+        }
+        let dot = v.dot(&previous);
+        if !dot.is_finite() {
+            return Err(SaddleError::NonFinite("climb mode overlap"));
+        }
+        if dot < 0.0 {
             v *= -1.0;
         }
-        self.overlap = overlap.abs();
+        let denom = euclidean_norm(&v) * euclidean_norm(&previous);
+        self.overlap = if denom.is_finite() && denom > 1e-12 {
+            (dot.abs() / denom).min(1.0)
+        } else {
+            0.0
+        };
         self.followed_curvature = curvature;
         self.follow = v.clone();
         Ok((v, curvature))
@@ -216,6 +310,17 @@ impl ModelClimb {
         energy: f64,
         max_move: f64,
     ) -> Result<Array1<f64>, SaddleError> {
+        if !energy.is_finite() || !max_move.is_finite() || gradient.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("climb step"));
+        }
+        if max_move <= 0.0 {
+            return Err(SaddleError::Invalid(
+                "climb trust radius must be positive".into(),
+            ));
+        }
+        if self.b.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("climb model"));
+        }
         self.trust = self.trust.min(max_move);
         let trust = self.trust;
         let g = match &self.rigid {
@@ -238,6 +343,9 @@ impl ModelClimb {
         );
         let s = rgmin::ras_clip(&s, trust);
         let predicted = g.dot(&s) + 0.5 * s.dot(&self.b.dot(&s));
+        if s.iter().any(|v| !v.is_finite()) || !predicted.is_finite() {
+            return Err(SaddleError::NonFinite("climb step"));
+        }
         self.pending = Some((energy, predicted, ras_cons(&s)));
         Ok(s)
     }
@@ -320,6 +428,11 @@ fn ts_bfgs_faer(b: &mut Array2<f64>, s: &Array1<f64>, y: &Array1<f64>) -> bool {
     #[cfg(test)]
     FAER_UPDATES.with(|count| count.set(count.get() + 1));
     let lams = values.column_vector();
+    for i in 0..n {
+        if !lams[i].is_finite() {
+            return false;
+        }
+    }
     let bs = b.dot(s);
     let j = y - &bs;
     let mut vts = vec![0.0; n];
@@ -364,16 +477,17 @@ fn ts_bfgs_faer(b: &mut Array2<f64>, s: &Array1<f64>, y: &Array1<f64>) -> bool {
     true
 }
 
-/// Ascending eigenpairs of a symmetric matrix, eigenvectors as columns.
-fn eigh(matrix: &Array2<f64>) -> Result<(Array1<f64>, Array2<f64>), SaddleError> {
-    let n = matrix.nrows();
-    let symmetric = Array2::from_shape_fn((n, n), |(i, j)| 0.5 * (matrix[(i, j)] + matrix[(j, i)]));
-    let (vals, vecs) = crate::eigensolve::faer_eigh(&symmetric)?;
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&i, &j| vals[i].total_cmp(&vals[j]));
-    let vals = Array1::from_iter(order.iter().map(|&k| vals[k]));
-    let vecs = Array2::from_shape_fn((n, n), |(i, c)| vecs[(i, order[c])]);
-    Ok((vals, vecs))
+fn mode_is_usable(v: &Array1<f64>) -> bool {
+    v.iter().all(|x| x.is_finite()) && v.iter().any(|x| *x != 0.0)
+}
+
+fn euclidean_norm(v: &Array1<f64>) -> f64 {
+    if let Some(s) = v.as_slice() {
+        rgsafemath_core::blue_norm2(s)
+    } else {
+        let owned: Vec<f64> = v.iter().copied().collect();
+        rgsafemath_core::blue_norm2(&owned)
+    }
 }
 
 #[cfg(test)]
@@ -551,5 +665,32 @@ mod tests {
         let g = Array1::from(vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
         let s = climb.step(&g, 0.0, 0.05).unwrap();
         assert!(ras_cons(&s) <= 0.05 + 1e-12, "{s:?}");
+    }
+
+    #[test]
+    fn a_scaled_seed_mode_stores_a_cosine() {
+        let x = triangle();
+        let mode = &unit(9, 1) * 4.0;
+        let mut climb = ModelClimb::fitted(&x, None, None, &[], &mode, -2.0, 0.1);
+        let (followed, _) = climb.lowest().unwrap();
+        let cosine = followed.dot(&unit(9, 1)).abs();
+        assert!((climb.overlap - cosine).abs() < 1e-8, "{}", climb.overlap);
+        assert!(climb.overlap <= 1.0 + 1e-12);
+    }
+
+    #[test]
+    fn a_soft_negative_mode_is_not_immediately_stale() {
+        let x = triangle();
+        let climb = ModelClimb::fitted(&x, None, None, &[], &unit(9, 1), -1.0e-4, 0.1);
+        assert!(!climb.stale(0.3, 0.8), "fresh soft mode");
+        assert!(climb.reference < 0.0);
+    }
+
+    #[test]
+    fn a_non_finite_curvature_is_stale() {
+        let x = triangle();
+        let mut climb = ModelClimb::fitted(&x, None, None, &[], &unit(9, 1), -1.0, 0.1);
+        climb.followed_curvature = f64::NAN;
+        assert!(climb.stale(0.3, 0.8));
     }
 }

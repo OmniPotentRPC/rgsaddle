@@ -14,6 +14,13 @@
  * surface callback takes one request struct so its contract can grow
  * without a new symbol.
  *
+ * A callback reports a failure through the status it returns. It must
+ * not let a C++ exception or a longjmp leave it: nothing may unwind
+ * through the library. Keep the exception behind the user pointer,
+ * return RGSADDLE_SURFACE_FAILED, and rethrow it once the call has
+ * returned, as rgsaddle/stencil.hpp does. A panic in a callback written
+ * in Rust ends the process.
+ *
  * Units are the caller's; the sessions are unit-agnostic. Positions
  * are unwrapped Cartesian, image-major (image stride 3 * n_atoms).
  */
@@ -28,7 +35,7 @@ extern "C" {
 #endif
 
 #define RGSADDLE_ABI_MAJOR 2u
-#define RGSADDLE_ABI_MINOR 78u
+#define RGSADDLE_ABI_MINOR 79u
 
 /**
  * Band config flags bit 0. When set, each evaluation calls the surface
@@ -162,8 +169,8 @@ typedef enum {
   /** The constrained-ensemble tail has too few effective samples. ABI minor 42. */
   RGSADDLE_INSUFFICIENT_EFFECTIVE_SAMPLES = -15,
   /**
-   * A geodesic interpolation used all of its sweeps with an image still
-   * moving. The outputs hold the last iterate. ABI minor 64.
+   * A geodesic interpolation ended before its path was stationary. The
+   * outputs hold the last iterate. ABI minor 64.
    */
   RGSADDLE_NOT_CONVERGED = -16,
   /**
@@ -261,6 +268,25 @@ typedef struct RgsaddleBand RgsaddleBand;
 typedef struct RgsaddleMinMode RgsaddleMinMode;
 typedef struct RgsaddleHyperplaneSampler RgsaddleHyperplaneSampler;
 
+/**
+ * Methods that rgflux supplies, from ABI minor 78. The
+ * rgsaddle_hyperplane_*, rgsaddle_pafi_* and rgsaddle_ohtst_* calls run in
+ * the rgflux library, which the first of them loads. RGFLUX_LIBRARY names
+ * the file. When it is not set, the loader of the platform searches for
+ * librgflux.so, librgflux.dylib or rgflux.dll. A named file that cannot be
+ * used is an error, and no other library replaces it. The library has to
+ * serve the ABI major and the struct sizes this one was compiled against,
+ * and it stays loaded for the life of the process.
+ *
+ * Without such a library every create call returns NULL, every free call
+ * does nothing, and every other call returns RGSADDLE_INVALID_PARAMETER
+ * whatever its arguments are. rgsaddle_last_error then names the file that
+ * was tried and says what is wrong with it, and the next call tries again.
+ * After any other failure of these calls it holds the reason rgflux gives.
+ * With RGSADDLE_RGFLUX_REPORT set, one line on the standard error says which
+ * library was loaded.
+ */
+
 /** Hyperplane ensemble request (ABI minor 42). */
 typedef struct {
   rgsaddle_version_t version;
@@ -309,8 +335,8 @@ typedef struct {
 
 /**
  * Create a callback sampler. The callback is required; context is passed
- * through unchanged and may be NULL. Returns NULL for a null callback.
- * Returns NULL in a library built without the ohtst Cargo feature.
+ * through unchanged and may be NULL. Returns NULL for a null callback and
+ * without an rgflux library.
  */
 RgsaddleHyperplaneSampler *rgsaddle_hyperplane_sampler_create(
     void *context, rgsaddle_sample_hyperplane_fn sample);
@@ -318,7 +344,6 @@ RgsaddleHyperplaneSampler *rgsaddle_hyperplane_sampler_create(
 /**
  * Free a callback sampler. NULL is accepted. A non-null pointer must have
  * come from rgsaddle_hyperplane_sampler_create and be freed exactly once.
- * No-op in a library built without the ohtst Cargo feature.
  */
 void rgsaddle_hyperplane_sampler_free(RgsaddleHyperplaneSampler *);
 
@@ -328,8 +353,7 @@ void rgsaddle_hyperplane_sampler_free(RgsaddleHyperplaneSampler *);
  * is written during the call; sampler must remain live. Added in ABI minor
  * 42; stamp config->version with rgsaddle_abi_stamp. A config stamped
  * with an older minor of the same major is accepted. Returns
- * RGSADDLE_INVALID_PARAMETER in a library built without the ohtst Cargo
- * feature.
+ * RGSADDLE_INVALID_PARAMETER without an rgflux library.
  */
 int32_t rgsaddle_hyperplane_thermodynamic_integration(
     RgsaddleHyperplaneSampler *, const double *, const double *, size_t,
@@ -337,7 +361,7 @@ int32_t rgsaddle_hyperplane_thermodynamic_integration(
     rgsaddle_hyperplane_ti_result_t *);
 /**
  * Stable observable name `potential.full_minus_harmonic` for TI records.
- * Exported in a library built without the ohtst Cargo feature as well.
+ * Needs no rgflux library.
  */
 const char *rgsaddle_thermodynamic_derivative_observable(void);
 
@@ -545,7 +569,7 @@ rgsaddle_status_t rgsaddle_band_set_time_step(RgsaddleBand *band,
  * from the velocity before the kick. LAMMPS src/min_fire.cpp reads the
  * norm before the kick and applies (1 - alpha) to the kicked velocity.
  * This ABI exposes no such option.
- * The schedule needs the FIRE 2.0 stepper. ABI minor 78.
+ * The schedule needs the FIRE 2.0 stepper. ABI minor 79.
  */
 typedef enum {
   /**
@@ -585,7 +609,7 @@ typedef enum {
  * RGSADDLE_FIRE_GUENOLE2020. One Müller-Brown dimer took 47 steps and
  * 123 force calls on RGSADDLE_FIRE_RGMIN and 35 steps and 127 force
  * calls on RGSADDLE_FIRE_GUENOLE2020.
- * A null band returns RGSADDLE_NULL_BAND. ABI minor 78.
+ * A null band returns RGSADDLE_NULL_BAND. ABI minor 79.
  */
 rgsaddle_status_t rgsaddle_band_set_fire_variant(RgsaddleBand *band,
                                                  int32_t code);
@@ -595,7 +619,7 @@ rgsaddle_status_t rgsaddle_band_set_fire_variant(RgsaddleBand *band,
  * An unnamed schedule returns RGSADDLE_INVALID_PARAMETER and leaves
  * `*out` unwritten.
  * A null band returns RGSADDLE_NULL_BAND.
- * A null out returns RGSADDLE_NULL_REPORT. ABI minor 78.
+ * A null out returns RGSADDLE_NULL_REPORT. ABI minor 79.
  */
 rgsaddle_status_t rgsaddle_band_fire_variant(const RgsaddleBand *band,
                                              int32_t *out);
@@ -609,7 +633,7 @@ rgsaddle_status_t rgsaddle_band_fire_variant(const RgsaddleBand *band,
  * An unknown code returns that status too.
  * A different code restarts the FIRE translation at its opening step.
  * The mode and the iteration count stay.
- * A null session returns RGSADDLE_NULL_SESSION. ABI minor 78.
+ * A null session returns RGSADDLE_NULL_SESSION. ABI minor 79.
  */
 rgsaddle_status_t rgsaddle_minmode_set_fire_variant(RgsaddleMinMode *session,
                                                     int32_t code);
@@ -619,7 +643,7 @@ rgsaddle_status_t rgsaddle_minmode_set_fire_variant(RgsaddleMinMode *session,
  * An unnamed schedule returns RGSADDLE_INVALID_PARAMETER and leaves
  * `*out` unwritten.
  * A null session returns RGSADDLE_NULL_SESSION.
- * A null out returns RGSADDLE_NULL_REPORT. ABI minor 78.
+ * A null out returns RGSADDLE_NULL_REPORT. ABI minor 79.
  */
 rgsaddle_status_t rgsaddle_minmode_fire_variant(const RgsaddleMinMode *session,
                                                 int32_t *out);
@@ -907,7 +931,7 @@ typedef struct {
  * Create a PAFI session from path frames. `frames` is row-major
  * `n_frames` by `n_dof`. `arcs`, when non-NULL and `n_arcs > 0`, holds
  * increasing arc values; otherwise arc lengths are built from the
- * frames.
+ * frames. Returns NULL without an rgflux library.
  */
 RgsaddlePafi *rgsaddle_pafi_create(const rgsaddle_pafi_config_t *config,
                                    int64_t n_frames, int64_t n_dof,
@@ -1002,7 +1026,7 @@ typedef struct {
 
 /**
  * Create an OH-TST session on one dividing plane. `point` and `normal`
- * each hold `n_dof` doubles.
+ * each hold `n_dof` doubles. Returns NULL without an rgflux library.
  */
 RgsaddleOhtst *rgsaddle_ohtst_create(const rgsaddle_ohtst_config_t *config,
                                      int64_t n_dof, const double *point,
@@ -1217,8 +1241,8 @@ rgsaddle_status_t rgsaddle_energy_weighted_spring_ks(const double *energies, int
 /**
  * Energy-weighted spring constants whose E_ref is the higher or lower of
  * reactant and product. out_ks receives n_images - 1 values. The highest
- * interior image and each segment's higher image still come from
- * energies. reference is
+ * image and each segment's higher image still come from energies, the
+ * end images included. reference is
  * rgsaddle_energy_reference_t. A non-finite reactant or product is
  * RGSADDLE_NON_FINITE. The other failures match
  * rgsaddle_energy_weighted_spring_ks. Added at ABI minor 77.
@@ -2202,7 +2226,10 @@ typedef struct {
   uint64_t evaluations;
 } rgsaddle_stencil_report_t;
 
-/** Diagnostic for the calling thread. Copy before the next stencil call. */
+/**
+ * Diagnostic for the calling thread, from the stencil calls and from the
+ * calls that rgflux supplies. Copy before the next such call.
+ */
 const char *rgsaddle_last_error(void);
 
 rgsaddle_stencil_config_t *rgsaddle_stencil_config_new(int32_t preset);
@@ -2282,7 +2309,9 @@ typedef struct {
 /**
  * Create an index-k session. position holds 3 * n_atoms doubles.
  * modes is row-major (3 * n_atoms) by k, or NULL for the coordinate seed.
- * Returns NULL on an unknown major, nonzero reserved flags, a non-positive k, or a bad shape.
+ * Returns NULL on an unknown major, nonzero reserved flags, a non-positive k, a bad shape,
+ * a dr or max_move that is not finite and positive, or a rotation_tol, force_tol or
+ * residual_tol that is negative or not finite.
  */
 RgsaddleIndexK *rgsaddle_indexk_create(const rgsaddle_indexk_config_t *config,
                                        int64_t n_atoms, const double *position,
@@ -2366,14 +2395,18 @@ rgsaddle_status_t rgsaddle_connect(const rgsaddle_connect_config_t *config,
  * curvatures are resolved, plus the first non-negative one past every
  * negative curvature, to Ritz residual residual_tol within
  * max_actions actions of displacement dr (difference is
- * rgsaddle_difference_t). seed drives the pseudo-random start
- * vectors. escape_attempts above 0 pushes a point of index two or more
- * by escape_push (largest per-atom displacement; doubled on each later
- * attempt) along its extra negative modes, each to its lower-energy
- * side, and searches again from there seeded with the negative mode
- * closest to the band tangent or the session's mode; the step that
- * pushes reports RGSADDLE_STATUS_RUNNING. 0 reports the index and
- * stops.
+ * rgsaddle_difference_t). With forward differences, every negative
+ * curvature and the first that is not negative are measured again with
+ * a central difference, two gradients each, when they lie within 1000
+ * times the larger of negative_tol and dr of the threshold, where the
+ * error of the forward one could change their side. seed drives the
+ * pseudo-random start vectors. escape_attempts above 0 pushes a point
+ * of index two or more by escape_push (largest per-atom displacement;
+ * doubled on each later attempt) along its extra negative modes, each
+ * to its lower-energy side, and searches again from there seeded with
+ * the negative mode closest to the band tangent or the session's mode;
+ * the step that pushes reports RGSADDLE_STATUS_RUNNING. 0 reports the
+ * index and stops.
  */
 typedef struct {
   rgsaddle_version_t version;
@@ -2401,7 +2434,9 @@ typedef struct {
   /** Curvatures under -negative_tol; 1 for a first-order saddle. */
   int32_t index;
   /** 1 when every resolved pair met residual_tol or the Krylov space
-   * filled the free space; 0 when max_actions ran out first. */
+   * filled the free space, and the error of a forward difference leaves
+   * no curvature that decides the index in doubt; 0 when max_actions ran
+   * out first. */
   int32_t converged;
   /** Curvatures resolved, ascending; min(n_curvatures, capacity) are
    * written. */
@@ -2760,6 +2795,11 @@ typedef int (*rgsaddle_geodesic_chart_fn)(void *ctx, const double *x,
 
 /**
  * Geodesic interpolation controls. Lengths are in the path's unit.
+ * A pass is at most `max_iterations` L-BFGS steps over all interior
+ * images, and `max_sweeps` caps the passes. No step moves an image
+ * farther than `max_move`. A run ends with a pass that moves no image by
+ * more than `step_tol` and leaves the gradient norm of the path energy
+ * under `grad_tol`.
  * `flags` must be 0. `lower_ratio` is in (0, 1] and `upper_ratio` is
  * at least 1. Counts are at least 1. `bound_samples` is even and at
  * least 2, so the equal partition of a segment includes its Cartesian
@@ -2796,7 +2836,8 @@ rgsaddle_status_t rgsaddle_geodesic_config_default(
     rgsaddle_geodesic_config_t *out);
 
 /**
- * Minimize the geodesic length of an existing path. ABI minor 64.
+ * Relax an existing path to a shortest path with evenly spaced images.
+ * ABI minor 64.
  *
  * `path` and `out` hold `n_images * dof` doubles, image-major, with
  * `n_images` at least 2. The image count is unchanged: `out` has no
@@ -2814,9 +2855,10 @@ rgsaddle_status_t rgsaddle_geodesic_config_default(
  * `upper` may be NULL; otherwise they receive the Eq. (17) length and
  * the Eq. (B5) and Eq. (B18) bounds. A nonzero chart return is
  * `RGSADDLE_SURFACE_FAILED` when it happens on the starting path.
- * When a round of sweeps uses all of `max_sweeps` with an image still
- * moving by more than `step_tol`, `out`, `length`, `lower`, and `upper`
- * hold the last iterate and the call returns `RGSADDLE_NOT_CONVERGED`.
+ * When `max_sweeps` passes end before the stop is met, or no step
+ * improves a path whose gradient is still above `grad_tol`, `out`,
+ * `length`, `lower`, and `upper` hold the last iterate and the call
+ * returns `RGSADDLE_NOT_CONVERGED`.
  * `n_images * dof` and `n_coords * dof` must fit in memory sizes; an
  * overflow returns `RGSADDLE_INVALID_PARAMETER`.
  */
@@ -2994,7 +3036,8 @@ rgsaddle_status_t rgsaddle_dimer_modified_newton_step(
     double *image_energy_out, double *image_gradient_out,
     int32_t *converged, int32_t *evaluated);
 
-/* ---- Riemannian Descriptor-Space NEB (ABI minor 76, feature `descriptor`) ---- */
+/* ---- Riemannian Descriptor-Space NEB (ABI minor 76, feature `descriptor-core`;
+ * the constructor from a Cap'n Proto message needs `descriptor`) ---- */
 
 /** Wire configuration for `rgsaddle_descriptor_band_create_from_capnp`. */
 typedef struct rgsaddle_descriptor_band_config_t {
@@ -3062,7 +3105,7 @@ rgsaddle_status_t rgsaddle_descriptor_band_create(
     const double *cell, const uint8_t *fixed_atoms,
     rgsaddle_descriptor_band_t **out_band);
 
-/** Create a descriptor-space NEB handle from a framed binary Cap'n Proto `DescriptorPlanConfig` (`rgdesc.capnp`). */
+/** Create a descriptor-space NEB handle from a framed binary Cap'n Proto `RgDescConfig` message (`descriptor.capnp` of rgconf). */
 rgsaddle_status_t rgsaddle_descriptor_band_create_from_capnp(
     const rgsaddle_descriptor_band_config_t *cfg, const uint8_t *capnp_bytes,
     size_t capnp_len, int64_t n_images, int64_t n_atoms,

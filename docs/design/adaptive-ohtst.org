@@ -6,7 +6,7 @@
 :PROPERTIES:
 :CUSTOM_ID: scope
 :END:
-PAFI and OH-TST use the same constrained hyperplane samples but solve different problems. PAFI keeps the planes normal to a supplied zero-temperature path and translates them only along that path. The method in =adaptive_ohtst= is OH-TST: it translates and rotates interior planes to make a finite-temperature string. The PAFI implementation remains in =pafi=.
+PAFI and OH-TST use the same constrained hyperplane samples but solve different problems. PAFI keeps the planes normal to a supplied zero-temperature path and translates them only along that path. The method in =rgflux::adaptive_ohtst= is OH-TST: it translates and rotates interior planes to make a finite-temperature string. The PAFI implementation is =rgflux::pafi=.
 
 For an ambient dimension (D), the unit normal lies on (S^{D-1}), so this implementation optimizes the full (D-1=3N-1) orientation coordinates and one physical plane translation. Jóhannesson and Jónsson, /J. Chem. Phys./ *115*, 9644 (2001), p. 9645, state that “the orientational optimization is (D-2) dimensional” as a size comparison with the one-dimensional reaction-coordinate optimization; that statement is not the dimension of this implementation. In-plane translation of the plane point is gauge.
 

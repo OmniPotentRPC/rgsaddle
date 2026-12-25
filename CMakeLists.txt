@@ -55,7 +55,7 @@ corrosion_import_crate(
   MANIFEST_PATH "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml"
   CRATES rgsaddle
   CRATE_TYPES staticlib
-  FEATURES capi ohtst descriptor-core
+  FEATURES capi descriptor-core
 )
 
 if(RGSADDLE_TSAN)

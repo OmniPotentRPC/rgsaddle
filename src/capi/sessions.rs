@@ -286,10 +286,10 @@ pub unsafe extern "C" fn rgsaddle_energy_weighted_spring_ks(
 }
 
 /// Energy-weighted spring constants with `E_ref` taken from `reactant`
-/// and `product`. The highest interior image and each segment's higher
-/// image still come from `energies`. A non-finite reactant or product
-/// is [`RGSADDLE_NON_FINITE`]. The other failures match
-/// [`rgsaddle_energy_weighted_spring_ks`].
+/// and `product`. The highest image and each segment's higher image
+/// still come from `energies`, the end images included. A non-finite
+/// reactant or product is [`RGSADDLE_NON_FINITE`]. The other failures
+/// match [`rgsaddle_energy_weighted_spring_ks`].
 ///
 /// # Safety
 /// `energies` holds `n_images` doubles and `out_ks` has room for

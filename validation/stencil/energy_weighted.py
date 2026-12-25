@@ -1,10 +1,12 @@
 """Energy-weighted springs.
 
-Asgeirsson, Bjornsson, Jonsson et al.? The design in this crate follows
-Asgeirsson and others, J. Chem. Theory Comput. 17, 4929 (2021),
-doi:10.1021/acs.jctc.1c00462, as specified for the band:
+Eq. (6) of Henkelman, Uberuaga and Jonsson, J. Chem. Phys. 113, 9901
+(2000), doi:10.1063/1.1329672, which Asgeirsson and others, J. Chem.
+Theory Comput. 17, 4929 (2021), doi:10.1021/acs.jctc.1c00462, use as
+well:
 
-E_i = max(E[i], E[i+1]), E_ref is the higher band end,
+E_i = max(E[i], E[i+1]), E_max is the largest E_i of the band, so its
+end images count, and E_ref is the higher band end,
 alpha = clamp((E_max - E_i) / (E_max - E_ref), 0, 1),
 k_i = (1 - alpha) k_max + alpha k_min when E_i > E_ref, else k_min.
 

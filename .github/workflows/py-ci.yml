@@ -30,7 +30,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'push' ||
       contains(github.event.pull_request.labels.*.name, 'wheels')
-    uses: OmniPotentRPC/rgpot/.github/workflows/py-wheels.yml@10a4dce7a9dc52dbbf043033ac7b9715c812e191
+    uses: OmniPotentRPC/rgpot/.github/workflows/py-wheels.yml@50369717f9dfdbb33409cff5aa29f7ef329b3f5c
     with:
       package-dir: .
       import-names: rgsaddle._core
@@ -62,7 +62,7 @@ jobs:
 
   freethreading:
     if: github.event.action != 'labeled'
-    uses: OmniPotentRPC/rgpot/.github/workflows/py-freethreading.yml@10a4dce7a9dc52dbbf043033ac7b9715c812e191
+    uses: OmniPotentRPC/rgpot/.github/workflows/py-freethreading.yml@50369717f9dfdbb33409cff5aa29f7ef329b3f5c
     with:
       package-dir: .
       import-names: rgsaddle._core
@@ -76,7 +76,7 @@ jobs:
   # ase job below runs them with RGSADDLE_REQUIRE_ASE=1.
   tsan:
     if: github.event.action != 'labeled'
-    uses: OmniPotentRPC/rgpot/.github/workflows/py-tsan.yml@10a4dce7a9dc52dbbf043033ac7b9715c812e191
+    uses: OmniPotentRPC/rgpot/.github/workflows/py-tsan.yml@50369717f9dfdbb33409cff5aa29f7ef329b3f5c
     with:
       package-dir: .
       import-names: rgsaddle._core
@@ -96,20 +96,27 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      - name: Install the package with the test extra
-        run: python -m pip install '.[test]'
+      - name: Install the package with the test extras
+        run: python -m pip install '.[test,test-xtb]'
+      # The lambda integration of the package loads librgflux, which no other
+      # job here provides, so its test skips there and runs in this one.
+      - uses: ./.github/actions/rgflux
       # tests/python/ase_upstream vendors ASE 3.29.0 NEB and dimer tests and
       # substitutes rgsaddle.ase. RGSADDLE_REQUIRE_ASE=1 turns a missing ASE
       # install into a collection error, so the harness cannot skip quietly.
+      # RGSADDLE_REQUIRE_TBLITE=1 does the same for the GFN2-xTB regression of
+      # the descriptor band, which only this job runs.
       - name: Pytest with ASE required
         env:
           RGSADDLE_REQUIRE_ASE: "1"
+          RGSADDLE_REQUIRE_TBLITE: "1"
         run: |
           python -c "import ase; assert ase.__version__ == '3.29.0', ase.__version__"
           python -m pytest tests/python -ra --timeout=180 -o faulthandler_timeout=120
 
   typing:
-    uses: OmniPotentRPC/rgpot/.github/workflows/py-typing.yml@10a4dce7a9dc52dbbf043033ac7b9715c812e191
+    if: github.event.action != 'labeled'
+    uses: OmniPotentRPC/rgpot/.github/workflows/py-typing.yml@50369717f9dfdbb33409cff5aa29f7ef329b3f5c
     with:
       package-dir: .
       import-names: rgsaddle._core
@@ -119,7 +126,8 @@ jobs:
       rust-crate-dir: .
 
   rgbind-sync:
-    uses: OmniPotentRPC/rgpot/.github/workflows/py-rgbind-sync.yml@10a4dce7a9dc52dbbf043033ac7b9715c812e191
+    if: github.event.action != 'labeled'
+    uses: OmniPotentRPC/rgpot/.github/workflows/py-rgbind-sync.yml@50369717f9dfdbb33409cff5aa29f7ef329b3f5c
     with:
       vendored-path: include/rgbind/rgbind.hpp
-      rgpot-ref: bb82209d778dbe7fe55855abee5f783708bad893
+      rgpot-ref: 6613aa42ee3f17654213ccfc4499795b5a1f8350

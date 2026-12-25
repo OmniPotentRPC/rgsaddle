@@ -1,22 +1,18 @@
 //! Callback C ABI for engine-owned hyperplane sampling.
+//!
+//! The host samples one constrained ensemble per request, and rgflux
+//! integrates over lambda. Both see their own ABI version: the callback of
+//! the host runs behind one of this library.
 
-use std::ffi::c_void;
-use std::slice;
+use std::ffi::{CStr, c_char, c_void};
+use std::ptr;
 
-use ndarray::Array1;
+use crate::capi::rgflux::{ForRgflux, OWN_VERSION, Sampler, forward, loaded};
+use crate::capi::{RGSADDLE_NULL_SURFACE, RgsaddleVersion};
 
-use crate::SaddleError;
-use crate::capi::{
-    RGSADDLE_ABI_MISMATCH, RGSADDLE_INVALID_PARAMETER, RGSADDLE_NON_FINITE, RGSADDLE_NULL_REPORT,
-    RGSADDLE_NULL_SESSION, RGSADDLE_NULL_SURFACE, RGSADDLE_OK, RgsaddleVersion, status_of,
-};
-use crate::hyperplane_ti::{
-    THERMODYNAMIC_DERIVATIVE, ThermodynamicIntegrationConfig, thermodynamic_integration,
-};
-use crate::projector::{
-    Hyperplane, HyperplaneEnsemble, HyperplaneObservation, HyperplaneSampleBudget,
-    HyperplaneSampler,
-};
+/// [`THERMODYNAMIC_DERIVATIVE`](crate::projector::THERMODYNAMIC_DERIVATIVE)
+/// with the terminating NUL.
+const DERIVATIVE_NAME: &CStr = c"potential.full_minus_harmonic";
 
 /// One callback sampling request.
 #[repr(C)]
@@ -72,11 +68,14 @@ pub type RgsaddleSampleHyperplaneFn = extern "C" fn(
 /// Opaque callback sampler.
 pub struct RgsaddleHyperplaneSampler {
     context: *mut c_void,
-    sample: RgsaddleSampleHyperplaneFn,
+    sample: Option<RgsaddleSampleHyperplaneFn>,
+    /// The rgflux sampler over [`relay`], whose context is this value.
+    inner: *mut Sampler,
 }
 
 /// Fixed-plane TI settings.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct RgsaddleHyperplaneTiConfig {
     /// ABI version.
     pub version: RgsaddleVersion,
@@ -109,97 +108,35 @@ pub struct RgsaddleHyperplaneTiResult {
     pub evaluations: i64,
 }
 
-struct Emitted {
+/// The callback rgflux calls: the one of the host, with the version of this
+/// library on the request.
+extern "C" fn relay(
+    sampler: *mut c_void,
+    point: *const f64,
+    normal: *const f64,
     dimension: usize,
-    observations: Vec<HyperplaneObservation>,
-    derivative_required: bool,
-    error: Option<SaddleError>,
-}
-
-extern "C" fn emit_observation(
-    context: *mut c_void,
-    observation: *const RgsaddleHyperplaneObservation,
+    budget: *const RgsaddleHyperplaneBudget,
+    emit: RgsaddleHyperplaneEmitFn,
+    emit_context: *mut c_void,
 ) -> i32 {
-    if context.is_null() || observation.is_null() {
-        return RGSADDLE_NULL_REPORT;
-    }
-    // SAFETY: both pointers are valid for the callback invocation by contract.
-    let emitted = unsafe { &mut *context.cast::<Emitted>() };
-    // SAFETY: checked non-null above and borrowed only for this call.
-    let observation = unsafe { &*observation };
-    let copy = |pointer: *const f64| {
-        (!pointer.is_null()).then(|| {
-            // SAFETY: callback arrays have `dimension` entries by contract.
-            unsafe { Array1::from_vec(slice::from_raw_parts(pointer, emitted.dimension).to_vec()) }
-        })
-    };
-    let mut record =
-        HyperplaneObservation::default().with_constraint_force(observation.constraint_force);
-    record.position = copy(observation.position);
-    record.projected_force = copy(observation.projected_force);
-    if observation.thermodynamic_derivative.is_finite() {
-        record.observables.insert(
-            THERMODYNAMIC_DERIVATIVE.into(),
-            observation.thermodynamic_derivative,
-        );
-    } else if emitted.derivative_required {
-        emitted.error = Some(SaddleError::NonFinite("thermodynamic derivative"));
-        emitted.observations.push(record);
-        return RGSADDLE_NON_FINITE;
-    }
-    emitted.observations.push(record);
-    RGSADDLE_OK
-}
-
-impl HyperplaneSampler for RgsaddleHyperplaneSampler {
-    fn sample_hyperplane(
-        &mut self,
-        plane: &Hyperplane,
-        budget: &HyperplaneSampleBudget,
-    ) -> Result<HyperplaneEnsemble, SaddleError> {
-        let request = RgsaddleHyperplaneBudget {
-            version: RgsaddleVersion {
-                major: crate::capi::RGSADDLE_ABI_MAJOR,
-                minor: crate::capi::RGSADDLE_ABI_MINOR,
-            },
-            flags: 0,
-            thermal: budget.thermal,
-            seed: budget.seed,
-            thermalize: budget.thermalize as i64,
-            stride: budget.stride as i64,
-            samples: budget.samples as i64,
-            lambda: budget.lambda.unwrap_or(f64::NAN),
-            positions: i32::from(budget.positions),
-        };
-        let mut emitted = Emitted {
-            dimension: plane.dim(),
-            observations: Vec::with_capacity(budget.samples),
-            derivative_required: budget.lambda.is_some(),
-            error: None,
-        };
-        let status = (self.sample)(
-            self.context,
-            plane.point().as_ptr(),
-            plane.normal().as_ptr(),
-            plane.dim(),
-            &request,
-            emit_observation,
-            (&mut emitted as *mut Emitted).cast(),
-        );
-        if let Some(error) = emitted.error {
-            return Err(error);
-        }
-        if status != RGSADDLE_OK {
-            return Err(SaddleError::Surface(format!(
-                "hyperplane sampler callback status {status}"
-            )));
-        }
-        Ok(HyperplaneEnsemble {
-            evaluations: emitted.observations.len(),
-            observations: emitted.observations,
-            acceptance: 1.0,
-        })
-    }
+    // SAFETY: rgflux passes back the context it was created with. That
+    // sampler is live during the integration, and nothing borrows it
+    // mutably.
+    let sampler = unsafe { &*sampler.cast::<RgsaddleHyperplaneSampler>() };
+    // SAFETY: the request is readable during the callback.
+    let mut budget = unsafe { budget.read() };
+    budget.version = OWN_VERSION;
+    sampler.sample.map_or(RGSADDLE_NULL_SURFACE, |sample| {
+        sample(
+            sampler.context,
+            point,
+            normal,
+            dimension,
+            &budget,
+            emit,
+            emit_context,
+        )
+    })
 }
 
 /// Create an engine-owned callback sampler.
@@ -208,19 +145,29 @@ pub extern "C" fn rgsaddle_hyperplane_sampler_create(
     context: *mut c_void,
     sample: Option<RgsaddleSampleHyperplaneFn>,
 ) -> *mut RgsaddleHyperplaneSampler {
-    sample.map_or(std::ptr::null_mut(), |sample| {
-        Box::into_raw(Box::new(RgsaddleHyperplaneSampler { context, sample }))
+    forward(|rgflux| {
+        let sampler = Box::into_raw(Box::new(RgsaddleHyperplaneSampler {
+            context,
+            sample,
+            inner: ptr::null_mut(),
+        }));
+        // rgflux refuses a null callback.
+        let inner = (rgflux.hyperplane_sampler_create)(sampler.cast(), sample.and(Some(relay)));
+        if inner.is_null() {
+            // SAFETY: made above, and rgflux kept nothing.
+            drop(unsafe { Box::from_raw(sampler) });
+            return ptr::null_mut();
+        }
+        // SAFETY: made above, and no other reference to it exists.
+        unsafe { (*sampler).inner = inner };
+        sampler
     })
 }
 
 /// Stable observable name for `V_full - V_harmonic`.
 #[unsafe(no_mangle)]
-pub extern "C" fn rgsaddle_thermodynamic_derivative_observable() -> *const std::ffi::c_char {
-    static POINTER: std::sync::OnceLock<std::ffi::CString> = std::sync::OnceLock::new();
-    let name = POINTER.get_or_init(|| {
-        std::ffi::CString::new(THERMODYNAMIC_DERIVATIVE).expect("thermodynamic derivative name")
-    });
-    name.as_ptr()
+pub extern "C" fn rgsaddle_thermodynamic_derivative_observable() -> *const c_char {
+    DERIVATIVE_NAME.as_ptr()
 }
 
 /// Free a callback sampler. Null is accepted.
@@ -231,9 +178,14 @@ pub extern "C" fn rgsaddle_thermodynamic_derivative_observable() -> *const std::
 /// [`rgsaddle_hyperplane_sampler_create`] and must not have been freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rgsaddle_hyperplane_sampler_free(sampler: *mut RgsaddleHyperplaneSampler) {
-    if !sampler.is_null() {
-        // SAFETY: ownership came from `rgsaddle_hyperplane_sampler_create`.
-        drop(unsafe { Box::from_raw(sampler) });
+    if sampler.is_null() {
+        return;
+    }
+    // SAFETY: ownership came from `rgsaddle_hyperplane_sampler_create`.
+    let sampler = unsafe { Box::from_raw(sampler) };
+    if let Some(rgflux) = loaded() {
+        // SAFETY: the rgflux sampler belongs to this one alone.
+        unsafe { (rgflux.hyperplane_sampler_free)(sampler.inner) };
     }
 }
 
@@ -254,303 +206,38 @@ pub unsafe extern "C" fn rgsaddle_hyperplane_thermodynamic_integration(
     config: *const RgsaddleHyperplaneTiConfig,
     result: *mut RgsaddleHyperplaneTiResult,
 ) -> i32 {
-    if sampler.is_null() {
-        return RGSADDLE_NULL_SESSION;
-    }
-    if point.is_null() || normal.is_null() {
-        return RGSADDLE_NULL_SURFACE;
-    }
-    if config.is_null() || result.is_null() || dimension == 0 {
-        return RGSADDLE_NULL_REPORT;
-    }
-    // SAFETY: pointers and lengths are checked above and owned by the caller.
-    let point = unsafe { slice::from_raw_parts(point, dimension) };
-    // SAFETY: same as `point`.
-    let normal = unsafe { slice::from_raw_parts(normal, dimension) };
-    // SAFETY: checked non-null above.
-    let config = unsafe { &*config };
-    // Compatibility is the major; the minor a caller stamps is informational,
-    // so a config from an older minor of the same major is accepted.
-    if config.version.major != crate::capi::RGSADDLE_ABI_MAJOR {
-        return RGSADDLE_ABI_MISMATCH;
-    }
-    if config.nodes <= 0
-        || config.thermalize < 0
-        || config.stride <= 0
-        || config.samples <= 0
-        || config.blocks <= 0
-    {
-        return RGSADDLE_INVALID_PARAMETER;
-    }
-    let plane = match Hyperplane::new(
-        Array1::from_vec(point.to_vec()),
-        Array1::from_vec(normal.to_vec()),
-    ) {
-        Ok(plane) => plane,
-        Err(error) => return status_of(&error),
-    };
-    let settings = ThermodynamicIntegrationConfig::default()
-        .with_thermal(config.thermal)
-        .with_nodes(config.nodes as usize)
-        .with_thermalize(config.thermalize as usize)
-        .with_stride(config.stride as usize)
-        .with_samples(config.samples as usize)
-        .with_blocks(config.blocks as usize)
-        .with_seed(config.seed);
-    // SAFETY: checked non-null and borrowed for this call.
-    match thermodynamic_integration(unsafe { &mut *sampler }, &plane, &settings) {
-        Ok(estimate) => {
-            // SAFETY: checked non-null above.
-            unsafe {
-                *result = RgsaddleHyperplaneTiResult {
-                    free_energy: estimate.free_energy,
-                    error: estimate.error,
-                    evaluations: estimate.evaluations as i64,
-                };
-            }
-            RGSADDLE_OK
+    forward(|rgflux| {
+        let inner = if sampler.is_null() {
+            ptr::null_mut()
+        } else {
+            // SAFETY: a sampler that is not null is live. `relay` borrows it
+            // during the call, so this reads one field and holds nothing.
+            unsafe { (*sampler).inner }
+        };
+        // SAFETY: rgflux asks of the other pointers what this entry asks.
+        unsafe {
+            let config = ForRgflux::new(config);
+            (rgflux.hyperplane_thermodynamic_integration)(
+                inner,
+                point,
+                normal,
+                dimension,
+                config.as_ptr(),
+                result,
+            )
         }
-        Err(error) => status_of(&error),
-    }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    extern "C" fn sample(
-        _context: *mut c_void,
-        point: *const f64,
-        _normal: *const f64,
-        _dimension: usize,
-        budget: *const RgsaddleHyperplaneBudget,
-        emit: RgsaddleHyperplaneEmitFn,
-        emit_context: *mut c_void,
-    ) -> i32 {
-        // SAFETY: the library supplies these pointers for the callback.
-        let budget = unsafe { &*budget };
-        for _ in 0..budget.samples {
-            let observation = RgsaddleHyperplaneObservation {
-                constraint_force: 0.0,
-                position: point,
-                projected_force: std::ptr::null(),
-                thermodynamic_derivative: 0.0,
-            };
-            let status = emit(emit_context, &observation);
-            if status != RGSADDLE_OK {
-                return status;
-            }
-        }
-        RGSADDLE_OK
-    }
+    use crate::projector::THERMODYNAMIC_DERIVATIVE;
 
     #[test]
     fn thermodynamic_derivative_observable_is_stable() {
         // SAFETY: returns a process-static NUL-terminated string.
-        let name =
-            unsafe { std::ffi::CStr::from_ptr(rgsaddle_thermodynamic_derivative_observable()) };
+        let name = unsafe { CStr::from_ptr(rgsaddle_thermodynamic_derivative_observable()) };
         assert_eq!(name.to_str().unwrap(), THERMODYNAMIC_DERIVATIVE);
-    }
-
-    #[test]
-    fn callback_ti_returns_the_emitted_constant() {
-        let sampler = rgsaddle_hyperplane_sampler_create(std::ptr::null_mut(), Some(sample));
-        let point = [0.0, 0.0];
-        let normal = [1.0, 0.0];
-        let config = RgsaddleHyperplaneTiConfig {
-            version: RgsaddleVersion {
-                major: crate::capi::RGSADDLE_ABI_MAJOR,
-                minor: crate::capi::RGSADDLE_ABI_MINOR,
-            },
-            flags: 0,
-            thermal: 0.2,
-            nodes: 4,
-            thermalize: 0,
-            stride: 1,
-            samples: 100,
-            blocks: 4,
-            seed: 3,
-        };
-        let mut result = RgsaddleHyperplaneTiResult {
-            free_energy: f64::NAN,
-            error: f64::NAN,
-            evaluations: -1,
-        };
-        // SAFETY: all pointers remain valid through the call.
-        let status = unsafe {
-            rgsaddle_hyperplane_thermodynamic_integration(
-                sampler,
-                point.as_ptr(),
-                normal.as_ptr(),
-                point.len(),
-                &config,
-                &mut result,
-            )
-        };
-        assert_eq!(status, RGSADDLE_OK);
-        assert_eq!(result.free_energy, 0.0);
-        assert_eq!(result.error, 0.0);
-        assert_eq!(result.evaluations, 400);
-        // SAFETY: sampler came from the matching constructor.
-        unsafe { rgsaddle_hyperplane_sampler_free(sampler) };
-    }
-
-    fn integration_status(
-        sample: RgsaddleSampleHyperplaneFn,
-        config: &RgsaddleHyperplaneTiConfig,
-    ) -> i32 {
-        let sampler = rgsaddle_hyperplane_sampler_create(std::ptr::null_mut(), Some(sample));
-        let point = [0.0, 0.0];
-        let normal = [1.0, 0.0];
-        let mut result = RgsaddleHyperplaneTiResult {
-            free_energy: f64::NAN,
-            error: f64::NAN,
-            evaluations: -1,
-        };
-        // SAFETY: the pointers stay valid through the call, and the sampler
-        // came from the matching constructor.
-        unsafe {
-            let status = rgsaddle_hyperplane_thermodynamic_integration(
-                sampler,
-                point.as_ptr(),
-                normal.as_ptr(),
-                point.len(),
-                config,
-                &mut result,
-            );
-            rgsaddle_hyperplane_sampler_free(sampler);
-            status
-        }
-    }
-
-    fn ti_config(samples: i64, blocks: i64) -> RgsaddleHyperplaneTiConfig {
-        RgsaddleHyperplaneTiConfig {
-            version: RgsaddleVersion {
-                major: crate::capi::RGSADDLE_ABI_MAJOR,
-                minor: crate::capi::RGSADDLE_ABI_MINOR,
-            },
-            flags: 0,
-            thermal: 0.2,
-            nodes: 1,
-            thermalize: 0,
-            stride: 1,
-            samples,
-            blocks,
-            seed: 1,
-        }
-    }
-
-    extern "C" fn sample_non_finite(
-        _context: *mut c_void,
-        _point: *const f64,
-        _normal: *const f64,
-        _dimension: usize,
-        budget: *const RgsaddleHyperplaneBudget,
-        emit: RgsaddleHyperplaneEmitFn,
-        emit_context: *mut c_void,
-    ) -> i32 {
-        // SAFETY: the library supplies these pointers for the callback.
-        let budget = unsafe { &*budget };
-        for _ in 0..budget.samples {
-            let observation = RgsaddleHyperplaneObservation {
-                constraint_force: 0.0,
-                position: std::ptr::null(),
-                projected_force: std::ptr::null(),
-                thermodynamic_derivative: f64::NAN,
-            };
-            let status = emit(emit_context, &observation);
-            if status != RGSADDLE_OK {
-                return status;
-            }
-        }
-        RGSADDLE_OK
-    }
-
-    extern "C" fn sample_series(
-        _context: *mut c_void,
-        _point: *const f64,
-        _normal: *const f64,
-        _dimension: usize,
-        budget: *const RgsaddleHyperplaneBudget,
-        emit: RgsaddleHyperplaneEmitFn,
-        emit_context: *mut c_void,
-    ) -> i32 {
-        // SAFETY: the library supplies these pointers for the callback.
-        let budget = unsafe { &*budget };
-        let kind = budget.seed;
-        for index in 0..budget.samples {
-            let value = if kind == 14 {
-                let shift = if index < budget.samples / 2 {
-                    0.0
-                } else {
-                    0.05
-                };
-                let alternation = if index % 2 == 0 { 1.0 } else { -1.0 };
-                shift + alternation
-            } else {
-                0.01 * index as f64 + if index % 2 == 0 { 0.001 } else { -0.001 }
-            };
-            let observation = RgsaddleHyperplaneObservation {
-                constraint_force: 0.0,
-                position: std::ptr::null(),
-                projected_force: std::ptr::null(),
-                thermodynamic_derivative: value,
-            };
-            let status = emit(emit_context, &observation);
-            if status != RGSADDLE_OK {
-                return status;
-            }
-        }
-        RGSADDLE_OK
-    }
-
-    #[test]
-    fn hyperplane_ti_accepts_an_older_minor_and_rejects_another_major() {
-        let mut config = ti_config(100, 4);
-        config.version.minor = crate::capi::RGSADDLE_ABI_MINOR - 1;
-        assert_ne!(
-            integration_status(sample, &config),
-            crate::capi::RGSADDLE_ABI_MISMATCH
-        );
-        config.version.minor = 42;
-        assert_ne!(
-            integration_status(sample, &config),
-            crate::capi::RGSADDLE_ABI_MISMATCH
-        );
-        config.version.minor = crate::capi::RGSADDLE_ABI_MINOR;
-        config.version.major = 0;
-        assert_eq!(
-            integration_status(sample, &config),
-            crate::capi::RGSADDLE_ABI_MISMATCH
-        );
-    }
-
-    #[test]
-    fn a_non_finite_derivative_is_not_an_invalid_parameter() {
-        let config = ti_config(16, 4);
-        assert_eq!(
-            integration_status(sample_non_finite, &config),
-            crate::capi::RGSADDLE_NON_FINITE
-        );
-    }
-
-    #[test]
-    fn split_half_drift_reports_not_equilibrated() {
-        let mut config = ti_config(64, 4);
-        config.seed = 14;
-        assert_eq!(
-            integration_status(sample_series, &config),
-            crate::capi::RGSADDLE_NOT_EQUILIBRATED
-        );
-    }
-
-    #[test]
-    fn a_trend_reports_insufficient_effective_samples() {
-        let mut config = ti_config(400, 8);
-        config.seed = 15;
-        assert_eq!(
-            integration_status(sample_series, &config),
-            crate::capi::RGSADDLE_INSUFFICIENT_EFFECTIVE_SAMPLES
-        );
     }
 }

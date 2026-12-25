@@ -23,8 +23,8 @@
 //! eV/Angstrom^2, `evecs` the `n x n` eigenvectors as columns, `g` the
 //! length-`n` gradient in eV/Angstrom, and every step a length-`n`
 //! displacement in Angstrom. `alpha` is dimensionless and `delta` is a trust
-//! radius in Angstrom. These methods return no errors: wrong dimensions give
-//! the zero displacement.
+//! radius in Angstrom. These methods return no errors: wrong dimensions or
+//! non-finite inputs give the zero displacement.
 
 use ndarray::{Array1, Array2};
 use rgmin::vecops::{axpy, dot, nrm2};
@@ -45,6 +45,31 @@ const AUGMENTED_JACOBI_LIMIT: usize = 32;
 const AUGMENTED_DENOM_FLOOR: f64 = 1e-12;
 
 const TRUST_ITERS: usize = 64;
+
+fn bad_spectral_inputs(
+    evals: &Array1<f64>,
+    evecs: &Array2<f64>,
+    g: &Array1<f64>,
+    alpha: Option<f64>,
+) -> bool {
+    let n = g.len();
+    n == 0
+        || alpha.is_some_and(|value| !value.is_finite())
+        || evals.len() != n
+        || evecs.nrows() != n
+        || evecs.ncols() != n
+        || evals.iter().any(|value| !value.is_finite())
+        || g.iter().any(|value| !value.is_finite())
+        || evecs.iter().any(|value| !value.is_finite())
+}
+
+fn finite_displacement(step: Array1<f64>) -> Array1<f64> {
+    if step.iter().all(|value| value.is_finite()) {
+        step
+    } else {
+        Array1::zeros(step.len())
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -80,19 +105,26 @@ pub fn prfo_trust_region(
         PartitionedRationalFunctionOptimization::ALPHA0,
     );
     let n1 = nrm2(s1.view());
-    if n1 <= delta {
-        return s1;
+    let mut best = Array1::zeros(g.len());
+    if n1.is_finite() {
+        if n1 <= delta {
+            return finite_displacement(s1);
+        }
+        best = s1;
     }
-    let mut lo = 0.0;
-    let mut hi = 1.0;
-    let mut best = s1;
+    let mut lo = PartitionedRationalFunctionOptimization::ALPHAMIN;
+    let mut hi = PartitionedRationalFunctionOptimization::ALPHAMAX;
     for _ in 0..TRUST_ITERS {
         let mid = 0.5 * (lo + hi);
         let s = stepper.get_s(evals, evecs, g, mid);
         let val = nrm2(s.view());
+        if !val.is_finite() {
+            hi = mid;
+            continue;
+        }
         best = s;
         if (val - delta).abs() <= 1e-10 {
-            return trust.clip(&best);
+            return finite_displacement(trust.clip(&best));
         }
         if val > delta {
             hi = mid;
@@ -100,7 +132,7 @@ pub fn prfo_trust_region(
             lo = mid;
         }
     }
-    trust.clip(&best)
+    finite_displacement(trust.clip(&best))
 }
 
 use crate::rfo::RationalFunctionOptimization;
@@ -171,7 +203,7 @@ impl PartitionedRationalFunctionOptimization {
         alpha: f64,
     ) -> Array1<f64> {
         let n = g.len();
-        if n == 0 || evals.len() != n || evecs.nrows() != n || evecs.ncols() != n {
+        if bad_spectral_inputs(evals, evecs, g, Some(alpha)) {
             return Array1::zeros(n);
         }
         let order = self.order.min(n);
@@ -216,7 +248,10 @@ impl PartitionedRationalFunctionOptimization {
         g: &Array1<f64>,
         delta: f64,
     ) -> Array1<f64> {
-        prfo_restricted(evals, evecs, g, self.order, delta)
+        if bad_spectral_inputs(evals, evecs, g, None) || !delta.is_finite() {
+            return Array1::zeros(g.len());
+        }
+        finite_displacement(prfo_restricted(evals, evecs, g, self.order, delta))
     }
 
     /// Sella Optimizer `TrustRegion` + P-RFO (`rs=tr`).
@@ -246,7 +281,7 @@ impl PartitionedRationalFunctionOptimization {
         alpha: f64,
     ) -> Array1<f64> {
         let g_r = man.egrad2rgrad(x, g);
-        let s = self.get_s(evals, evecs, &g_r, alpha);
+        let s = finite_displacement(self.get_s(evals, evecs, &g_r, alpha));
         let v = man.project(x, &s);
         man.retract(x, &v)
     }
@@ -270,7 +305,7 @@ impl PartitionedRationalFunctionOptimization {
         alpha: f64,
     ) -> Array1<f64> {
         let g_r = man.egrad2rgrad(x, g);
-        let s = self.get_s(evals, evecs, &g_r, alpha);
+        let s = finite_displacement(self.get_s(evals, evecs, &g_r, alpha));
         let v = man.project(x, &s);
         man.transport(x, x_to, &v)
     }
@@ -321,7 +356,12 @@ fn faer_arrowhead_rfo(
 ) -> Option<Array1<f64>> {
     let n = g.len();
     let m = n + 1;
-    let alpha = alpha.max(0.0);
+    if !alpha.is_finite() {
+        return None;
+    }
+    // The augmented eigenproblem is even in alpha. A negative value is the
+    // same step as |alpha|; clamping it to zero builds a zero matrix.
+    let alpha = alpha.abs();
     let mut aug = faer::Mat::<f64>::zeros(m, m);
     let scale = alpha * alpha;
     for i in 0..n {
@@ -352,6 +392,9 @@ fn faer_arrowhead_rfo(
     .ok()?;
     let col = mode.min(n);
     let mut denom = vectors[(n, col)];
+    if !denom.is_finite() {
+        return None;
+    }
     if denom.abs() < AUGMENTED_DENOM_FLOOR {
         denom = if denom == 0.0 {
             AUGMENTED_DENOM_FLOOR
@@ -393,7 +436,7 @@ pub fn prfo_stepper(name: &str, order: usize) -> Option<PartitionedRationalFunct
 
 /// P-RFO displacement and its derivative with respect to alpha.
 ///
-/// Sella's order-1 stepper is Newton-safe: both partitions follow one
+/// Order-1 blocks are not `NEWTON_SAFE`: both partitions follow one
 /// extremal root of a diagonal augmented matrix. A partition of 50 or
 /// more solves that root from the arrowhead secular equation. A smaller
 /// partition uses the same Jacobi augmented eigenproblem as
@@ -407,7 +450,7 @@ pub(crate) fn prfo_step_and_derivative(
     alpha: f64,
 ) -> (Array1<f64>, Array1<f64>) {
     let n = g.len();
-    if n == 0 || evals.len() != n || evecs.nrows() != n || evecs.ncols() != n {
+    if bad_spectral_inputs(evals, evecs, g, Some(alpha)) {
         return (Array1::zeros(n), Array1::zeros(n));
     }
     let order = order.min(n);
@@ -424,6 +467,14 @@ pub(crate) fn prfo_step_and_derivative(
         let (smin, dsmin) = extremal_diagonal_rfo(&lmin, &gmin, false, alpha);
         accumulate(evecs, order, &smin, &mut s);
         accumulate(evecs, order, &dsmin, &mut dsda);
+    }
+    if s.iter().any(|value| !value.is_finite()) {
+        return (Array1::zeros(n), Array1::zeros(n));
+    }
+    for value in dsda.iter_mut() {
+        if !value.is_finite() {
+            *value = 0.0;
+        }
     }
     (s, dsda)
 }
@@ -458,7 +509,7 @@ fn extremal_diagonal_rfo(
     alpha: f64,
 ) -> (Array1<f64>, Array1<f64>) {
     let n = g.len();
-    if n == 0 || alpha == 0.0 || evals.len() != n {
+    if n == 0 || alpha == 0.0 || !alpha.is_finite() || evals.len() != n {
         return (Array1::zeros(n), Array1::zeros(n));
     }
     let step = if n >= 50 {
@@ -467,6 +518,9 @@ fn extremal_diagonal_rfo(
     } else {
         jacobi_rfo_step(evals, g, upper, alpha)
     };
+    if step.iter().any(|value| !value.is_finite()) {
+        return (Array1::zeros(n), Array1::zeros(n));
+    }
     let deriv = rfo_alpha_derivative(alpha, &step, g);
     (step, deriv)
 }
@@ -489,6 +543,9 @@ fn secular_rfo_step(
     alpha: f64,
 ) -> Option<Array1<f64>> {
     let n = g.len();
+    if n == 0 || !alpha.is_finite() || evals.len() != n {
+        return None;
+    }
     let alpha2 = alpha * alpha;
     let mut diagonal = vec![0.0; n];
     let mut coupling2 = vec![0.0; n];
@@ -497,19 +554,34 @@ fn secular_rfo_step(
     for i in 0..n {
         diagonal[i] = alpha2 * evals[i];
         coupling2[i] = alpha2 * g[i] * g[i];
+        if !diagonal[i].is_finite() || !coupling2[i].is_finite() {
+            return None;
+        }
         abs_diag = abs_diag.max(diagonal[i].abs());
         g_l1 += (alpha * g[i]).abs();
+        if !g_l1.is_finite() {
+            return None;
+        }
     }
     let scale = 1.0_f64.max(abs_diag).max(g_l1);
     let theta = secular_root(&diagonal, &coupling2, upper, scale)?;
     let root_scale = theta.abs().max(abs_diag).max(1.0);
+    if !theta.is_finite() || !root_scale.is_finite() {
+        return None;
+    }
     let mut step = Array1::zeros(n);
     for i in 0..n {
+        if g[i] == 0.0 {
+            continue;
+        }
         let gap = theta - diagonal[i];
-        if gap.abs() < 1e-6 * root_scale {
+        if !gap.is_finite() || gap.abs() < 1e-6 * root_scale {
             return None;
         }
         step[i] = alpha2 * g[i] / gap;
+    }
+    if step.iter().any(|value| !value.is_finite()) {
+        return None;
     }
     Some(step)
 }
@@ -576,90 +648,19 @@ fn secular_root(diagonal: &[f64], coupling2: &[f64], upper: bool, scale: f64) ->
     brentq(secular, inside, outside)
 }
 
-/// SciPy `brentq` on a sign-changing bracket. `xtol` matches Sella's secular solve.
-fn brentq<F: Fn(f64) -> f64>(f: F, mut a: f64, mut b: f64) -> Option<f64> {
-    let mut fa = f(a);
-    let mut fb = f(b);
-    if !fa.is_finite() || !fb.is_finite() || fa * fb > 0.0 {
-        return None;
-    }
-    let mut c = a;
-    let mut fc = fa;
-    let mut d = b - a;
-    let mut e = d;
-    let xtol = 5e-15;
-    for _ in 0..80 {
-        if fb * fc > 0.0 {
-            c = a;
-            fc = fa;
-            d = b - a;
-            e = d;
-        }
-        if fc.abs() < fb.abs() {
-            let (b0, fb0) = (b, fb);
-            a = b0;
-            b = c;
-            c = b0;
-            fa = fb0;
-            fb = fc;
-            fc = fb0;
-        }
-        let tol = 4.0 * f64::EPSILON * b.abs() + xtol;
-        let m = 0.5 * (c - b);
-        if m.abs() <= tol || fb == 0.0 {
-            return Some(b);
-        }
-        if e.abs() >= tol && fa.abs() > fb.abs() {
-            let s = fb / fa;
-            let (p, mut q) = if a == c {
-                (2.0 * m * s, 1.0 - s)
-            } else {
-                let q_ratio = fa / fc;
-                let r = fb / fc;
-                (
-                    s * (2.0 * m * q_ratio * (q_ratio - r) - (b - a) * (r - 1.0)),
-                    (q_ratio - 1.0) * (r - 1.0) * (s - 1.0),
-                )
-            };
-            let mut p = p;
-            if p > 0.0 {
-                q = -q;
-            } else {
-                p = -p;
-            }
-            if 2.0 * p < (3.0 * m * q - (tol * q).abs()).min((e * q).abs()) {
-                e = d;
-                d = p / q;
-            } else {
-                d = m;
-                e = m;
-            }
-        } else {
-            d = m;
-            e = m;
-        }
-        a = b;
-        fa = fb;
-        if d.abs() > tol {
-            b += d;
-        } else if m > 0.0 {
-            b += tol;
-        } else {
-            b -= tol;
-        }
-        fb = f(b);
-        if !fb.is_finite() {
-            return None;
-        }
-    }
-    Some(b)
+/// A root of `f` between `a` and `b`, where it changes sign, or `None` when 80
+/// steps after the two ends do not reach it. The tolerances are those of
+/// SciPy's `brentq` at the `xtol` of Sella's secular solve.
+fn brentq(f: impl Fn(f64) -> f64, a: f64, b: f64) -> Option<f64> {
+    let value = |x| Ok::<f64, std::convert::Infallible>(f(x));
+    rgmin::root::brent(value, a, b, 4.0 * f64::EPSILON, 5e-15, 82).ok()
 }
 
 /// `ds/dalpha` from `(H - mu I) s = -g` with `mu = g·s / alpha^2`.
 fn rfo_alpha_derivative(alpha: f64, step: &Array1<f64>, g: &Array1<f64>) -> Array1<f64> {
     let n = step.len().min(g.len());
     let mut deriv = Array1::zeros(n);
-    if alpha == 0.0 {
+    if alpha == 0.0 || step.len() != g.len() {
         return deriv;
     }
     let mut projection = 0.0;
@@ -670,7 +671,20 @@ fn rfo_alpha_derivative(alpha: f64, step: &Array1<f64>, g: &Array1<f64>) -> Arra
     }
     let alpha2 = alpha * alpha;
     let denom = alpha2 + length_sq;
-    if !denom.is_finite() || denom.abs() < 1e-30 || alpha2 < 1e-30 {
+    if !denom.is_finite() {
+        return deriv;
+    }
+    if alpha2 < 1e-30 || denom.abs() < 1e-30 {
+        // s is linear in alpha near the origin: ds/dalpha = s/alpha.
+        let inv = 1.0 / alpha;
+        if inv.is_finite() {
+            for i in 0..n {
+                let slope = step[i] * inv;
+                if slope.is_finite() {
+                    deriv[i] = slope;
+                }
+            }
+        }
         return deriv;
     }
     let mu = projection / alpha2;
@@ -680,7 +694,10 @@ fn rfo_alpha_derivative(alpha: f64, step: &Array1<f64>, g: &Array1<f64>) -> Arra
     }
     for i in 0..n {
         if g[i] != 0.0 {
-            deriv[i] = -step[i] * step[i] * dmu / g[i];
+            let slope = -step[i] * step[i] * dmu / g[i];
+            if slope.is_finite() {
+                deriv[i] = slope;
+            }
         }
     }
     deriv

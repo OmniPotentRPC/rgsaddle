@@ -7,7 +7,7 @@ Each such step costs one more force evaluation.
 The initial delay holds the time step for 20 steps, where algorithm 2 holds it for 19, because 19 would also move the delay before the step grows.
 The default schedule keeps the ceiling of 2.5 times the opening step from rgmin 1.4.0, which is not a value from Bitzek et al.
 A band on the trust-region stepper takes no schedule other than ~FireVariant::Rgmin~.
-The C codes are ~RGSADDLE_FIRE_RGMIN~ and ~RGSADDLE_FIRE_GUENOLE2020~ (ABI minor 78).
+The C codes are ~RGSADDLE_FIRE_RGMIN~ and ~RGSADDLE_FIRE_GUENOLE2020~ (ABI minor 79).
 Python ~Band~ and ~MinMode~ take ~fire_variant~ (~rgmin~ or ~guenole2020~).
 ~MinMode~ also takes ~method~ (~lbfgs~ by default, or ~fire~), which is what makes ~fire_variant~ reach a FIRE solver.
 On the double-well band in ~tests/fire_variant.rs~ (9 images, force tolerance 1e-3, maximum move 0.1, climbing always on, saddle check off, refinement off) the default schedule took 43 steps and 352 image rows and ~Guenole2020~ took 32 steps and 380 rows.

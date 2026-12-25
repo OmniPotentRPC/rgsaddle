@@ -63,7 +63,7 @@ pub struct RgsaddleDescriptorSpec {
 }
 
 /// Wire configuration for [`rgsaddle_descriptor_band_create`] (and
-/// `rgsaddle_descriptor_band_create_from_ini` under the `descriptor` feature).
+/// `rgsaddle_descriptor_band_create_from_capnp` under the `descriptor` feature).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RgsaddleDescriptorBandConfig {
@@ -232,9 +232,14 @@ impl BandSurface for CCallbackSurface {
                 "descriptor band atom count exceeds i64".into(),
             ));
         };
+        let Some(g_len) = n_img.checked_mul(n_dof) else {
+            return Err(SaddleError::Shape(
+                "descriptor band gradient length overflow".into(),
+            ));
+        };
         let flat: Vec<f64> = positions.iter().copied().collect();
         let mut e_buf = vec![0.0; n_img];
-        let mut g_buf = vec![0.0; n_img * n_dof];
+        let mut g_buf = vec![0.0; g_len];
         let rc = (self.fun)(
             self.user,
             n_img_i64,
@@ -410,7 +415,7 @@ pub unsafe extern "C" fn rgsaddle_descriptor_band_create(
 }
 
 /// Create a Riemannian descriptor-space NEB session from a framed binary Cap'n Proto
-/// `DescriptorPlanConfig` message (`rgdesc.capnp`).
+/// `RgDescConfig` message (`descriptor.capnp` of rgconf).
 ///
 /// # Safety
 ///

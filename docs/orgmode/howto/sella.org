@@ -2,7 +2,7 @@
 #+OPTIONS: toc:nil num:nil
 
 #+begin_export rst
-:cite:`goswamiGaussianProcessSaddle2025,hermesSellaOpensourceAutomationfriendly2022,bakerAlgorithmLocationTransition1986,banerjeeSearchStationaryPoints1985,besaluRestrictedStepRfo1998,bofillUpdatedHessian1994,simonsWalkingPotentialSurfaces1990,nicholsWalkingPotentialSurfaces1990,bussiCanonicalSampling2007`
+:cite:`goswamiGaussianProcessSaddle2025,hermesSellaOpensourceAutomationfriendly2022,bakerAlgorithmLocationTransition1986,banerjeeSearchStationaryPoints1985,besaluRestrictedStepRfo1998,bofillUpdatedHessian1994,simonsWalkingPotentialSurfaces1990,nicholsWalkingPotentialSurfaces1990,bussiCanonicalSampling2007,byrdLimitedMemoryAlgorithm1995,moralesRemarkAlgorithm7782011`
 #+end_export
 
 ~SellaMinSession~ uses order-zero quasi-Newton steps. ~SellaSaddleSession~ partitions a rational function optimization (RFO) step into uphill and downhill subspaces. Both retain a Hessian model and a trust radius, and expose one outer step at a time.
@@ -128,7 +128,7 @@ A block of 128 or fewer stays on cyclic Jacobi.
 
 ~SamdSession::new~ uses Euclidean dynamics. ~on~ and ~with_chart~ retain a geometry for every step; ~step_on~ selects a geometry for one step. The velocity-Verlet displacement, transported velocity and stochastic rescaling remain in its tangent space.
 
-~force_match_hessian~ fits pair contributions from Buckingham, Morse, Lennard-Jones and harmonic bond terms. ~EigenDevice::Dlpk~ observes the size, disable and allocation-failure policy. The available eigensolver, QR and projection implementations use the host fallback; selecting that policy does not imply GPU acceleration.
+~force_match_hessian~ fits pair contributions from Buckingham, Morse, Lennard-Jones and harmonic bond terms. ~force_match~ takes the pair terms from its options and fits their nonlinear parameters inside fixed bounds with the L-BFGS-B of rgmin, at the memory and stops Sella passes to SciPy: Byrd, Lu, Nocedal, and Zhu, SIAM J. Sci. Comput. 16, 1190 (1995), doi:10.1137/0916069 @@rst::cite:`byrdLimitedMemoryAlgorithm1995`@@, with the subspace projection of Morales and Nocedal, ACM Trans. Math. Softw. 38, 1 (2011), doi:10.1145/2049662.2049669 @@rst::cite:`moralesRemarkAlgorithm7782011`@@. ~EigenDevice::Dlpk~ observes the size, disable and allocation-failure policy. The available eigensolver, QR and projection implementations use the host fallback; selecting that policy does not imply GPU acceleration.
 
 * Take the Ritz pairs from the symmetrized products
 

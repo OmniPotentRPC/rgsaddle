@@ -3,8 +3,8 @@
 
 * Cargo feature
 
-=lammps= is opt-in and enables =ohtst=. It adds the pinned
-=rgpot-core= profile dependency. =liblammpc= and =liblammps= are runtime
+=lammps= is opt-in. It adds the pinned =rgpot-core= profile
+dependency. =liblammpc= and =liblammps= are runtime
 shared libraries and are not needed by default builds.
 
 * Public types

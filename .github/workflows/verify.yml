@@ -87,12 +87,10 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$HOME/.local/bin:$PATH"
-          # sym_eigh is a cyclic Jacobi, O(n^3) per sweep, and the dev
-          # profile does not optimize this crate. One dimension-300
-          # bench call then takes about three minutes. The previous
-          # step copied the binary and timed that call sixteen times.
-          # The printed ratio was not asserted. Optimize this package
-          # only. validation/golden/index1_abi.json is the check.
+          # The dev profile does not optimize this crate, and the probe
+          # then takes about twenty times as long. Optimize this package
+          # only. The bytes are the same at both levels, and
+          # validation/golden/index1_abi.json is the check.
           cargo build --features capi --config 'profile.dev.package.rgsaddle.opt-level=3'
           gcc -I include validation/index1_probe.c -L target/debug -lrgsaddle -lm -Wl,-rpath,"$PWD/target/debug" -o "$RUNNER_TEMP/index1_probe"
           mkdir -p "$RUNNER_TEMP/index1_out"
@@ -147,7 +145,7 @@ jobs:
           # and panics if that call is reached with the feature off.
           # The harnesses return on a null pointer or a non-positive
           # length before `from_raw_parts`, so they do not reach a Sella
-          # session or the connect and SQNM spectra.
+          # session or the spectrum of connect.
           # `--ignore-global-asm` is not used.
           timeout 600 cargo kani --no-default-features --features capi --output-format terse "${args[@]}"
 
@@ -225,5 +223,6 @@ jobs:
         run: cargo clippy --features capi,verify --all-targets -- -D warnings
       - name: Build the C ABI library
         run: cargo build --features capi,verify
+      - uses: ./.github/actions/rgflux
       - name: Test
         run: cargo test --features capi,verify

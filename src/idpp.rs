@@ -99,18 +99,7 @@ pub fn initialize_path(
         PathInitializer::Idpp(config) => idpp_path(reactant, product, n_images, cell, config),
         PathInitializer::Sidpp(config) => sidpp_path(reactant, product, n_images, cell, config),
         PathInitializer::SidppAlternating(config) => {
-            if config.inverse_distance {
-                sidpp_alternating_inverse_distance_path(
-                    reactant,
-                    product,
-                    n_images,
-                    cell,
-                    &[],
-                    config,
-                )
-            } else {
-                sidpp_alternating_path(reactant, product, n_images, cell, &[], config)
-            }
+            sidpp_alternating_path(reactant, product, n_images, cell, &[], config)
         }
         PathInitializer::Trics(config) => {
             if cell.is_some() {
@@ -127,10 +116,27 @@ pub fn initialize_path(
     }
 }
 
-/// Per-image stop for [`idpp_path`].
+/// Distance whose inverse fourth power weighs a pair in the objective of
+/// [`idpp_path`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IdppWeight {
+    /// The current distance, `1 / r_ab^4`, as Smidstrup, Pedersen,
+    /// Stokbro, and Jonsson write it. The weight grows without bound as
+    /// two atoms meet and keeps them apart.
+    #[default]
+    Current,
+    /// The interpolated distance, `1 / d_ab^4`. The weight does not
+    /// change while an image relaxes and stays finite where two atoms
+    /// meet.
+    Interpolated,
+}
+
+/// Per-image objective and stop for [`idpp_path`].
 ///
 /// The defaults are 5000 L-BFGS steps, a gradient L2 norm of `1e-3`,
-/// a per-atom step cap of `0.1`, and 20 L-BFGS pairs.
+/// a per-atom step cap of `0.1`, 20 L-BFGS pairs, and
+/// [`IdppWeight::Current`].
 ///
 /// Non-exhaustive: start from [`IdppConfig::default`] and chain the
 /// `with_*` setters.
@@ -147,6 +153,8 @@ pub struct IdppConfig {
     pub max_move: f64,
     /// Number of vector pairs a limited-memory stepper stores; at least 1. Default 20.
     pub memory: usize,
+    /// Distance that weighs a pair. Default [`IdppWeight::Current`].
+    pub weight: IdppWeight,
 }
 
 with_setters!(IdppConfig {
@@ -154,6 +162,7 @@ with_setters!(IdppConfig {
     with_grad_tol => grad_tol: val f64,
     with_max_move => max_move: val f64,
     with_memory => memory: val usize,
+    with_weight => weight: val IdppWeight,
 });
 
 impl Default for IdppConfig {
@@ -163,6 +172,7 @@ impl Default for IdppConfig {
             grad_tol: 1e-3,
             max_move: 0.1,
             memory: 20,
+            weight: IdppWeight::Current,
         }
     }
 }
@@ -280,7 +290,8 @@ pub fn linear_path_image(
 ///
 /// where `r_ab` is the current minimum-image distance and `d_ab` is
 /// `(1 - xi) r_ab(reactant) + xi r_ab(product)`. A pair closer than
-/// `1e-4` is held at that floor so the weight stays finite. The
+/// `1e-4` is held at that floor so the weight stays finite.
+/// [`IdppWeight::Interpolated`] divides by `d_ab^4` instead. The
 /// endpoints are copied through. The minimizer is L-BFGS. A step that
 /// hits the iteration cap is kept. A frozen atom mask is [`idpp_path_fixed`].
 ///
@@ -547,7 +558,12 @@ impl GrowBand {
         // Eq. 2 carries no 1/2, so the objective is twice the one that
         // idpp_value_grad minimizes.
         for (image, target) in images.iter().zip(&self.targets) {
-            let (value, grad) = idpp_value_grad(image.view(), target.view(), self.cell.as_ref())?;
+            let (value, grad) = idpp_value_grad(
+                image.view(),
+                target.view(),
+                self.cell.as_ref(),
+                IdppWeight::Current,
+            )?;
             values.push(2.0 * value);
             grads.push(grad * 2.0);
         }
@@ -745,6 +761,7 @@ fn idpp_value_grad(
     pos: ArrayView1<f64>,
     target: ArrayView2<f64>,
     cell: Option<&ImageCell>,
+    weight: IdppWeight,
 ) -> Result<(f64, Array1<f64>), SaddleError> {
     let n = pos.len() / 3;
     let mut energy = 0.0;
@@ -758,24 +775,35 @@ fn idpp_value_grad(
             if let Some(cell) = cell {
                 mic::wrap_difference_image(cell, &mut diff);
             }
-            let mut r = diff.dot(&diff).sqrt();
-            if !r.is_finite() {
+            let r2 = diff.dot(&diff);
+            if !r2.is_finite() {
                 return Err(SaddleError::NonFinite("IDPP pair distance"));
             }
-            if r < R_FLOOR {
-                r = R_FLOOR;
-            }
+            let r = r2.sqrt();
+            let current = weight == IdppWeight::Current;
+            let r_w = if current { r } else { target[(i, j)] }.max(R_FLOOR);
             let delta = r - target[(i, j)];
-            let r2 = r * r;
-            let r4 = r2 * r2;
+            let rw2 = r_w * r_w;
+            let r4 = rw2 * rw2;
             energy += 0.5 * delta * delta / r4;
-            // dS/dr = delta * (1 - 2 delta / r) / r^4
-            let d_s_dr = (delta * (1.0 - 2.0 * delta / r)) / r4;
-            let scale = d_s_dr / r;
-            for c in 0..3 {
-                let g = scale * diff[c];
-                grad[3 * i + c] += g;
-                grad[3 * j + c] -= g;
+            // This is dS/dr where the weight follows r. Below the floor
+            // only the weight is clamped, and a weight on the target is
+            // a constant.
+            let d_s_dr = if current && r >= R_FLOOR {
+                delta * (1.0 - 2.0 * delta / r) / r4
+            } else {
+                delta / r4
+            };
+            let radial = if r > 0.0 { d_s_dr / r } else { f64::NAN };
+            if r > 0.0 && radial.is_finite() {
+                for c in 0..3 {
+                    let g = radial * diff[c];
+                    grad[3 * i + c] += g;
+                    grad[3 * j + c] -= g;
+                }
+            } else if d_s_dr.is_finite() && d_s_dr != 0.0 {
+                grad[3 * i] += d_s_dr;
+                grad[3 * j] -= d_s_dr;
             }
         }
     }
@@ -793,23 +821,24 @@ fn relax_image(
     fixed: &[bool],
     held: ArrayView1<f64>,
 ) -> Result<(), SaddleError> {
-    use rgmin::{Accept, Control, Method, Solver};
+    use rgmin::{Control, Method, Solver};
 
     let dim = image.len();
     let target = target.to_owned();
     let cell = cell.copied();
+    let weight = config.weight;
     let fixed_owned = fixed.to_vec();
     let held_owned = held.to_owned();
     let eval = move |y: ArrayView1<f64>| {
         if fixed_owned.is_empty() {
-            return match idpp_value_grad(y, target.view(), cell.as_ref()) {
+            return match idpp_value_grad(y, target.view(), cell.as_ref(), weight) {
                 Ok(pair) => pair,
                 Err(_) => (f64::NAN, Array1::from_elem(y.len(), f64::NAN)),
             };
         }
         let mut pinned = y.to_owned();
         restore_fixed(&mut pinned, held_owned.view(), &fixed_owned);
-        match idpp_value_grad(pinned.view(), target.view(), cell.as_ref()) {
+        match idpp_value_grad(pinned.view(), target.view(), cell.as_ref(), weight) {
             Ok((energy, mut grad)) => {
                 zero_fixed_components(&fixed_owned, &mut grad);
                 (energy, grad)
@@ -827,7 +856,6 @@ fn relax_image(
         dim,
     );
     solver.set_atom_maxmove(config.max_move);
-    solver.set_accept(Accept::Energy);
     if !fixed.is_empty() {
         restore_fixed(image, held, fixed);
     }
@@ -1624,11 +1652,13 @@ fn band_force(
     for i in 1..n - 1 {
         let xi = i as f64 / last;
         let target = pair_target(d_init, d_final, xi, inverse);
-        let (value, grad) = idpp_value_grad(path.row(i), target.view(), cell)?;
+        let (value, grad) = idpp_value_grad(path.row(i), target.view(), cell, IdppWeight::Current)?;
         energy += value;
         let dist_next = l2(mic_diff(path.row(i + 1), path.row(i), cell).view());
         let dist_prev = l2(mic_diff(path.row(i), path.row(i - 1), cell).view());
-        let tangent = unit(&mic_diff(path.row(i + 1), path.row(i - 1), cell));
+        let forward = &mic_diff(path.row(i), path.row(i - 1), cell)
+            + &mic_diff(path.row(i + 1), path.row(i), cell);
+        let tangent = unit(&forward);
         let mut force = -grad;
         let parallel = force.dot(&tangent);
         force.scaled_add(-parallel, &tangent);
@@ -1726,16 +1756,36 @@ mod tests {
         let cell = ImageCell::Full(Cell::ortho(6.0, 6.0, 6.0).unwrap());
         let mut target = distance_matrix(pos.view(), Some(&cell)).unwrap();
         target *= 1.4;
-        let (_e, grad) = idpp_value_grad(pos.view(), target.view(), Some(&cell)).unwrap();
         let eps = 1e-6;
-        for k in 0..pos.len() {
-            let mut plus = pos.clone();
-            let mut minus = pos.clone();
-            plus[k] += eps;
-            minus[k] -= eps;
-            let (ep, _) = idpp_value_grad(plus.view(), target.view(), Some(&cell)).unwrap();
-            let (em, _) = idpp_value_grad(minus.view(), target.view(), Some(&cell)).unwrap();
-            assert_abs_diff_eq!(grad[k], (ep - em) / (2.0 * eps), epsilon = 1e-6);
+        for weight in [IdppWeight::Current, IdppWeight::Interpolated] {
+            let at = |x: &Array1<f64>| {
+                idpp_value_grad(x.view(), target.view(), Some(&cell), weight).unwrap()
+            };
+            let (_e, grad) = at(&pos);
+            for k in 0..pos.len() {
+                let mut plus = pos.clone();
+                let mut minus = pos.clone();
+                plus[k] += eps;
+                minus[k] -= eps;
+                let slope = (at(&plus).0 - at(&minus).0) / (2.0 * eps);
+                assert_abs_diff_eq!(grad[k], slope, epsilon = 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn a_pair_is_weighed_by_the_chosen_distance() {
+        // Distance 1 against a target of 2. The slope dS/dr is
+        // delta (1 - 2 delta / r) / r^4 = -3 or delta / d^4 = -1/16.
+        let pos = array![0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let target = array![[0.0, 2.0], [2.0, 0.0]];
+        for (weight, value, slope) in [
+            (IdppWeight::Current, 0.5, -3.0),
+            (IdppWeight::Interpolated, 1.0 / 32.0, -1.0 / 16.0),
+        ] {
+            let (s, grad) = idpp_value_grad(pos.view(), target.view(), None, weight).unwrap();
+            assert_eq!(s, value);
+            assert_eq!(grad, array![-slope, 0.0, 0.0, slope, 0.0, 0.0]);
         }
     }
 

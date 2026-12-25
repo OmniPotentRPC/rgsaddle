@@ -5,6 +5,108 @@ All notable changes to rgsaddle since 0.3.2 are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0] - 2026-12-24
+
+### Changed
+
+- `Rotation::gradient` solves its quaternion matrix once. It solved the same matrix again for each Cartesian component.
+- The crate needs `rgmin` 2.2.1 and `rgsafemath-core` 0.12. A walk can differ in the last digits from one with `rgmin` 2.0, because the small matrices of the rational-function steps are solved by another iteration since 2.1. The eigenpairs of the tridiagonal matrix of a Lanczos estimate have the same digits on every host since 2.2.1.
+- The mode of a Lanczos estimate has no negative component along the direction it started from. Its sign was arbitrary, and the error of a forward difference changes its sign with the mode, so a search with `FiniteDifference::Forward` can take other steps. The tridiagonal matrix of the estimate is solved with `rgmin`, and a solve that does not converge is an error.
+- The expected improvement of the direction cover takes its Cholesky factor and the normal distribution from `rgsafemath-core`. The score of a suggestion can differ in its last digits.
+- `spd_logdet` takes the factor of a matrix with fewer than 32 rows from `rgsafemath-core`, and its result can differ in the last digits. Which matrices it refuses is the same, and so is every result from 32 rows on.
+- `spline::simpson_rule` takes its weights from `rgsafemath-core`, which rounds each of them once. They are NaN when there is no pair of intervals or the length of the interval is not finite.
+
+### Fixed
+
+- `connect` returns an error when the Hessian of a saddle is not finite or its spectrum does not converge, and it runs without the `faer` feature. A Hessian that is not finite was read as one without a negative curvature, and the other two cases were a panic.
+- `kabsch_rotation` and `kabsch_rmsd` turn an almost straight chain back about its axis. With a bend `b` in a chain of length `l` the turn was open by up to `EPSILON (l / b)^2`, because the quaternion matrix is rounded at the square of the coordinates. The neighbour fit of a free band, the alignment in `connect` and the structure distance of the ART search use this rotation.
+- `nichols::sym_eigh` returns the spectrum of a Hessian in any unit, and the index-1 and P-RFO steps on top of it need less time from 15 coordinates on. It was a Jacobi iteration that stopped at couplings below 1e-15 whatever the size of the diagonal, so a Hessian with entries below that came back as it was, and that ended after 64 sweeps without a check that they were enough. The spectrum comes from faer. The steps change by rounding, and with 300 coordinates the spectrum takes about a twentieth of the time.
+- A search for neighbours leaves the allocator of the program alone. On glibc the first one switched off memory mappings and the return of freed memory for the whole process, so a program that called this crate kept the memory it freed. The crate needs `linkcell` 0.8.9 and `minimage` 0.3.6.
+- The descriptor band returns the error when the rigid fit of two neighbouring images fails. It went on with the plain difference of the images, which depends on the turn between them.
+
+## [3.1.0] - 2026-12-24
+
+### Added
+
+- `HessianSource` says where a lowest mode and a count of negative curvatures came from: second derivatives of the surface, or differences of gradients with their formula and displacement. `EdgeRequest::with_saddle_hessian` names it for a saddle that carries both, and `edge` uses them as they are. `EdgeRecord` has it for the saddle and both ends in `saddle_hessian` and `end_hessians`, which `EdgeRecord::with_hessians` sets for stages that the caller ran, and `EDGE_FORMAT` is 2.
+
+### Documentation
+
+- The header `rgsaddle.h` and the C interface page say that no C++ exception, `longjmp` or Rust panic may leave a callback, and how a host keeps an exception until the call has returned.
+- The how-to of the descriptor band has a table of two reactions of the Baker set on GFN2-xTB. It gives the surface calls, the barrier and the index of the saddle for the descriptor band and for the climbing-image band. `bench/descriptor-band/baker_gfn2.py` prints its rows.
+- The text of `IdppWeight::Interpolated` gives the weight of a pair by its formula, `1 / d_ab^4` with the interpolated distance `d_ab`, and no longer names the linear synchronous transit as its source.
+- The text of `geodesic` names the step cap where it says how many steps a flat path takes to the straight line. One step reaches the line when the distance in the staging variables is at most twice `GeodesicConfig::max_move`, and a longer way takes the distance divided by that, rounded up.
+
+### Developer
+
+- The Python suite runs the descriptor band on nine atoms with GFN2-xTB, the addition of N2O to ethylene. The band and the climbing-image band of `rgsaddle.Band` start from the same path, and a dimer search from each climbing image has to end at the same first-order saddle. The extra `test-xtb` installs tblite, and the test is skipped without it.
+
+### Fixed
+
+- `edge` counts the negative curvatures of both ends after their relaxation. An end that has one is no minimum: its role is `EndRole::NegativeCurvature`, it has no barrier, and the edge is not joined. A path along a symmetric ridge could end on a saddle, and a relaxation could stop where it started, and both passed for minima. A mode and a count that the saddle of the request carries are computed again unless the request names their source, because a wrong count joined two points that no first-order saddle separates. The force that a loose relaxation leaves gives the turns of a free structure a curvature, and one that a turn explains is not counted.
+- The `arc` of an `IrcReport`, `curvature` in the C report of `rgsaddle_irc_step`, is the length of the path through the accepted points. A step of `IrcKind::SellaSphere` added its radius also when its trial was refused and the point stayed, and when it ended inside its sphere, so the arc was longer than the path. A `IrcKind::Morokuma` branch that returns to the point before takes the length of that step off again. A step may end inside its sphere from an arc of eight radii on, so a branch with refused trials can take other steps now.
+- The edit link on each manual page opens its Org source. Generated reference pages without an Org chapter omit the link.
+- The energy-weighted springs take `E_max` from every image of the band, as Eq. (6) of Henkelman, Uberuaga and Jonsson, J. Chem. Phys. 113, 9901 (2000), <doi:10.1063/1.1329672>, defines it. Before, only the interior images counted. This changes the constants of a band whose highest image is an end image and lies above `E_ref`: with `EnergyReference::LowerEndpoint`, or with ends carried by `EnergyEnds::Path`. With the default reference, the higher end of the band itself, the constants stay the same.
+- The saddle-index check measures a curvature again with a central difference when it decides the count and the error of the forward difference could change its side of `negative_tol`. Cubic terms could turn a flat mode negative or a shallow negative one positive, so a flat point could pass for an index-1 saddle, and `edge` joined two minima through it. Every negative curvature and the first one that is not negative decide the count. Each that is in doubt takes two gradients more, which `evaluations` contains. A check whose `max_actions` run out before that has `converged` false.
+
+## [3.0.0] - 2026-12-23
+
+### Breaking
+
+- The crate builds on `rgmin` 2, `rgsafemath-core` 0.11, `linkcell` 0.8, `minimage` 0.3, `readcon-core` 0.27, `readcon-db` 0.4, `rgdesc-core` and `rgdesc-conf` 0.4, `rgconf` 0.6 to 0.8 and `rgpot-core` 3.8. A Rust crate that passes types of one of them to this crate, or takes them from it, needs the same version. CON files are still written at format version 3, although `readcon-core` 0.27 writes version 4 by itself.
+
+### Security
+
+- The lock file, which the wheels are built from, names `serde_json` 1.0.157, `url` 2.5.9 and `zstd` 0.13.6; the versions before them have security advisories.
+
+### Removed
+
+- `librgsaddle` no longer exports the 34 `minimage_*` functions of the `minimage` crate, which no header of this package declares. A program that calls them links `libminimage`.
+- The `ohtst` cargo feature and the module `hyperplane_ti` with its root exports left for `rgflux`, which owns rates and free energies. `rgflux::ohtst` has `ThermodynamicIntegrationConfig`, `ThermodynamicIntegrationNode`, `ThermodynamicIntegrationEstimate`, `thermodynamic_integration` and `restricted_thermodynamic_integration` with the same defaults and results. `THERMODYNAMIC_DERIVATIVE` stays, now in `projector`, and `spline::simpson_rule` needs no feature. The `capi` feature no longer compiles its own copies of the PAFI, OH-TST and Bennett-Chandler methods.
+
+### Added
+
+- `IdppConfig::weight` selects the distance that weighs a pair of an IDPP image: `IdppWeight::Current`, the default and the objective of Smidstrup et al., or `IdppWeight::Interpolated`, the pair term of the linear synchronous transit of Halgren and Lipscomb.
+- `edge` takes a saddle, or two minima between which `connect` finds one, and returns one `EdgeRecord`. The record holds the stationary points, both barriers, the reaction path, what each end is, and the surface evaluations of each stage. `EdgeRequest::with_masses` makes the path the steepest descent in mass-weighted coordinates. `edge_with_quench` takes the relaxation of the ends as a function, and `EdgeRecord::new` builds the record of stages that the caller ran itself. A stage that stops with an error leaves a record that names the stage, the side, the step and the error.
+- The band in descriptor space has a C++ class, `rgsaddle::DescriptorBand` in `rgsaddle/session.hpp`, and a Fortran module of its own, `rgsaddle_descriptor`. A program that uses the Fortran module links against a library built with the features `capi` and `descriptor`; programs on the module `rgsaddle` still need `capi` alone.
+
+### Changed
+
+- `cargo cinstall` installs the shared library as `librgsaddle.so.3`, because cargo-c names it after the major version of the crate. The C ABI stays at major 2 and minor 78, so a program linked with `librgsaddle.so.2` only has to be linked again.
+- `connect` takes its stabilized quasi-Newton steps from `rgmin::Sqnm` instead of a private copy. The two agree to 1e-10 of the step length on 67212 steps, and a quench needs the same number of surface calls. On a surface without curvature the copy returned a step that was not a number; `rgmin::Sqnm` lengthens the step there. `connect` refuses an `alpha0` that is not positive and finite, an `nhistx` of zero and a negative `minimize_maxrise` before its first surface call.
+- `sphere_cover` and the cover of `DirectionCover` relax with the Riemannian L-BFGS of rgmin instead of Gauss-Seidel sweeps. The directions that belong to a seed change; the closest pair and the covering radius of a set stay the same within the spread between seeds, and a set of 64 points needs a tenth of the pair evaluations. `cover_sweeps` keeps its name and counts iterations.
+- The PAFI, OH-TST and lambda-integration calls of the C interface run in the `rgflux` library (ABI minor 78). `rgsaddle_pafi_*`, `rgsaddle_ohtst_*` and `rgsaddle_hyperplane_*` keep their names, layouts and results, and so do the Fortran handles `pafi_handle` and `ohtst_handle` and the Python function `hyperplane_thermodynamic_integration`. The first of these calls loads the file that the environment variable `RGFLUX_LIBRARY` names, or `librgflux` from the search path of the loader. Without a library the create calls return NULL and the other calls return `RGSADDLE_INVALID_PARAMETER`, `rgsaddle_last_error()` says which file was tried and why it was refused, and the Python function raises `RuntimeError` with that text. `RGSADDLE_RGFLUX_REPORT=1` prints the loaded library and its version on the standard error.
+
+### Fixed
+
+- `connect` without a `path_initializer` starts from `idpp_path` with `IdppWeight::Interpolated`. The private steepest descent it had before took at most 80 steps of a fixed length and left the images away from the minimum of their pair objective. Over 1530 searches between perturbed 38-atom Lennard-Jones minima the surface calls fall from 503 ± 6 to 464 ± 6 and the mean saddle energy stays the same within its error. A single search can end at another index-1 saddle.
+- `force_match` fits the nonlinear parameters of its pair terms with the L-BFGS-B of rgmin, at the memory and stops Sella passes to SciPy. The projected L-BFGS it had before could end above the minimum: of 640 random fits it left 68 at a larger residual than SciPy does, one of them at 33.1 instead of 21.0, and the new fit leaves 30. The fitted parameters and the seed Hessian change in those cases.
+- `geodesic_path` and `geodesic_interpolate` converge, and their images end evenly spaced. All interior images move together to the least path energy, by L-BFGS with a strong Wolfe line search in the staging variables of the chain, so every accepted step lowers the energy. The earlier sweeps minimized the length over one image at a time with steps that no energy test guarded: passes could lengthen the path, images could run together, and with default settings a straight path of 32 images on a flat chart ended 0.69 longer than its length of 5. The fields of `GeodesicConfig` and `rgsaddle_geodesic_config_t` and their defaults stay. `grad_tol` now bounds the gradient of the path energy, `max_move` bounds the displacement of one image, and `max_iterations` counts steps that move all interior images.
+- A sphere step of `IrcSession` whose trial is refused restores the stored point. It subtracted the trial step before, which can miss the point by one rounding, so the reported energy belonged to a slightly different point.
+- Every angle between two vectors comes from `rgsafemath_core::angle_rad` or `acute_angle_rad`, twice the arctangent of the half chords between the unit vectors. The value and the derivative of a TRIC angle keep their digits near a straight and a folded bend, where the arccosine of the scaled dot product was off by 1.2e-9 rad at a distance of 1e-7 and lost the whole angle at 1e-9. The gradient of an angle constraint keeps them too. It refuses a bend whose sine is under 1.5e-8, because fewer than half of the digits of its direction are left there.
+- The conjugate-gradient translation of a minimum-mode search measures the length of its next step at any distance from the saddle. It fell back to the inverse curvature of the mode as soon as the product of a move and its change of gradient was below 1e-12 in the units of the caller.
+- The trust-region band (`RtrConfig`, `RGSADDLE_METHOD_RTR`) gets on where the redistribution at equal arc length runs against the perpendicular force. The radius shortens the increment of a step but not the redistribution, so on an unevenly spaced band every trial could be rejected until the radius was zero, and the session went on reporting a running band. Once the radius is under `fd_step`, a step takes the share of the redistribution with the largest model decrease. A band without a perpendicular force takes the redistribution alone, where it used to stay unevenly spaced. A radius under the spacing of the coordinates is `SaddleError::Stalled` (`RGSADDLE_STALLED`). The step after a rejection finds all products and the rejected trial again, so no band reaches the surface twice.
+
+## [2.1.0] - 2026-12-22
+
+### Documentation
+
+- The descriptor band how-to documents `descriptor_ocineb`, the off-path climbing image in descriptor space. It gives the defaults and domains of `DescriptorOcinebConfig`, the hand-off and hand-back thresholds of `DescriptorOcinebSession`, the fields of `DescriptorOcinebReport`, and the errors.
+
+### Changed
+
+- Upgrade `rgsafemath-core` to `0.10.1` across dimer, OCI-NEB, AutoNEB, IRC, Sella, OH-TST, NPT, force-matching, and descriptor-band kernels using Blue-scaled norms, Kahan angles, compensated reductions, and overflow-safe projections.
+
+### Fixed
+
+- Return `SaddleError::NonFinite` on overflowing Sella internal projections and NPT barostat couplings, preserve `report.saddle_index` on higher-index saddle escape steps, and refresh bit-exact trajectory pins for `rgsafemath-core` 0.10.1.
+- `rgsaddle_indexk_create` returns NULL when `dr` or `max_move` is not finite and positive, or when `rotation_tol`, `force_tol` or `residual_tol` is negative or not finite. It accepted such values before.
+- `StrainResponse::barrier` no longer trusts a strain or a barrier that is not finite. A NaN or infinite strain is `SearchReason::Radius`, and a barrier that overflows to plus infinity or NaN is `SearchReason::Quadratic` with an infinite error estimate. Both were `Trust::Linear`.
+- `StrainResponse::rate_hz` returns `SaddleError::NonFinite` when the Arrhenius rate overflows.
+- `StrainResponse::refine` caches the explicit barrier under the unrotated image, which is the saddle it deforms, and refuses a response without that image. It cached the barrier under the lowest image of the strain before.
+- `GrowingStringSession::run` returns `SaddleError::Invalid` when `max_steps` is zero or not above the steps already taken. It took one step past the limit before.
+- A negative `fmax` or `scale_fmax` of `DynamicNeb` is refused with `SaddleError::Invalid`. A negative `fmax` froze no image, and a negative `scale_fmax` lowered the threshold of the images far from the highest one.
+
 ## [2.0.0] - 2026-12-20
 
 ### Breaking

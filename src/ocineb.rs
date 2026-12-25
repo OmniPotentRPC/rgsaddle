@@ -182,9 +182,35 @@ pub struct OcinebReport {
 /// trigger, `absolute` the absolute trigger and `force_tol` the band tolerance, all
 /// forces in eV/Angstrom. The result is in eV/Angstrom.
 pub fn initial_threshold(baseline: f64, factor: f64, absolute: f64, force_tol: f64) -> f64 {
-    let relative = baseline * factor;
+    let basic_ok =
+        absolute.is_finite() && absolute >= 0.0 && force_tol.is_finite() && force_tol >= 0.0;
+    if !basic_ok {
+        return f64::NAN;
+    }
+    if factor == f64::INFINITY {
+        return if baseline.is_finite() && baseline >= 0.0 {
+            f64::INFINITY
+        } else {
+            f64::NAN
+        };
+    }
+    let ok = factor.is_finite()
+        && factor >= 0.0
+        && (factor == 0.0 || (baseline.is_finite() && baseline >= 0.0));
+    if !ok {
+        return f64::NAN;
+    }
+    let relative = if factor == 0.0 {
+        0.0
+    } else {
+        baseline * factor
+    };
+    let floor = 2.0 * force_tol;
+    if !relative.is_finite() || !floor.is_finite() {
+        return f64::NAN;
+    }
     let abs_term = if factor == 0.0 { absolute } else { 0.0 };
-    relative.max(abs_term).max(2.0 * force_tol)
+    relative.max(abs_term).max(floor)
 }
 
 /// `F_new (1/2 + 2/5 F_new / F_CI)`, capped at the initial threshold. `conv_force` is
@@ -199,12 +225,21 @@ pub fn success_threshold(
     factor: f64,
     force_tol: f64,
 ) -> f64 {
+    if !conv_force.is_finite() || !new_force.is_finite() || new_force < 0.0 {
+        return f64::NAN;
+    }
     let updated = if conv_force > 0.0 {
         new_force * (0.5 + 0.4 * (new_force / conv_force))
     } else {
         0.0
     };
+    if !updated.is_finite() {
+        return f64::NAN;
+    }
     let cap = initial_threshold(baseline, factor, 0.0, force_tol);
+    if cap.is_nan() {
+        return f64::NAN;
+    }
     updated.min(cap)
 }
 
@@ -220,18 +255,59 @@ pub fn backoff_threshold(alignment: f64, baseline: f64, factor: f64, force_tol: 
 /// The walked image lowered the band force, and the curvature was not positive.
 /// Forces are in eV/Angstrom; the test is `walked_force < conv_force`.
 pub fn walk_helped(walked_force: f64, conv_force: f64, positive_curvature: bool) -> bool {
-    walked_force < conv_force && !positive_curvature
+    walked_force.is_finite()
+        && conv_force.is_finite()
+        && walked_force < conv_force
+        && !positive_curvature
 }
 
 /// `|u . t| / (|u| |t|)`, the absolute cosine between `mode` and `tangent`, in
 /// 0 to 1. A vector of norm `1e-14` or less scores 0.
 pub fn mode_alignment(mode: ArrayView1<f64>, tangent: ArrayView1<f64>) -> f64 {
-    let mn = mode.dot(&mode).sqrt();
-    let tn = tangent.dot(&tangent).sqrt();
-    if mn <= 1e-14 || tn <= 1e-14 {
+    if mode.len() != tangent.len() {
         return 0.0;
     }
-    (mode.dot(&tangent) / (mn * tn)).abs()
+    let mn2 = mode.dot(&mode);
+    let tn2 = tangent.dot(&tangent);
+    if mn2.is_finite() && tn2.is_finite() {
+        let mn = mn2.sqrt();
+        let tn = tn2.sqrt();
+        if mn <= 1e-14 || tn <= 1e-14 {
+            return 0.0;
+        }
+        return (mode.dot(&tangent) / (mn * tn)).abs().min(1.0);
+    }
+    scaled_cosine(mode, tangent)
+}
+
+fn scaled_cosine(mode: ArrayView1<f64>, tangent: ArrayView1<f64>) -> f64 {
+    let mut mode_scale: f64 = 0.0;
+    let mut tangent_scale: f64 = 0.0;
+    for (&left, &right) in mode.iter().zip(tangent.iter()) {
+        if !left.is_finite() || !right.is_finite() {
+            return 0.0;
+        }
+        mode_scale = mode_scale.max(left.abs());
+        tangent_scale = tangent_scale.max(right.abs());
+    }
+    if mode_scale == 0.0 || tangent_scale == 0.0 {
+        return 0.0;
+    }
+    let mut mm = 0.0;
+    let mut tt = 0.0;
+    let mut mt = 0.0;
+    for (&left, &right) in mode.iter().zip(tangent.iter()) {
+        let a = left / mode_scale;
+        let b = right / tangent_scale;
+        mm += a * a;
+        tt += b * b;
+        mt += a * b;
+    }
+    let denom = mm.sqrt() * tt.sqrt();
+    if !(denom.is_finite() && denom > 0.0) {
+        return 0.0;
+    }
+    (mt / denom).abs().min(1.0)
 }
 
 /// Hand-off while the climbing image is real and stable and its force

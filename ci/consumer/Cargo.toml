@@ -1,5 +1,5 @@
-# A dependent that takes rgsaddle from this checkout and pins the crates
-# rgsaddle builds on by exact crates.io version. ci/check_dependency_pins.py
+# A dependent that takes rgsaddle from this checkout and the crates rgsaddle
+# builds on from crates.io. ci/check_dependency_pins.py
 # fails when its graph holds a second copy of any of them, and the CI
 # test job checks that lib.rs compiles.
 [package]
@@ -16,8 +16,8 @@ readcon-db = ["rgsaddle/readcon-db"]
 
 [dependencies]
 rgsaddle = { path = "../.." }
-linkcell = { version = "=0.4.2", default-features = false }
-minimage = "=0.2.3"
-rgmin = "1.0"
+linkcell = { version = "0.8.9", default-features = false }
+minimage = { version = "0.3.6", default-features = false }
+rgmin = "2"
 # Match the potential interface that rgsaddle exposes with pafi-repro.
-rgpot-core = "=3.7.0"
+rgpot-core = "3.8.0"

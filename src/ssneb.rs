@@ -625,6 +625,13 @@ fn eval_image<S: PointSurface>(
     };
     let gradient = chart.gradient(q, g_cart.view(), stress)?;
     let enthalpy = chart.enthalpy(energy, q)?;
+    if !energy.is_finite()
+        || !enthalpy.is_finite()
+        || !g_cart.iter().all(|v| v.is_finite())
+        || !gradient.iter().all(|v| v.is_finite())
+    {
+        return Err(SaddleError::NonFinite("joint-chart NEB"));
+    }
     Ok(ImageEval {
         energy,
         enthalpy,

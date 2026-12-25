@@ -388,16 +388,18 @@ with_setters!(CurvatureBound {
 /// Why [`StrainResponse::barrier`] refused the dipole line.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SearchReason {
-    /// `|ε|` is past the supplied radius.
+    /// `|ε|` is past the supplied radius, or the strain is not finite.
     Radius {
-        /// Frobenius norm of the strain.
+        /// Frobenius norm of the strain. NaN or infinite for a strain that is
+        /// not finite.
         norm: f64,
-        /// The supplied radius.
+        /// The supplied radius, or infinity when the policy has none.
         radius: f64,
     },
-    /// The quadratic error estimate is past the tolerance.
+    /// The quadratic error estimate is past the tolerance, or the dipole line
+    /// overflows and predicts no finite barrier.
     Quadratic {
-        /// `quadratic * |ε|²`, in eV.
+        /// `quadratic * |ε|²`, in eV. Infinite when the barrier is not finite.
         estimated_error: f64,
         /// The policy tolerance, in eV.
         tolerance: f64,
@@ -421,6 +423,9 @@ pub enum SearchReason {
 impl fmt::Display for SearchReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Radius { norm, .. } if !norm.is_finite() => {
+                write!(f, "strain norm {norm} is not finite")
+            }
             Self::Radius { norm, radius } => {
                 write!(f, "strain norm {norm} is past the radius {radius}")
             }
@@ -669,7 +674,9 @@ impl StrainResponse {
     pub fn barrier_in(&self, field: &LocalField) -> Estimate {
         let (variant, barrier) = self.lowest(field);
         let eps = &field.strain;
-        if let Some(cached) = self.cached(eps, &variant.name) {
+        if field.gradient.is_none()
+            && let Some(cached) = self.cached(eps, &variant.name)
+        {
             return Estimate {
                 barrier: cached.barrier,
                 prefactor_hz: cached.prefactor_hz,
@@ -705,7 +712,13 @@ impl StrainResponse {
                 "this event has no Vineyard prefactor".into(),
             ));
         };
-        Ok(arrhenius(prefactor, estimate.barrier, temperature_k))
+        Ok(arrhenius(prefactor, estimate.barrier, temperature_k)).and_then(|rate| {
+            if rate.is_finite() {
+                Ok(rate)
+            } else {
+                Err(SaddleError::NonFinite("arrhenius rate"))
+            }
+        })
     }
 
     /// Affine-strain `seed`, run a fixed-cell solid dimer, require an
@@ -751,17 +764,33 @@ impl StrainResponse {
         if !barrier.is_finite() {
             return Err(SaddleError::NonFinite("explicit barrier"));
         }
-        let variant = self.lowest(&LocalField::homogeneous(*eps)).0.name.clone();
+        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let reference = self
+            .variants
+            .iter()
+            .find(|variant| tensor_close(variant.rotation, identity))
+            .cloned()
+            .ok_or_else(|| {
+                SaddleError::Invalid(
+                    "refine deforms the unrotated saddle; the identity image is missing".into(),
+                )
+            })?;
+        let prefactor_hz = self.prefactor_at(eps, &reference);
         self.cache.retain(|row| {
-            !(row.variant == variant && strain_distance(row.strain, eps.tensor()) < 1e-8)
+            !(row.variant == reference.name && strain_distance(row.strain, eps.tensor()) < 1e-8)
         });
         self.cache.push(CachedBarrier {
             strain: eps.tensor(),
-            variant,
+            variant: reference.name.clone(),
             barrier,
-            prefactor_hz: self.prefactor_hz,
+            prefactor_hz,
         });
-        Ok(self.barrier(eps))
+        Ok(Estimate {
+            barrier,
+            prefactor_hz,
+            variant: reference.name,
+            trust: Trust::Explicit,
+        })
     }
 
     /// Reference dipoles, before the point-group images.
@@ -966,13 +995,25 @@ impl StrainResponse {
     }
 
     fn trust_of(&self, eps: &Strain, variant: &HopVariant, barrier: f64) -> Trust {
+        let norm = eps.norm();
+        if !finite_m3(eps.tensor()) {
+            return Trust::NeedsSearch(SearchReason::Radius {
+                norm,
+                radius: self.policy.radius.unwrap_or(f64::INFINITY),
+            });
+        }
         if barrier <= self.policy.floor {
             return Trust::NeedsSearch(SearchReason::BelowFloor {
                 barrier,
                 floor: self.policy.floor,
             });
         }
-        let norm = eps.norm();
+        if !barrier.is_finite() {
+            return Trust::NeedsSearch(SearchReason::Quadratic {
+                estimated_error: f64::INFINITY,
+                tolerance: self.policy.error_tolerance,
+            });
+        }
         if let Some(radius) = self.policy.radius
             && norm > radius
         {
@@ -1004,6 +1045,9 @@ pub fn arrhenius(prefactor_hz: f64, barrier: f64, temperature_k: f64) -> f64 {
     let exponent = -barrier / (BOLTZMANN_EV_PER_K * temperature_k);
     if exponent < -700.0 {
         return 0.0;
+    }
+    if exponent > 700.0 {
+        return f64::INFINITY;
     }
     prefactor_hz * exponent.exp()
 }

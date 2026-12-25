@@ -1,13 +1,21 @@
 //! Sella `force_match.pyx`: pair force-field seed Hessian, in Rust.
 //!
-//! Linear coefficients are least-squares against the Cartesian force.
+//! Linear coefficients are least-squares against the Cartesian force, the
+//! force matching of Ercolessi and Adams, Europhys. Lett. 26, 583 (1994),
+//! doi:10.1209/0295-5075/26/8/005. Each value of the nonlinear parameters
+//! has its own linear fit, so the search sees only the nonlinear ones
+//! (Golub and Pereyra, SIAM J. Numer. Anal. 10, 413 (1973),
+//! doi:10.1137/0710036).
 //! Nonlinear `rho` / `r0` follow Sella: joint `brute` (`Ns=10` when
-//! `nnonlin < 5`) then projected L-BFGS with `dFnonlin`. The hot path is the
-//! pair force / Hessian kernels (`lj` / `buck` / `morse` / `bond`);
-//! there is no Python optimizer. Reductions go through
-//! [`rgmin::vecops`] so `par` applies. A host that needs the increment
-//! on a set calls [`force_match_on`] (`project` / `retract` /
-//! `transport`).
+//! `nnonlin < 5`) then L-BFGS-B with `dFnonlin`, which is
+//! [`rgmin::Lbfgs::minimize_box`] (Byrd, Lu, Nocedal and Zhu, SIAM J. Sci.
+//! Comput. 16, 1190 (1995), doi:10.1137/0916069, with the subspace
+//! projection of Morales and Nocedal, ACM Trans. Math. Softw. 38, 1
+//! (2011), doi:10.1145/2049662.2049669). The hot path is the pair force /
+//! Hessian kernels (`lj` / `buck` / `morse` / `bond`); there is no Python
+//! optimizer. Reductions go through [`rgmin::vecops`] so `par` applies. A
+//! host that needs the increment on a set calls [`force_match_on`]
+//! (`project` / `retract` / `transport`).
 //!
 //! Units: positions and lattice translations in Angstrom, the gradient in
 //! eV/Angstrom, the seed Hessian in eV/Angstrom^2. Frames are flat `3N`
@@ -17,12 +25,12 @@
 //!
 //! The matcher is a port of Sella's `force_match.pyx` (Sella is described by
 //! Hermes, Sargsyan, Najm, and Zádor, J. Chem. Theory Comput. 18, 6974
-//! (2022), doi:10.1021/acs.jctc.2c00395). The paper does not describe the
-//! force-matching seed, so no separate reference exists for it.
+//! (2022), doi:10.1021/acs.jctc.2c00395). That paper does not describe the
+//! force-matching seed; the references above are those of its parts.
 
 use ndarray::{Array1, Array2, Array3, ArrayView1};
 use rgmin::vecops::{axpy, dot, nrm2};
-use rgmin::{LbfgsH0, LbfgsPairs, Manifold};
+use rgmin::{GradNorm, Lbfgs, Manifold};
 
 use crate::eigensolve::solve_dense;
 use crate::error::SaddleError;
@@ -44,7 +52,7 @@ pub enum PairKind {
     /// `rho` (one nonlinear, in Angstrom, bounded to 0.1-10).
     Buckingham,
     /// Morse `A`, `B` (two linear coefficients per element pair) and `rho`
-    /// (one nonlinear, in Angstrom, bounded to 0.1-10).
+    /// (one nonlinear, in Angstrom, bounded to 1-10).
     Morse,
     /// Harmonic bond `K` in eV/Angstrom^2 (one linear coefficient per element
     /// pair) at `r0` (one nonlinear, in Angstrom, bounded to 0.5-2 times the
@@ -144,10 +152,18 @@ pub fn covalent_pairs(
     z: &[u8],
     scale: f64,
 ) -> Result<Vec<[usize; 2]>, SaddleError> {
+    if !scale.is_finite() || scale < 0.0 {
+        return Err(SaddleError::Shape(
+            "force_match bond scale must be finite and non-negative".into(),
+        ));
+    }
     if !x.len().is_multiple_of(3) || x.len() / 3 != z.len() {
         return Err(SaddleError::Shape(
             "force_match frame is not 3N with matching Z".into(),
         ));
+    }
+    if x.iter().any(|v| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("force_match frame"));
     }
     let n = z.len();
     let mut pairs = Vec::new();
@@ -159,7 +175,7 @@ pub fn covalent_pairs(
                 x[3 * j + 2] - x[3 * i + 2],
             ];
             let r2 = dot3(dx, dx);
-            if r2 <= f64::MIN_POSITIVE {
+            if !r2.is_finite() || r2 <= f64::MIN_POSITIVE {
                 continue;
             }
             let r = r2.sqrt();
@@ -192,6 +208,11 @@ pub fn fit_bond_ks(
     z: &[u8],
     pairs: &[[usize; 2]],
 ) -> Result<Array1<f64>, SaddleError> {
+    if !x.len().is_multiple_of(3) || x.len() / 3 != z.len() {
+        return Err(SaddleError::Shape(
+            "force_match frame is not 3N with matching Z".into(),
+        ));
+    }
     if g.len() != x.len() {
         return Err(SaddleError::Shape(
             "force_match gradient must match the 3N frame".into(),
@@ -206,7 +227,7 @@ pub fn fit_bond_ks(
             jac[(i, p)] = col[i];
         }
     }
-    Ok(fit_linear(&jac, force_target(g)))
+    fit_linear(&jac, force_target(g))
 }
 
 /// Analytic pair-harmonic Hessian at the current geometry.
@@ -224,6 +245,11 @@ pub fn bond_hessian(
     pairs: &[[usize; 2]],
     ks: ArrayView1<f64>,
 ) -> Result<Array2<f64>, SaddleError> {
+    if !x.len().is_multiple_of(3) || x.len() / 3 != z.len() {
+        return Err(SaddleError::Shape(
+            "force_match frame is not 3N with matching Z".into(),
+        ));
+    }
     if ks.len() != pairs.len() {
         return Err(SaddleError::Shape(
             "force_match k vector must match the pair list".into(),
@@ -237,6 +263,9 @@ pub fn bond_hessian(
         let r0 = covalent_radius(z[i]) + covalent_radius(z[j]);
         let stretch = (r - r0) / r;
         accumulate_pair(&mut h, i, j, dx, ks[p] * stretch, ks[p] * r0 / (r * r * r));
+    }
+    if h.iter().any(|v| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("force_match"));
     }
     Ok(h)
 }
@@ -278,12 +307,23 @@ pub fn force_match_hessian(
     z: &[u8],
     scale: f64,
 ) -> Result<ForceMatchedHessian, SaddleError> {
+    if g.len() != x.len() {
+        return Err(SaddleError::Shape(
+            "force_match gradient must match the 3N frame".into(),
+        ));
+    }
+    if x.iter().any(|v| !v.is_finite()) || g.iter().any(|v| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("force_match frame"));
+    }
     let pairs = covalent_pairs(x, z, scale)?;
     if pairs.is_empty() {
         return Ok((Array2::eye(x.len()), Array1::zeros(0), pairs));
     }
     let ks = fit_bond_ks(x, g, z, &pairs)?;
     let h = bond_hessian(x, z, &pairs, ks.view())?;
+    if h.iter().any(|v| !v.is_finite()) || ks.iter().any(|v| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("force_match"));
+    }
     Ok((h, ks, pairs))
 }
 
@@ -324,6 +364,9 @@ pub fn force_match(
             "force_match frame is not 3N with matching Z and gradient".into(),
         ));
     }
+    if x.iter().any(|v| !v.is_finite()) || g.iter().any(|v| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("force_match frame"));
+    }
     let set = collect_pairs(x, z, opts)?;
     let nlin = set.nlin();
     let nnonlin = set.nnonlin();
@@ -343,6 +386,12 @@ pub fn force_match(
     };
     let (linpars, _, _) = jac_and_fit(&set, x.len(), nonlin.view(), &ftrue)?;
     let hessian = assemble_hess(&set, x.len(), linpars.view(), nonlin.view())?;
+    if hessian.iter().any(|v| !v.is_finite())
+        || linpars.iter().any(|v| !v.is_finite())
+        || nonlin.iter().any(|v| !v.is_finite())
+    {
+        return Err(SaddleError::NonFinite("force_match"));
+    }
     Ok(ForceMatchReport {
         hessian,
         linpars,
@@ -390,7 +439,7 @@ pub fn transport_force_match<M: Manifold>(
 ///
 /// # Errors
 ///
-/// The errors of [`force_match`].
+/// The errors of [`force_match`], plus a non-finite Newton step or retract.
 pub fn force_match_on<M: Manifold>(
     man: &M,
     x: ArrayView1<f64>,
@@ -402,23 +451,67 @@ pub fn force_match_on<M: Manifold>(
     let x0 = x.to_owned();
     let force = force_target(g);
     let step = newton_increment(&report.hessian, &force);
+    if step.iter().any(|v| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("force_match Newton"));
+    }
     let v = project_force_match(man, &x0, &step);
     let y = retract_force_match(man, &x0, &v, 1e-4);
-    let _ = transport_force_match(man, &x0, &y, &v);
+    if y.iter().any(|v| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("force_match retract"));
+    }
     Ok((y, report))
 }
 
 /// Regularized Newton increment `H s ≈ F` for the seed Hessian.
 fn newton_increment(h: &Array2<f64>, f: &Array1<f64>) -> Array1<f64> {
     let n = f.len();
-    if h.nrows() != n || h.ncols() != n {
+    if h.nrows() != n || h.ncols() != n || n == 0 {
         return f.clone();
     }
-    let mut a = h.clone();
-    for i in 0..n {
-        a[(i, i)] += 1e-8;
+    if h.iter().any(|v| !v.is_finite()) || f.iter().any(|v| !v.is_finite()) {
+        return Array1::zeros(n);
     }
-    solve_dense(a.view(), f.view()).unwrap_or_else(|_| f.clone())
+    let mut scale: f64 = 0.0;
+    for v in h.iter() {
+        scale = scale.max(v.abs());
+    }
+    if scale == 0.0 {
+        return f.clone();
+    }
+    let fnrm = nrm2(f.view());
+    let cap = 1.0e6 * (fnrm / scale).max(1.0);
+    let mut eps = 1e-8;
+    let mut last = f.clone();
+    for _ in 0..6 {
+        let mut a = h.clone();
+        // Lift the translational null mode to `scale`. A flat 1e-8 ridge
+        // makes that step ~F/1e-8 and swamps the internal direction.
+        if n.is_multiple_of(3) {
+            let nat = n / 3;
+            let w = scale / (nat as f64);
+            for c in 0..3 {
+                for i in 0..nat {
+                    for j in 0..nat {
+                        a[(3 * i + c, 3 * j + c)] += w;
+                    }
+                }
+            }
+        }
+        for i in 0..n {
+            a[(i, i)] += eps;
+        }
+        if let Ok(s) = solve_dense(a.view(), f.view())
+            && s.iter().all(|v| v.is_finite())
+        {
+            let sn = nrm2(s.view());
+            if sn <= cap {
+                return s;
+            }
+            last = s;
+        }
+        eps *= 100.0;
+    }
+    last
 }
 
 struct Pair {
@@ -455,13 +548,31 @@ fn collect_pairs(
     opts: &ForceMatchOpts,
 ) -> Result<PairSet, SaddleError> {
     let n = z.len();
+    if !opts.bond_scale.is_finite()
+        || opts.bond_scale < 0.0
+        || !opts.rcut_factor.is_finite()
+        || opts.rcut_factor < 0.0
+    {
+        return Err(SaddleError::Shape(
+            "force_match cutoffs must be finite and non-negative".into(),
+        ));
+    }
+    if x.iter().any(|v| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("force_match frame"));
+    }
+    for tv in &opts.tvecs {
+        if tv.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("force_match frame"));
+        }
+    }
     let tvecs = if opts.tvecs.is_empty() {
         vec![[0.0, 0.0, 0.0]]
     } else {
         opts.tvecs.clone()
     };
     // Sella `get_all_distances` after masking the diagonal: i < j only.
-    // Self-images (i == j, nonzero tvec) stay in the pair loop, not rmin.
+    // Self-images are omitted: separation is constant, so the Cartesian
+    // derivative cancels, and a short tvec overflows the kernels.
     let mut rmin = f64::INFINITY;
     for i in 0..n {
         for j in (i + 1)..n {
@@ -473,7 +584,7 @@ fn collect_pairs(
             for &tv in &tvecs {
                 let xij = [rij[0] + tv[0], rij[1] + tv[1], rij[2] + tv[2]];
                 let r2 = xij[0] * xij[0] + xij[1] * xij[1] + xij[2] * xij[2];
-                if r2 > f64::MIN_POSITIVE {
+                if r2.is_finite() && r2 > f64::MIN_POSITIVE {
                     rmin = rmin.min(r2.sqrt());
                 }
             }
@@ -488,6 +599,9 @@ fn collect_pairs(
         });
     }
     let rcut2 = (opts.rcut_factor * rmin).powi(2);
+    if !rcut2.is_finite() {
+        return Err(SaddleError::NonFinite("force_match cutoff"));
+    }
     let do_lj = opts.kinds.contains(&PairKind::Lj);
     let do_buck = opts.kinds.contains(&PairKind::Buckingham);
     let do_morse = opts.kinds.contains(&PairKind::Morse);
@@ -506,12 +620,12 @@ fn collect_pairs(
                 x[3 * j + 2] - x[3 * i + 2],
             ];
             for &tv in &tvecs {
-                if i == j && tv[0] == 0.0 && tv[1] == 0.0 && tv[2] == 0.0 {
+                if i == j {
                     continue;
                 }
                 let xij = [rij[0] + tv[0], rij[1] + tv[1], rij[2] + tv[2]];
                 let r2 = xij[0] * xij[0] + xij[1] * xij[1] + xij[2] * xij[2];
-                if r2 > rcut2 || r2 <= f64::MIN_POSITIVE {
+                if !r2.is_finite() || r2 <= f64::MIN_POSITIVE || r2 > rcut2 {
                     continue;
                 }
                 let r = r2.sqrt();
@@ -586,7 +700,8 @@ fn nonlin_bounds(set: &PairSet) -> (Array1<f64>, Array1<f64>, Array1<f64>) {
     }
     for _ in &set.morse {
         x0[k] = DEFAULT_RHO;
-        lo[k] = 0.1;
+        // rho -> 0 collapses both Morse columns.
+        lo[k] = 1.0;
         hi[k] = 10.0;
         k += 1;
     }
@@ -597,26 +712,6 @@ fn nonlin_bounds(set: &PairSet) -> (Array1<f64>, Array1<f64>, Array1<f64>) {
         k += 1;
     }
     (x0, lo, hi)
-}
-
-fn lbfgs_bounds(set: &PairSet) -> (Array1<f64>, Array1<f64>) {
-    let n = set.nnonlin();
-    let mut lo = Array1::zeros(n);
-    let hi = Array1::from_elem(n, f64::INFINITY);
-    let mut k = 0;
-    for _ in &set.buck {
-        lo[k] = 0.0;
-        k += 1;
-    }
-    for _ in &set.morse {
-        lo[k] = 1.0;
-        k += 1;
-    }
-    for _ in &set.bond {
-        lo[k] = 0.0;
-        k += 1;
-    }
-    (lo, hi)
 }
 
 fn refine_nonlin(
@@ -632,18 +727,42 @@ fn refine_nonlin(
         return Ok(guess);
     }
     let x0 = if n < 5 {
-        brute_nonlin(set, ndof, ftrue, lo, hi)?
+        brute_nonlin(set, ndof, ftrue, guess.view(), lo, hi)?
     } else {
         guess
     };
-    let (blo, bhi) = lbfgs_bounds(set);
-    lbfgs_b(set, ndof, ftrue, x0, &blo, &bhi)
+    // Sella's call: ten pairs, 1e-10 on the largest component of the
+    // projected gradient, 1e-8 on the relative decrease of one step.
+    let mut solver = Lbfgs::builder()
+        .memory(10)
+        .tolerance(1e-10)
+        .norm(GradNorm::Infinity)
+        .ftol(1e-8)
+        .build();
+    // An infinite value makes the search shorten the trial, so only the
+    // start has to be finite.
+    let mut refused = None;
+    let fit = |pars: ArrayView1<f64>| {
+        Some(
+            objective_grad(set, ndof, ftrue, pars).unwrap_or_else(|error| {
+                refused.get_or_insert(error);
+                (f64::INFINITY, Array1::zeros(n))
+            }),
+        )
+    };
+    let (chi, x, _) = solver.minimize_box(x0.view(), lo.view(), hi.view(), 200, fit);
+    if chi.is_finite() {
+        Ok(x)
+    } else {
+        Err(refused.unwrap_or(SaddleError::NonFinite("force_match nonlinear fit")))
+    }
 }
 
 fn brute_nonlin(
     set: &PairSet,
     ndof: usize,
     ftrue: &Array1<f64>,
+    guess: ArrayView1<f64>,
     lo: &Array1<f64>,
     hi: &Array1<f64>,
 ) -> Result<Array1<f64>, SaddleError> {
@@ -652,9 +771,18 @@ fn brute_nonlin(
     if n == 0 {
         return Ok(Array1::zeros(0));
     }
+    if guess.len() != n {
+        return Err(SaddleError::Shape(
+            "force_match nonlinear guess has the wrong length".into(),
+        ));
+    }
+    let mut best_x = guess.to_owned();
+    clip_box(&mut best_x, lo, hi);
+    let mut best = chisq(set, ndof, ftrue, best_x.view())?;
+    if !best.is_finite() {
+        return Err(SaddleError::NonFinite("force_match nonlinear fit"));
+    }
     let mut idx = vec![0usize; n];
-    let mut best_x = lo.clone();
-    let mut best = f64::INFINITY;
     loop {
         let mut x = Array1::zeros(n);
         for i in 0..n {
@@ -662,7 +790,8 @@ fn brute_nonlin(
             x[i] = lo[i] + frac * (hi[i] - lo[i]);
         }
         let chi = chisq(set, ndof, ftrue, x.view())?;
-        if chi < best {
+        // One distance leaves chi flat. Keep the seed unless chi drops.
+        if chi.is_finite() && chi < best - 1e-8 * (1.0 + best.abs()) {
             best = chi;
             best_x = x;
         }
@@ -682,97 +811,6 @@ fn brute_nonlin(
     Ok(best_x)
 }
 
-fn lbfgs_b(
-    set: &PairSet,
-    ndof: usize,
-    ftrue: &Array1<f64>,
-    mut x: Array1<f64>,
-    lo: &Array1<f64>,
-    hi: &Array1<f64>,
-) -> Result<Array1<f64>, SaddleError> {
-    const M: usize = 6;
-    const MAXITER: usize = 200;
-    const GTOL: f64 = 1e-10;
-    const FTOL: f64 = 1e-8;
-    clip_box(&mut x, lo, hi);
-    let n = x.len();
-    let (mut f, mut g) = objective_grad(set, ndof, ftrue, x.view())?;
-    let mut pairs: Option<LbfgsPairs> = None;
-    // `H0 = gamma I`, from the newest stored pair. The identity until then.
-    let mut gamma = 1.0;
-    for _ in 0..MAXITER {
-        let pg = projected_grad(x.view(), g.view(), lo, hi);
-        if nrm2(pg.view()) < GTOL {
-            break;
-        }
-        // `-H g` from the stored pairs, and steepest descent without any.
-        let mut dir = pairs
-            .as_ref()
-            .and_then(|pairs| pairs.direction(g.view(), LbfgsH0::Scale(gamma)).ok())
-            .unwrap_or_else(|| -&g);
-        for i in 0..n {
-            if x[i] <= lo[i] && dir[i] < 0.0 {
-                dir[i] = 0.0;
-            }
-            if x[i] >= hi[i] && dir[i] > 0.0 {
-                dir[i] = 0.0;
-            }
-        }
-        let dn = nrm2(dir.view());
-        if dn < 1e-18 {
-            break;
-        }
-        let mut alpha = 1.0;
-        let mut accepted = false;
-        let mut x_new = x.clone();
-        let mut f_new = f;
-        let mut g_new = g.clone();
-        for _ in 0..30 {
-            x_new = &x + &(alpha * &dir);
-            clip_box(&mut x_new, lo, hi);
-            let (fnv, gnv) = objective_grad(set, ndof, ftrue, x_new.view())?;
-            let dx = &x_new - &x;
-            let armijo = f + 1e-4 * dot(g.view(), dx.view());
-            if fnv <= armijo {
-                f_new = fnv;
-                g_new = gnv;
-                accepted = true;
-                break;
-            }
-            alpha *= 0.5;
-        }
-        if !accepted {
-            break;
-        }
-        if (f - f_new).abs() <= FTOL * (1.0 + f.abs()) {
-            x = x_new;
-            break;
-        }
-        let s = &x_new - &x;
-        let y = &g_new - &g;
-        let sy = dot(s.view(), y.view());
-        if sy > 1e-16 {
-            if pairs.is_none() {
-                pairs = LbfgsPairs::new(n, M).ok();
-            }
-            // rgmin also declines a pair with `sy <= 1e-8 |s| |y|`; the
-            // scaling then stays with the last stored pair.
-            if let Some(pairs) = &mut pairs
-                && pairs
-                    .push_rho(s.view(), y.view(), 1.0 / sy)
-                    .unwrap_or(false)
-            {
-                let yy = dot(y.view(), y.view());
-                gamma = if yy > 1e-18 { sy / yy } else { 1.0 };
-            }
-        }
-        x = x_new;
-        f = f_new;
-        g = g_new;
-    }
-    Ok(x)
-}
-
 fn clip_box(x: &mut Array1<f64>, lo: &Array1<f64>, hi: &Array1<f64>) {
     for i in 0..x.len() {
         if x[i] < lo[i] {
@@ -781,23 +819,6 @@ fn clip_box(x: &mut Array1<f64>, lo: &Array1<f64>, hi: &Array1<f64>) {
             x[i] = hi[i];
         }
     }
-}
-
-fn projected_grad(
-    x: ArrayView1<f64>,
-    g: ArrayView1<f64>,
-    lo: &Array1<f64>,
-    hi: &Array1<f64>,
-) -> Array1<f64> {
-    let mut pg = g.to_owned();
-    for i in 0..x.len() {
-        if x[i] <= lo[i] {
-            pg[i] = pg[i].min(0.0);
-        } else if x[i] >= hi[i] {
-            pg[i] = pg[i].max(0.0);
-        }
-    }
-    pg
 }
 
 fn chisq(
@@ -824,6 +845,9 @@ fn objective_grad(
     let mut d = pred;
     axpy(-1.0, ftrue.view(), &mut d);
     let chi = dot(d.view(), d.view());
+    if !chi.is_finite() {
+        return Err(SaddleError::NonFinite("force_match residual"));
+    }
     let nnonlin = pars.len();
     let nlin = lin.len();
     let mut dchi = Array1::zeros(nnonlin);
@@ -837,6 +861,9 @@ fn objective_grad(
             acc += lin[l] * dot(d.view(), col.view());
         }
         dchi[q] = 2.0 * acc;
+    }
+    if dchi.iter().any(|v| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("force_match residual"));
     }
     Ok((chi, dchi))
 }
@@ -885,7 +912,10 @@ fn jac_and_fit(
         linstart += 1;
         nonlinstart += 1;
     }
-    Ok((fit_linear(&jac, ftrue.clone()), jac, dfn))
+    if jac.iter().any(|v| !v.is_finite()) || dfn.iter().any(|v| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("force_match pair"));
+    }
+    Ok((fit_linear(&jac, ftrue.clone())?, jac, dfn))
 }
 
 fn assemble_hess(
@@ -934,10 +964,16 @@ fn assemble_hess(
         linstart += 1;
         nonlinstart += 1;
     }
+    if h.iter().any(|v| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("force_match pair"));
+    }
     Ok(h)
 }
 
 fn add_col(jac: &mut Array2<f64>, p: &Pair, scale: f64, col: usize) {
+    if p.i == p.j {
+        return;
+    }
     for a in 0..3 {
         jac[(3 * p.i + a, col)] += scale * p.xij[a];
         jac[(3 * p.j + a, col)] -= scale * p.xij[a];
@@ -945,6 +981,9 @@ fn add_col(jac: &mut Array2<f64>, p: &Pair, scale: f64, col: usize) {
 }
 
 fn add_dnonlin(dfn: &mut Array3<f64>, p: &Pair, scale: f64, q: usize, col: usize) {
+    if p.i == p.j {
+        return;
+    }
     for a in 0..3 {
         dfn[(3 * p.i + a, q, col)] += scale * p.xij[a];
         dfn[(3 * p.j + a, q, col)] -= scale * p.xij[a];
@@ -1048,6 +1087,9 @@ fn sella_bond_hess(p: &Pair, k: f64, r0: f64, h: &mut Array2<f64>) {
 }
 
 fn accumulate_pair(h: &mut Array2<f64>, i: usize, j: usize, xij: [f64; 3], diag: f64, rest: f64) {
+    if i == j {
+        return;
+    }
     for a in 0..3 {
         for b in 0..3 {
             let hab = if a == b { diag } else { 0.0 } + rest * xij[a] * xij[b];
@@ -1084,13 +1126,25 @@ fn pair_disp(
     j: usize,
     tvec: [f64; 3],
 ) -> Result<(f64, [f64; 3]), SaddleError> {
+    if !x.len().is_multiple_of(3) {
+        return Err(SaddleError::Shape("force_match frame is not 3N".into()));
+    }
+    let n = x.len() / 3;
+    if i >= n || j >= n {
+        return Err(SaddleError::Shape(
+            "force_match pair index is outside the frame".into(),
+        ));
+    }
     let dx = [
         x[3 * j] - x[3 * i] + tvec[0],
         x[3 * j + 1] - x[3 * i + 1] + tvec[1],
         x[3 * j + 2] - x[3 * i + 2] + tvec[2],
     ];
+    if dx.iter().any(|v| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("force_match bond"));
+    }
     let r2 = dot3(dx, dx);
-    if r2 <= f64::MIN_POSITIVE {
+    if !r2.is_finite() || r2 <= f64::MIN_POSITIVE {
         return Err(SaddleError::NonFinite("force_match bond"));
     }
     Ok((r2.sqrt(), dx))
@@ -1102,23 +1156,58 @@ fn force_target(g: ArrayView1<f64>) -> Array1<f64> {
     target
 }
 
-fn fit_linear(j: &Array2<f64>, target: Array1<f64>) -> Array1<f64> {
+fn fit_linear(j: &Array2<f64>, target: Array1<f64>) -> Result<Array1<f64>, SaddleError> {
     let nlin = j.ncols();
+    if target.len() != j.nrows() {
+        return Err(SaddleError::Shape(
+            "force_match least squares target does not match the Jacobian".into(),
+        ));
+    }
+    let mut col_scale = vec![1.0; nlin];
+    for (i, scale) in col_scale.iter_mut().enumerate() {
+        let nrm = nrm2(j.column(i));
+        if !nrm.is_finite() {
+            return Err(SaddleError::NonFinite("force_match least squares"));
+        }
+        if nrm > 1e-30 {
+            *scale = nrm;
+        }
+    }
     let mut a = Array2::<f64>::zeros((nlin, nlin));
     let mut rhs = Array1::zeros(nlin);
     for i in 0..nlin {
         let ji = j.column(i);
         for k in 0..nlin {
-            a[(i, k)] = dot(ji, j.column(k));
+            let d = dot(ji, j.column(k));
+            if !d.is_finite() {
+                return Err(SaddleError::NonFinite("force_match least squares"));
+            }
+            a[(i, k)] = d / (col_scale[i] * col_scale[k]);
         }
         a[(i, i)] += 1e-12;
-        rhs[i] = dot(ji, target.view());
+        let r = dot(ji, target.view());
+        if !r.is_finite() {
+            return Err(SaddleError::NonFinite("force_match least squares"));
+        }
+        rhs[i] = r / col_scale[i];
     }
-    solve_spd(&a, &rhs)
+    let mut x = solve_spd(&a, &rhs)?;
+    for i in 0..nlin {
+        x[i] /= col_scale[i];
+        if !x[i].is_finite() {
+            return Err(SaddleError::NonFinite("force_match least squares"));
+        }
+    }
+    Ok(x)
 }
 
-fn solve_spd(a: &Array2<f64>, b: &Array1<f64>) -> Array1<f64> {
+fn solve_spd(a: &Array2<f64>, b: &Array1<f64>) -> Result<Array1<f64>, SaddleError> {
     let n = b.len();
+    if a.nrows() != n || a.ncols() != n {
+        return Err(SaddleError::Shape(
+            "force_match normal matrix is not square".into(),
+        ));
+    }
     let mut l = Array2::<f64>::zeros((n, n));
     for i in 0..n {
         for j in 0..=i {
@@ -1127,9 +1216,19 @@ fn solve_spd(a: &Array2<f64>, b: &Array1<f64>) -> Array1<f64> {
                 acc -= l[(i, k)] * l[(j, k)];
             }
             if i == j {
-                l[(i, i)] = acc.max(1e-30).sqrt();
+                if !acc.is_finite() || acc < -1e-8 {
+                    return Err(SaddleError::NonFinite("force_match least squares"));
+                }
+                if acc < 1e-12 {
+                    acc = 1e-12;
+                }
+                l[(i, i)] = acc.sqrt();
             } else {
-                l[(i, j)] = acc / l[(j, j)];
+                let lij = acc / l[(j, j)];
+                if !lij.is_finite() {
+                    return Err(SaddleError::NonFinite("force_match least squares"));
+                }
+                l[(i, j)] = lij;
             }
         }
     }
@@ -1140,6 +1239,9 @@ fn solve_spd(a: &Array2<f64>, b: &Array1<f64>) -> Array1<f64> {
             acc -= l[(i, k)] * y[k];
         }
         y[i] = acc / l[(i, i)];
+        if !y[i].is_finite() {
+            return Err(SaddleError::NonFinite("force_match least squares"));
+        }
     }
     let mut x = Array1::zeros(n);
     for i in (0..n).rev() {
@@ -1148,8 +1250,11 @@ fn solve_spd(a: &Array2<f64>, b: &Array1<f64>) -> Array1<f64> {
             acc -= l[(k, i)] * x[k];
         }
         x[i] = acc / l[(i, i)];
+        if !x[i].is_finite() {
+            return Err(SaddleError::NonFinite("force_match least squares"));
+        }
     }
-    x
+    Ok(x)
 }
 
 #[cfg(test)]
@@ -1511,5 +1616,98 @@ mod derivative_tests {
                 }
             }
         }
+    }
+
+    /// L-BFGS-B of SciPy with Sella's settings, on an independent copy of
+    /// the objective and from the same start, ends at the residuals given
+    /// here. Both solvers stop once a step gains less than 1e-8 of the
+    /// value; the bound leaves ten such steps.
+    #[test]
+    fn a_fit_ends_at_the_minimum_an_independent_solver_finds() {
+        let cases = [
+            (
+                vec![PairKind::Bond],
+                vec![8u8, 1, 6, 1, 7, 7, 1],
+                vec![
+                    0.0, 0.0, 0.0, 0.259, -0.053, 0.857, 0.414, -1.14, 0.269, -0.314, -1.378,
+                    0.972, -0.215, -0.582, -1.016, 0.228, -2.617, -0.639, 0.688, -1.567, -0.53,
+                ],
+                vec![
+                    0.926, -3.936, -2.383, 0.151, 4.785, 1.236, -0.285, 3.416, -2.375, -1.646,
+                    -2.886, 4.02, -1.849, 7.268, 0.078, -0.155, -7.76, -2.477, 2.856, -1.02, 2.05,
+                ],
+                21.00980365,
+            ),
+            (
+                vec![PairKind::Buckingham, PairKind::Bond],
+                vec![1u8, 8, 8, 8, 8, 1, 8, 1],
+                vec![
+                    0.0, 0.0, 0.0, -0.504, 0.068, 0.829, -2.035, 0.489, 0.779, -0.028, 0.091,
+                    -1.204, -0.762, -0.686, -0.641, 0.19, 1.075, -0.576, -2.928, 1.472, -0.165,
+                    -1.756, -0.078, 1.601,
+                ],
+                vec![
+                    2.227, -1.265, 3.824, 3.555, -0.148, 5.056, -3.711, 1.016, 2.449, -2.118,
+                    -2.496, -3.853, 0.837, -3.584, -6.324, 2.036, 6.59, -1.695, -2.634, 3.063,
+                    -1.715, -1.909, -0.656, 4.432,
+                ],
+                4.822899886,
+            ),
+        ];
+        for (kinds, z, x, g, reference) in cases {
+            let (x, g) = (Array1::from(x), Array1::from(g));
+            let opts = ForceMatchOpts::default().with_kinds(kinds);
+            let report = force_match(x.view(), g.view(), &z, &opts).unwrap();
+            let set = collect_pairs(x.view(), &z, &opts).unwrap();
+            let target = force_target(g.view());
+            let (residual, _) =
+                objective_grad(&set, x.len(), &target, report.nonlinpars.view()).unwrap();
+            assert!(
+                (residual / reference - 1.0).abs() < 1e-7,
+                "{residual} against {reference}"
+            );
+        }
+    }
+
+    #[test]
+    fn bond_only_keeps_covalent_r0_when_chi_is_flat() {
+        let r0 = covalent_radius(6) + covalent_radius(6);
+        let x = Array1::from(vec![0.0, 0.0, 0.0, 1.4, 0.0, 0.0]);
+        let stretch = 1.4 - r0;
+        let g = Array1::from(vec![-stretch, 0.0, 0.0, stretch, 0.0, 0.0]);
+        let opts = ForceMatchOpts::default().with_kinds(vec![PairKind::Bond]);
+        let report = force_match(x.view(), g.view(), &[6, 6], &opts).unwrap();
+        assert!((report.nonlinpars[0] - r0).abs() < 1e-6);
+        assert!(report.hessian.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn bad_pair_index_is_an_error_not_a_panic() {
+        let x = Array1::from(vec![0.0, 0.0, 0.0, 1.1, 0.0, 0.0]);
+        let g = Array1::zeros(6);
+        assert!(fit_bond_ks(x.view(), g.view(), &[6, 6], &[[0, 5]]).is_err());
+    }
+
+    #[test]
+    fn short_self_image_does_not_poison_the_hessian() {
+        let x = Array1::from(vec![0.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+        let g = Array1::from(vec![-0.1, 0.0, 0.0, 0.1, 0.0, 0.0]);
+        let opts = ForceMatchOpts::default()
+            .with_kinds(vec![PairKind::Lj])
+            .with_tvecs(vec![[0.0, 0.0, 0.0], [1e-8, 0.0, 0.0]])
+            .with_rcut_factor(3.0);
+        let report = force_match(x.view(), g.view(), &[10, 10], &opts).unwrap();
+        assert!(report.hessian.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn newton_step_stays_bounded_with_a_net_force() {
+        let x = Array1::from(vec![0.0, 0.0, 0.0, 1.1, 0.0, 0.0]);
+        let g = Array1::from(vec![-0.2, 0.0, 0.0, 0.2, 0.5, 0.0]);
+        let (h, _, _) = force_match_hessian(x.view(), g.view(), &[6, 6], 1.5).unwrap();
+        let force = force_target(g.view());
+        let step = newton_increment(&h, &force);
+        assert!(step.iter().all(|v| v.is_finite()));
+        assert!(nrm2(step.view()) < 1.0e6 * nrm2(force.view()).max(1.0));
     }
 }

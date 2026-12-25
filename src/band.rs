@@ -5293,7 +5293,7 @@ impl BandSession {
             initial.view(),
         )?;
         // The products and the trial push the start out of the cache;
-        // a rejected step ends on it again.
+        // a step that is rejected or fails ends on it again.
         let start = self
             .state
             .last
@@ -5308,13 +5308,14 @@ impl BandSession {
         let rtr = self.rtr.as_mut().expect("RTR configuration");
         rtr.climb = self.state.ci().is_some();
         rtr.set_force_gate(self.state.force_gate);
-        rtr.step(&self.config, &cached, &mut trial)?;
+        let stepped = rtr.step(&self.config, &cached, &mut trial);
         let interior: Array1<f64> = trial
             .slice(s![1..trial.nrows() - 1, ..])
             .iter()
             .copied()
             .collect();
         self.state.reinstate(start, &interior);
+        stepped?;
         assemble_band(
             &self.config,
             &self.state,

@@ -67,6 +67,12 @@ impl Kelvin {
                 "Poisson's ratio must lie between -1 and 1/2".into(),
             ));
         }
+        let amplitude = 1.0 / (16.0 * PI * shear_modulus * (1.0 - poisson));
+        if !(amplitude.is_finite() && amplitude > 0.0) {
+            return Err(SaddleError::Invalid(
+                "Kelvin prefactor must be finite and positive".into(),
+            ));
+        }
         Ok(Self {
             shear_modulus,
             poisson,
@@ -89,7 +95,7 @@ impl Kelvin {
     #[allow(clippy::needless_range_loop)]
     pub fn strain_from_force(&self, r: [f64; 3], force: [f64; 3]) -> Result<M3, SaddleError> {
         let distance = length(r);
-        if distance < 1e-12 {
+        if !distance.is_finite() || distance < 1e-12 {
             return Err(SaddleError::Invalid(
                 "the Kelvin kernel is singular at the origin".into(),
             ));
@@ -127,7 +133,7 @@ impl Kelvin {
         dipole: ElasticDipole,
     ) -> Result<M3, SaddleError> {
         let distance = length(r);
-        if distance < 1e-12 {
+        if !distance.is_finite() || distance < 1e-12 {
             return Err(SaddleError::Invalid(
                 "the Kelvin kernel is singular at the origin".into(),
             ));
@@ -186,7 +192,7 @@ impl Kelvin {
         dipole: ElasticDipole,
     ) -> Result<StrainGradient, SaddleError> {
         let distance = length(r);
-        if distance < 1e-12 {
+        if !distance.is_finite() || distance < 1e-12 {
             return Err(SaddleError::Invalid(
                 "the Kelvin kernel is singular at the origin".into(),
             ));

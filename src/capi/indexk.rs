@@ -180,6 +180,13 @@ fn search_of(config: &RgsaddleIndexKConfig) -> Result<(MinModeConfig, BlockEigen
     if config.index < 1 || config.max_rotations < 0 || config.max_block_iterations <= 0 {
         return Err(RGSADDLE_INVALID_PARAMETER);
     }
+    let lengths = [config.dr, config.max_move];
+    let tolerances = [config.rotation_tol, config.force_tol, config.residual_tol];
+    if !lengths.iter().all(|v| v.is_finite() && *v > 0.0)
+        || !tolerances.iter().all(|v| v.is_finite() && *v >= 0.0)
+    {
+        return Err(RGSADDLE_INVALID_PARAMETER);
+    }
     let Ok(max_rotations) = usize::try_from(config.max_rotations) else {
         return Err(RGSADDLE_INVALID_PARAMETER);
     };
@@ -792,6 +799,40 @@ mod tests {
             rgsaddle_indexk_create(&rejected_config, 1, position.as_ptr(), std::ptr::null())
         };
         assert!(rejected.is_null());
+    }
+
+    #[test]
+    fn create_rejects_lengths_and_tolerances_out_of_range() {
+        type Field = fn(&mut RgsaddleIndexKConfig) -> &mut f64;
+        let lengths: [(&str, Field); 2] =
+            [("dr", |c| &mut c.dr), ("max_move", |c| &mut c.max_move)];
+        let tolerances: [(&str, Field); 3] = [
+            ("rotation_tol", |c| &mut c.rotation_tol),
+            ("force_tol", |c| &mut c.force_tol),
+            ("residual_tol", |c| &mut c.residual_tol),
+        ];
+        let position = [0.2_f64, -0.1, 0.3];
+        let accepts = |field: Field, value: f64| {
+            let mut config = indexk_config();
+            *field(&mut config) = value;
+            let session =
+                unsafe { rgsaddle_indexk_create(&config, 1, position.as_ptr(), std::ptr::null()) };
+            let accepted = !session.is_null();
+            unsafe { rgsaddle_indexk_free(session) };
+            accepted
+        };
+        for (name, field) in lengths.into_iter().chain(tolerances) {
+            for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1e-3] {
+                assert!(!accepts(field, value), "{name} = {value}");
+            }
+            assert!(accepts(field, 1e-3), "{name} = 1e-3");
+        }
+        for (name, field) in lengths {
+            assert!(!accepts(field, 0.0), "{name} = 0");
+        }
+        for (name, field) in tolerances {
+            assert!(accepts(field, 0.0), "{name} = 0");
+        }
     }
 
     #[test]

@@ -84,6 +84,11 @@ pub(crate) fn reject(config: &BandConfig, dof: usize) -> Result<(), SaddleError>
             "remove_rotation_and_translation is not combined with a free end".into(),
         ));
     }
+    if !dof.is_multiple_of(3) {
+        return Err(SaddleError::Invalid(
+            "remove_rotation_and_translation needs 3N coordinates".into(),
+        ));
+    }
     let atoms = dof / 3;
     if atoms < 3 {
         return Err(SaddleError::Invalid(
@@ -268,7 +273,7 @@ fn apply_transpose(coords: &mut [f64], rotation: &[[f64; 3]; 3], atoms: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kabsch::{QUATERNION_TIE, ZERO_SPECTRUM_HITS};
+    use crate::kabsch::QUATERNION_TIE;
     use crate::vec3::cross3;
 
     fn cloud(atoms: usize) -> Vec<f64> {
@@ -313,9 +318,7 @@ mod tests {
 
     #[test]
     fn an_all_zero_spectrum_takes_the_identity_return() {
-        ZERO_SPECTRUM_HITS.with(|hits| hits.set(0));
         let placed = place(Array2::zeros((2, 9)).view()).unwrap();
-        assert_eq!(ZERO_SPECTRUM_HITS.with(|hits| hits.get()), 1);
         for (row, got_row) in placed.rotations[1].iter().enumerate() {
             for (col, got) in got_row.iter().enumerate() {
                 let want = if row == col { 1.0 } else { 0.0 };

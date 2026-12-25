@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 _Static_assert(RGSADDLE_ABI_MAJOR == 2u, "main ABI major");
-#define RGSADDLE_EXPECTED_ABI_MINOR 78u
+#define RGSADDLE_EXPECTED_ABI_MINOR 79u
 _Static_assert(RGSADDLE_ABI_MINOR == RGSADDLE_EXPECTED_ABI_MINOR, "ABI minor");
 _Static_assert(RGSADDLE_BAND_NO_MIN_MODE == (1ull << 3), "band flag bit 3");
 _Static_assert(RGSADDLE_BAND_SPLINE_REPARAM == (1ull << 4), "band flag bit 4");
@@ -950,28 +950,28 @@ _Static_assert(_Generic(&rgsaddle_dimer_modified_newton_step, abi75_signature_rg
 _Static_assert(RGSADDLE_FIRE_RGMIN == 0, "fire schedule rgmin");
 _Static_assert(RGSADDLE_FIRE_GUENOLE2020 == 1, "fire schedule guenole2020");
 
-typedef rgsaddle_status_t (*abi78_signature_rgsaddle_band_set_fire_variant)(RgsaddleBand *band,
+typedef rgsaddle_status_t (*abi79_signature_rgsaddle_band_set_fire_variant)(RgsaddleBand *band,
                                                                             int32_t code);
 _Static_assert(_Generic(&rgsaddle_band_set_fire_variant,
-                        abi78_signature_rgsaddle_band_set_fire_variant: 1, default: 0),
+                        abi79_signature_rgsaddle_band_set_fire_variant: 1, default: 0),
                "rgsaddle_band_set_fire_variant signature");
 
-typedef rgsaddle_status_t (*abi78_signature_rgsaddle_band_fire_variant)(const RgsaddleBand *band,
+typedef rgsaddle_status_t (*abi79_signature_rgsaddle_band_fire_variant)(const RgsaddleBand *band,
                                                                         int32_t *out);
-_Static_assert(_Generic(&rgsaddle_band_fire_variant, abi78_signature_rgsaddle_band_fire_variant: 1,
+_Static_assert(_Generic(&rgsaddle_band_fire_variant, abi79_signature_rgsaddle_band_fire_variant: 1,
                         default: 0),
                "rgsaddle_band_fire_variant signature");
 
-typedef rgsaddle_status_t (*abi78_signature_rgsaddle_minmode_set_fire_variant)(
+typedef rgsaddle_status_t (*abi79_signature_rgsaddle_minmode_set_fire_variant)(
     RgsaddleMinMode *session, int32_t code);
 _Static_assert(_Generic(&rgsaddle_minmode_set_fire_variant,
-                        abi78_signature_rgsaddle_minmode_set_fire_variant: 1, default: 0),
+                        abi79_signature_rgsaddle_minmode_set_fire_variant: 1, default: 0),
                "rgsaddle_minmode_set_fire_variant signature");
 
-typedef rgsaddle_status_t (*abi78_signature_rgsaddle_minmode_fire_variant)(
+typedef rgsaddle_status_t (*abi79_signature_rgsaddle_minmode_fire_variant)(
     const RgsaddleMinMode *session, int32_t *out);
 _Static_assert(_Generic(&rgsaddle_minmode_fire_variant,
-                        abi78_signature_rgsaddle_minmode_fire_variant: 1, default: 0),
+                        abi79_signature_rgsaddle_minmode_fire_variant: 1, default: 0),
                "rgsaddle_minmode_fire_variant signature");
 
 #endif

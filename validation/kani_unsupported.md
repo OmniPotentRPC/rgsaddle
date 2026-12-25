@@ -22,11 +22,9 @@ The prove step is the only `cargo kani` invocation. It passes
 stays off, so `pulp` is not compiled. `pulp` contains global assembly,
 which Kani 0.68 rejects. Its only path into this crate is faer
 (`faer`, `faer-traits`, `gemm-common`, and `qd`; `cargo tree -i pulp`
-on a default build). Sella's dense spectrum is cyclic Jacobi through
-dimension 128. A larger block uses faer inside `exact_eigh` when the
-feature is on, and panics if that call is reached with the feature
-off. The sella harnesses do not enable a feature or a dependency the
-other shards lack.
+on a default build). With the feature off every dense spectrum comes
+from Jacobi rotations, at any order. The sella harnesses do not enable a
+feature or a dependency the other shards lack.
 
 `rgsaddle_indexk_step_at` is the one stub. Its null checks stay in
 `step_with`, which the harness calls. The session step after those
@@ -43,11 +41,9 @@ so the action only installs Kani. `--ignore-global-asm` is not used:
 the proofs do not reach `pulp`, and hiding its assembly would not be
 a proof of code this build does not contain.
 
-Connect and SQNM call faer for a dense self-adjoint spectrum. These
-guards return on a null pointer or a non-positive length before
-`from_raw_parts`, so they do not enter a session or those spectra.
-With the feature off those functions still compile, and they panic if
-reached, so a harness that entered them would fail.
+Connect calls faer for a dense self-adjoint spectrum. These guards
+return on a null pointer or a non-positive length before
+`from_raw_parts`, so they do not enter a session or that spectrum.
 
 `cap_max_abs` is two harnesses, null and short. The other 29 entry
 points keep both obligations in one harness. That is 31 proofs of 30

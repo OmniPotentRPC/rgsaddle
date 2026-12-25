@@ -1681,7 +1681,7 @@ fn project_hyperplane(
     force
 }
 
-fn euclidean(left: ArrayView1<f64>, right: ArrayView1<f64>) -> f64 {
+pub(crate) fn euclidean(left: ArrayView1<f64>, right: ArrayView1<f64>) -> f64 {
     left.iter()
         .zip(right.iter())
         .map(|(a, b)| {

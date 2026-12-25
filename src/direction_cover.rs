@@ -27,11 +27,12 @@
 //! \(\sum_{i\neq j} 1/\gamma_{ij}\) on the geodesic
 //! \(\gamma_{ij}=\arccos(\mathbf{u}_i\cdot\mathbf{u}_j)\) of Plasencia
 //! Gutiérrez, Argáez and Jónsson (*J. Chem. Theory Comput.* **2017**,
-//! *13*, 125, <https://doi.org/10.1021/acs.jctc.5b01216>), relaxed
-//! Gauss-Seidel from a seeded start, and ordered farthest point first. An
-//! arm is one (centre, cover point) pair. Its seed is the cover vector on
-//! the centre and, optionally, independent Gaussian components on every
-//! atom within [`DirectionCoverConfig::kick_radius`] of the centre.
+//! *13*, 125, <https://doi.org/10.1021/acs.jctc.5b01216>), relaxed from
+//! a seeded start by the Riemannian L-BFGS of `rgmin`, and ordered
+//! farthest point first. An arm is one (centre, cover point) pair. Its
+//! seed is the cover vector on the centre and, optionally, independent
+//! Gaussian components on every atom within
+//! [`DirectionCoverConfig::kick_radius`] of the centre.
 //!
 //! The ridge walk the seed starts is the one in the cited literature:
 //! the gradient-only uphill tracing of Quapp (*Chem. Phys. Lett.*
@@ -95,6 +96,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1};
 use rayon::prelude::*;
+use rgmin::{Control, Oblique, Oracle, Rlbfgs, minimize_rlbfgs};
+use rgsafemath_core::{
+    SpdFactor, SpdFactorError, StorageOrder, normal_cdf_certified, normal_pdf_certified,
+};
 
 use crate::art::{ArtConfig, ArtOutcome, ArtSeed, ArtSession, ArtStatus};
 use crate::band::Cell;
@@ -102,14 +107,10 @@ use crate::error::SaddleError;
 use crate::minmode::PointSurface;
 use crate::vec3::{cross3 as cross, dot3};
 
-/// Relative energy change that ends the cover relaxation.
+/// Relative energy change of one step that ends the cover relaxation.
 const COVER_ETOL: f64 = 1e-9;
-/// Smallest step of the cover relaxation.
-const COVER_STEP_MIN: f64 = 1e-14;
-/// Largest step of the cover relaxation.
-const COVER_STEP_MAX: f64 = 0.2;
-/// Shrink factor of a rejected cover step.
-const COVER_STEP_SHRINK: f64 = 2.5;
+/// Curvature pairs the cover relaxation stores.
+const COVER_MEMORY: usize = 8;
 /// Tried directions whose products count toward a gap's boundary.
 const BOUNDARY_NEIGHBOURS: usize = 3;
 /// Diagonal of the barrier kernel matrix added per unit variance.
@@ -141,7 +142,7 @@ pub struct DirectionCoverConfig {
     /// Signed cover points on each centre's sphere. 64 by default; at
     /// least 4.
     pub cover_points: usize,
-    /// Gauss-Seidel sweeps of the cover relaxation. 400 by default.
+    /// Most iterations of the cover relaxation. 400 by default.
     pub cover_sweeps: usize,
     /// Atoms within this distance of a centre get a Gaussian kick. Zero,
     /// the default, kicks no neighbour.
@@ -592,7 +593,7 @@ enum State {
 ///     .with_push_over(0.25);
 /// let config = DirectionCoverConfig::default().with_art(art);
 /// let mut cover = DirectionCover::new(&DoubleWell, array![-1.0, 0.0, 0.0], None, 7, config)?;
-/// let report = cover.run(&DoubleWell, CoverBudget::default().with_max_arms(12))?;
+/// let report = cover.run(&DoubleWell, CoverBudget::default().with_max_arms(48))?;
 /// assert_eq!(report.saddles.len(), 1);
 /// assert!(report.saddles[0].position[0].abs() < 0.05);
 /// assert!(report.saddles[0].hits > 1);
@@ -1091,7 +1092,7 @@ impl DirectionCover {
                     let (score, policy) = match &model {
                         None => (gap, ArmPolicy::Gap),
                         Some(model) => (
-                            model.expected_improvement(slot, self.cover[point])
+                            model.expected_improvement(slot, self.cover[point])?
                                 * gap_angle(&self.cover, &tried[slot], point)
                                 / PI,
                             ArmPolicy::ExpectedImprovement,
@@ -1286,7 +1287,7 @@ fn gap_angle(cover: &[[f64; 3]], tried: &[(usize, State)], point: usize) -> f64 
 struct CentreModel {
     points: Vec<[f64; 3]>,
     weights: Array1<f64>,
-    factor: Array2<f64>,
+    factor: SpdFactor,
     length_scale: f64,
 }
 
@@ -1296,11 +1297,12 @@ impl CentreModel {
     /// The kernel matrix is positive semi-definite, so the nugget
     /// [`KERNEL_NUGGET`] times the variance bounds its smallest
     /// eigenvalue from below. Scaled to a unit diagonal, that bound is
-    /// about `KERNEL_NUGGET`, and Demmel's sufficient condition for
-    /// Cholesky in floating point, smallest eigenvalue above
-    /// \(n\gamma_{n+1} \approx n^2 u\) (Higham, *Accuracy and Stability of
-    /// Numerical Algorithms*, 2nd ed., Theorem 10.7), then holds for
-    /// fewer than 9000 tried directions on the centre.
+    /// about `KERNEL_NUGGET`. In the same scale the entries of the
+    /// kernel matrix are off by \(6u\) at most, from the rounding of the
+    /// chord, the exponential and the product, and [`SpdFactor`] adds
+    /// \(4u\) at most. Together they move no eigenvalue by more than
+    /// \(10nu\), so every pivot is positive for fewer than
+    /// \(9\cdot 10^6\) tried directions on the centre.
     ///
     /// # Errors
     ///
@@ -1313,22 +1315,48 @@ impl CentreModel {
     ) -> Result<Self, SaddleError> {
         let n = obs.len();
         let points: Vec<[f64; 3]> = obs.iter().map(|(p, _)| *p).collect();
-        let mut k = Array2::zeros((n, n));
+        let mut k = vec![0.0; n * n];
         for i in 0..n {
-            for j in 0..n {
-                k[(i, j)] = variance * kernel(points[i], points[j], length_scale);
+            for j in 0..=i {
+                k[i * n + j] = variance * kernel(points[i], points[j], length_scale);
             }
-            k[(i, i)] += KERNEL_NUGGET * variance;
+            k[i * n + i] += KERNEL_NUGGET * variance;
         }
-        let factor = cholesky(&k)?;
-        let residual = Array1::from_iter(obs.iter().map(|(_, y)| y - mean));
-        let weights = cholesky_solve(&factor, &residual);
+        let factor = factor_kernel(k, n)?;
+        let mut weights: Vec<f64> = obs.iter().map(|(_, y)| y - mean).collect();
+        factor
+            .solve(&mut weights, 1, StorageOrder::ColMajor)
+            .map_err(kernel_error)?;
         Ok(Self {
             points,
-            weights,
+            weights: Array1::from_vec(weights),
             factor,
             length_scale,
         })
+    }
+
+    /// \(L^{-1}k\) for the factor \(L\) of the kernel matrix. Its squared
+    /// length is what the observations take from the variance.
+    fn explained(&self, k: &Array1<f64>) -> Result<Array1<f64>, SaddleError> {
+        let mut v = k.to_vec();
+        self.factor
+            .forward(&mut v, 1, StorageOrder::ColMajor)
+            .map_err(kernel_error)?;
+        Ok(Array1::from_vec(v))
+    }
+}
+
+/// Factor of the kernel matrix of `n` directions, whose lower triangle
+/// `k` holds by rows.
+fn factor_kernel(k: Vec<f64>, n: usize) -> Result<SpdFactor, SaddleError> {
+    SpdFactor::factor(k, n, StorageOrder::RowMajor).map_err(kernel_error)
+}
+
+fn kernel_error(error: SpdFactorError) -> SaddleError {
+    match error {
+        SpdFactorError::Pivot { column, .. } => SaddleError::Singular(column),
+        SpdFactorError::NonFinite { .. } => SaddleError::NonFinite("barrier model"),
+        SpdFactorError::Shape => SaddleError::Shape(error.to_string()),
     }
 }
 
@@ -1340,7 +1368,7 @@ struct BarrierModel {
 }
 
 impl BarrierModel {
-    fn expected_improvement(&self, slot: usize, u: [f64; 3]) -> f64 {
+    fn expected_improvement(&self, slot: usize, u: [f64; 3]) -> Result<f64, SaddleError> {
         let model = &self.centres[slot];
         let kx = Array1::from_iter(
             model
@@ -1349,14 +1377,14 @@ impl BarrierModel {
                 .map(|&p| self.variance * kernel(u, p, model.length_scale)),
         );
         let mu = self.mean + kx.dot(&model.weights);
-        let v = forward_substitute(&model.factor, &kx);
+        let v = model.explained(&kx)?;
         let sigma = (self.variance - v.dot(&v)).max(0.0).sqrt();
         let gain = self.target - mu;
         if sigma <= 1e-12 * self.variance.sqrt() {
-            return gain.max(0.0);
+            return Ok(gain.max(0.0));
         }
         let z = gain / sigma;
-        gain * normal_cdf(z) + sigma * normal_pdf(z)
+        Ok(gain * normal_cdf_certified(z) + sigma * normal_pdf_certified(z))
     }
 }
 
@@ -1395,73 +1423,6 @@ fn zero_scale_kernel(chord2: f64) -> f64 {
     }
 }
 
-/// Lower Cholesky factor of a symmetric positive definite matrix.
-///
-/// # Errors
-///
-/// [`SaddleError::Singular`] with the row of the first pivot that is not
-/// finite and positive.
-fn cholesky(a: &Array2<f64>) -> Result<Array2<f64>, SaddleError> {
-    let n = a.nrows();
-    let mut l = Array2::zeros((n, n));
-    for i in 0..n {
-        for j in 0..=i {
-            let mut sum = a[(i, j)];
-            for k in 0..j {
-                sum -= l[(i, k)] * l[(j, k)];
-            }
-            if i == j {
-                if !(sum.is_finite() && sum > 0.0) {
-                    return Err(SaddleError::Singular(i));
-                }
-                l[(i, i)] = sum.sqrt();
-            } else {
-                l[(i, j)] = sum / l[(j, j)];
-            }
-        }
-    }
-    Ok(l)
-}
-
-fn forward_substitute(l: &Array2<f64>, b: &Array1<f64>) -> Array1<f64> {
-    let n = b.len();
-    let mut y = Array1::zeros(n);
-    for i in 0..n {
-        let mut sum = b[i];
-        for k in 0..i {
-            sum -= l[(i, k)] * y[k];
-        }
-        y[i] = sum / l[(i, i)];
-    }
-    y
-}
-
-fn cholesky_solve(l: &Array2<f64>, b: &Array1<f64>) -> Array1<f64> {
-    let y = forward_substitute(l, b);
-    let n = y.len();
-    let mut x = Array1::zeros(n);
-    for i in (0..n).rev() {
-        let mut sum = y[i];
-        for k in (i + 1)..n {
-            sum -= l[(k, i)] * x[k];
-        }
-        x[i] = sum / l[(i, i)];
-    }
-    x
-}
-
-fn normal_pdf(z: f64) -> f64 {
-    (-0.5 * z * z).exp() / (2.0 * PI).sqrt()
-}
-
-/// Standard normal distribution function through `rgsafemath_core::erfc_certified`
-/// (subnormal-exact `< 0.62 ULP`, replacing Numerical Recipes `erfcc`).
-#[inline]
-fn normal_cdf(z: f64) -> f64 {
-    let x = -z / std::f64::consts::SQRT_2;
-    0.5 * rgsafemath_core::erfc_certified(x)
-}
-
 /// Surface counting the evaluations of one arm.
 struct Counted<'a, S: PointSurface> {
     inner: &'a S,
@@ -1488,11 +1449,11 @@ impl<S: PointSurface> PointSurface for Counted<'_, S> {
 }
 
 fn angle(a: [f64; 3], b: [f64; 3]) -> f64 {
-    dot3(a, b).clamp(-1.0, 1.0).acos()
+    rgsafemath_core::angle_rad(&a, &b)
 }
 
 fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
-    let n = dot3(v, v).sqrt();
+    let n = rgsafemath_core::blue_norm2(&v);
     (n.is_finite() && n > 1e-12).then(|| [v[0] / n, v[1] / n, v[2] / n])
 }
 
@@ -1560,15 +1521,17 @@ pub fn covering_radius_s2(points: &[[f64; 3]]) -> f64 {
 /// `n` signed unit vectors on \(S^2\), Thomson-spread from a seeded
 /// start and in farthest-point order.
 ///
-/// The relaxation is the Gauss-Seidel sweep of SoftSaddle
-/// `triangulation_hight_v2` with exponent one: each point in turn steps
-/// down the tangent gradient of its repulsion and keeps the step only if
-/// its energy does not rise, halving by 2.5 otherwise. The order starts
-/// at the Euclidean diameter pair and adds the point with the largest
-/// summed distance to those already placed, SoftSaddle
-/// `sort_initial_disp`.
+/// The repulsion is the one of SoftSaddle `triangulation_hight_v2` with
+/// exponent one, the sum of \(1/\gamma_{ij}\) over the pairs. At most
+/// `iterations` steps of the limited-memory Riemannian BFGS of Huang,
+/// Absil and Gallivan (*SIAM J. Optim.* **2018**, *28*, 470,
+/// <https://doi.org/10.1137/17M1127582>) take it to a local minimum on
+/// the product of the `n` unit spheres; zero returns the seeded start in
+/// its order. The order starts at the Euclidean diameter pair and adds
+/// the point with the largest summed distance to those already placed,
+/// SoftSaddle `sort_initial_disp`.
 #[must_use]
-pub fn sphere_cover(n: usize, sweeps: usize, seed: u64) -> Vec<[f64; 3]> {
+pub fn sphere_cover(n: usize, iterations: usize, seed: u64) -> Vec<[f64; 3]> {
     if n == 0 {
         return Vec::new();
     }
@@ -1583,82 +1546,68 @@ pub fn sphere_cover(n: usize, sweeps: usize, seed: u64) -> Vec<[f64; 3]> {
         })
         .collect();
     if n > 1 {
-        relax_cover(&mut points, sweeps);
+        relax_cover(&mut points, iterations);
     }
     let order = farthest_order(&points);
     order.into_iter().map(|i| points[i]).collect()
 }
 
-fn pair_energy(a: [f64; 3], b: [f64; 3]) -> f64 {
-    1.0 / (angle(a, b) + f64::EPSILON)
+/// Sum of \(1/\gamma_{ij}\) over the pairs of unit vectors in `x` and
+/// its gradient along the spheres.
+fn repulsion(x: ArrayView1<f64>) -> (f64, Array1<f64>) {
+    let points: Vec<[f64; 3]> = x
+        .exact_chunks(3)
+        .into_iter()
+        .map(|p| [p[0], p[1], p[2]])
+        .collect();
+    let mut energy = 0.0;
+    let mut gradient = Array1::zeros(x.len());
+    for (i, &a) in points.iter().enumerate() {
+        for (j, &b) in points.iter().enumerate().skip(i + 1) {
+            let gap = angle(a, b);
+            let inverse = 1.0 / (gap + f64::EPSILON);
+            energy += inverse;
+            let weight = inverse * inverse / (gap.sin() + f64::EPSILON);
+            let cosine = dot3(a, b);
+            for k in 0..3 {
+                gradient[3 * i + k] += weight * (b[k] - cosine * a[k]);
+                gradient[3 * j + k] += weight * (a[k] - cosine * b[k]);
+            }
+        }
+    }
+    (energy, gradient)
 }
 
-fn relax_cover(points: &mut [[f64; 3]], sweeps: usize) {
+/// Takes `points` to a local minimum of [`repulsion`].
+///
+/// The only test is the relative energy change of an accepted step. The
+/// angle has a kink where two points are antipodal, so the gradient stays
+/// finite at a minimum that holds such a pair, the octahedron for one,
+/// and a gradient test would never pass there.
+fn relax_cover(points: &mut [[f64; 3]], iterations: usize) {
     let n = points.len();
-    let mut step = vec![1.0_f64; n];
-    let total = |points: &[[f64; 3]]| {
-        let mut sum = 0.0;
-        for i in 0..points.len() {
-            for j in (i + 1)..points.len() {
-                sum += pair_energy(points[i], points[j]);
-            }
-        }
-        sum
+    let start: Array1<f64> = points.iter().flatten().copied().collect();
+    let control = Control::default()
+        .with_maxiter(iterations)
+        .with_gtol(0.0)
+        .with_etol(COVER_ETOL);
+    let method = Rlbfgs::default()
+        .with_memory(COVER_MEMORY)
+        .with_grad_ratio(0.0);
+    // The repulsion of unit vectors is finite, so this returns a point. The
+    // start is a cover as well.
+    let Ok(relaxed) = minimize_rlbfgs(
+        &Oblique::new(3, n),
+        &Oracle::unbounded(3 * n, repulsion),
+        start,
+        &control,
+        &method,
+    ) else {
+        return;
     };
-    let mut energy = total(points);
-    for sweep in 0..sweeps {
-        for j in 0..n {
-            let mut grad = [0.0; 3];
-            for i in 0..n {
-                if i == j {
-                    continue;
-                }
-                let d = dot3(points[i], points[j]).clamp(-1.0, 1.0);
-                let g = d.acos();
-                let tangent = (1.0 - d * d).sqrt();
-                let w = 1.0 / ((tangent + f64::EPSILON) * (g * g + f64::EPSILON));
-                for (component, &point) in grad.iter_mut().zip(&points[i]) {
-                    *component += w * point;
-                }
-            }
-            let radial = dot3(grad, points[j]);
-            for (component, &point) in grad.iter_mut().zip(&points[j]) {
-                *component -= radial * point;
-            }
-            let own = |p: [f64; 3], points: &[[f64; 3]]| {
-                (0..n)
-                    .filter(|&i| i != j)
-                    .map(|i| pair_energy(p, points[i]))
-                    .sum::<f64>()
-            };
-            let before = own(points[j], points);
-            loop {
-                let trial = unit([
-                    points[j][0] - step[j] * grad[0],
-                    points[j][1] - step[j] * grad[1],
-                    points[j][2] - step[j] * grad[2],
-                ]);
-                if let Some(trial) = trial
-                    && own(trial, points) <= before
-                {
-                    points[j] = trial;
-                    step[j] = step[j].min(COVER_STEP_MAX);
-                    break;
-                }
-                if step[j] > COVER_STEP_MIN {
-                    step[j] = (step[j] / COVER_STEP_SHRINK).max(COVER_STEP_MIN);
-                } else {
-                    break;
-                }
-            }
-        }
-        let now = total(points);
-        if sweep >= 10 && (energy - now).abs() <= COVER_ETOL * now.abs() {
-            break;
-        }
-        energy = now;
-        if (sweep + 1) % 20 == 0 {
-            step.fill(COVER_STEP_MAX);
+    for (point, row) in points.iter_mut().zip(relaxed.coords.exact_chunks(3)) {
+        if let Some(direction) = unit([row[0], row[1], row[2]]) {
+            *point = direction;
         }
     }
 }
@@ -1758,10 +1707,72 @@ mod tests {
                 closest = closest.min(angle(a, b));
             }
         }
-        // Tammes for 64 points is about 0.26 rad; a random set is far below.
-        assert!(closest > 0.2, "closest pair {closest}");
+        // The bound of Fejes Toth on the closest pair of 64 points is
+        // 0.477 rad; a random set is far below.
+        assert!(closest > 0.4, "closest pair {closest}");
         assert_eq!(cover, sphere_cover(64, 400, 7));
         assert_ne!(cover, sphere_cover(64, 400, 8));
+    }
+
+    /// Closed forms: two antipodes, the tetrahedron, the octahedron and
+    /// the icosahedron. No start ends below them and the best of twenty
+    /// reaches them. The next minima, the square for four points and one
+    /// at twelve, lie 1.4e-2 and 4.0e-3 higher.
+    #[test]
+    fn the_relaxation_reaches_the_platonic_covers() {
+        let tetrahedral = (-1.0_f64 / 3.0).acos();
+        let icosahedral = (0.2_f64.sqrt()).acos();
+        let exact = [
+            (2, 1.0 / PI),
+            (4, 6.0 / tetrahedral),
+            (6, 12.0 / (0.5 * PI) + 3.0 / PI),
+            (
+                12,
+                30.0 / icosahedral + 30.0 / (PI - icosahedral) + 6.0 / PI,
+            ),
+        ];
+        for (n, optimum) in exact {
+            let mut best = f64::INFINITY;
+            for seed in 0..20 {
+                let cover = sphere_cover(n, 400, seed);
+                let mut energy = 0.0;
+                for (i, &a) in cover.iter().enumerate() {
+                    for &b in &cover[i + 1..] {
+                        energy += 1.0 / angle(a, b);
+                    }
+                }
+                assert!(
+                    energy > optimum * (1.0 - 1e-12),
+                    "{n} points, seed {seed}: {energy} below {optimum}"
+                );
+                best = best.min(energy);
+            }
+            assert!(
+                best < optimum * (1.0 + 1e-4),
+                "{n} points: {best} above {optimum}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_repulsion_gradient_matches_a_central_difference() {
+        let points = sphere_cover(7, 0, 11);
+        let x: Array1<f64> = points.iter().flatten().copied().collect();
+        let (_, gradient) = repulsion(x.view());
+        // Differences of the energy along the sphere: `angle` does not see
+        // the length of its arguments, so the radial part is zero.
+        let h = 1e-5;
+        for k in 0..x.len() {
+            let (mut plus, mut minus) = (x.clone(), x.clone());
+            plus[k] += h;
+            minus[k] -= h;
+            let slope = (repulsion(plus.view()).0 - repulsion(minus.view()).0) / (2.0 * h);
+            assert!(
+                (gradient[k] - slope).abs() < 1e-7,
+                "component {k}: {} against {slope}",
+                gradient[k]
+            );
+        }
     }
 
     #[test]
@@ -1927,7 +1938,7 @@ mod tests {
             "posterior mean misses an observed barrier by {worst}"
         );
         for &u in held_out {
-            let v = forward_substitute(&centre.factor, &cross(u));
+            let v = centre.explained(&cross(u)).unwrap();
             let posterior = variance - v.dot(&v);
             assert!(
                 posterior > 0.0 && posterior <= variance,
@@ -1938,20 +1949,20 @@ mod tests {
 
     #[test]
     fn cholesky_refuses_an_indefinite_matrix() {
-        let indefinite = ndarray::array![[1.0, 2.0], [2.0, 1.0]];
         assert!(matches!(
-            cholesky(&indefinite),
+            factor_kernel(vec![1.0, 2.0, 2.0, 1.0], 2),
             Err(SaddleError::Singular(1))
         ));
         let definite = ndarray::array![[4.0, 2.0], [2.0, 3.0]];
-        let l = cholesky(&definite).unwrap();
+        let factor = factor_kernel(definite.iter().copied().collect(), 2).unwrap();
+        let l = Array2::from_shape_vec((2, 2), factor.lower(StorageOrder::RowMajor)).unwrap();
         assert!((l.dot(&l.t()) - &definite).iter().all(|e| e.abs() < 1e-12));
     }
 
     #[test]
     fn normal_cdf_matches_known_values() {
-        assert!((normal_cdf(0.0) - 0.5).abs() < 1e-7);
-        assert!((normal_cdf(1.0) - 0.841_344_746).abs() < 1e-6);
-        assert!((normal_cdf(-2.0) - 0.022_750_132).abs() < 1e-6);
+        assert!((normal_cdf_certified(0.0) - 0.5).abs() < 1e-7);
+        assert!((normal_cdf_certified(1.0) - 0.841_344_746).abs() < 1e-6);
+        assert!((normal_cdf_certified(-2.0) - 0.022_750_132).abs() < 1e-6);
     }
 }

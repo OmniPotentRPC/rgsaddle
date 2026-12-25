@@ -3,6 +3,41 @@
 
 The Rust sessions are the source of the mechanics. The Python classes in ~rgsaddle.ase~ follow the call shape of ASE's nudged elastic band, minimum-mode atoms, and Sella's ~run(fmax, steps)~. Where the numbers differ, the difference is the one the tests lock in.
 
+* From 2.1 to 3.0
+For a free energy profile, start with the [[https://rgflux.rgoswami.me/tutorials/pafi][PAFI example in rgflux]].
+For a rate on an optimized dividing plane, follow the [[https://rgflux.rgoswami.me/tutorials/oh-tst][OH-TST example]].
+Rust callers can find the integration functions and their types in [[https://rgflux.rgoswami.me/rustdoc/rgflux/ohtst/][the rgflux module reference]].
+No ~rgsaddle_*~ symbol was added or removed (ABI major 2, minor 78), so a host that makes none of the calls below only links the new library.
+The library no longer exports the ~minimage_*~ names, which none of its headers declared; a host that used them links minimage itself.
+~cargo cinstall~ installs the shared library as ~librgsaddle.so.3~, because cargo-c names it after the major version of the crate.
+A program linked with ~librgsaddle.so.2~ only has to be linked again.
+
+| Layer | 2.1 | 3.0 |
+|-------+-----+-----|
+| Rust | ~rgsaddle::hyperplane_ti~ behind the feature ~ohtst~ | ~rgflux::ohtst~, with the same type names, defaults and results |
+| Rust | ~THERMODYNAMIC_DERIVATIVE~ and ~spline::simpson_rule~ behind ~ohtst~ | the same names without a feature |
+| C, Fortran | ~rgsaddle_pafi_*~, ~rgsaddle_ohtst_*~ and ~rgsaddle_hyperplane_*~, ~pafi_handle~ and ~ohtst_handle~ | the same names, layouts and results; the first call loads ~librgflux~ |
+| Python | ~hyperplane_thermodynamic_integration~ | the same call; it raises ~RuntimeError~ without ~librgflux~ |
+
+@@rst::doc:`The C interface how-to <c-abi>`@@ says how ~librgflux~ is found and what the calls return without it.
+
+A crate that hands types of a dependency to this one, or takes them from it, needs the same version of that dependency: rgmin 2, rgdesc-core and rgdesc-conf 0.4, readcon-core 0.27, readcon-db 0.4, rgconf 0.6 to 0.8, rgpot-core 3.8 and rgsafemath-core 0.12.
+
+These settings keep their names and defaults, and now say what they bound:
+
+- ~GeodesicConfig~ and ~rgsaddle_geodesic_config_t~: ~grad_tol~ is the gradient of the path energy, ~max_move~ the displacement of one image in a step, and ~max_iterations~ counts steps that move all interior images.
+- ~DirectionCoverConfig::cover_sweeps~ counts iterations of the Riemannian L-BFGS.
+
+These results change:
+
+- ~geodesic_path~ and ~geodesic_interpolate~ converge, and their images end evenly spaced.
+- ~sphere_cover~ returns other directions for a seed, of the same quality.
+- ~force_match~ can return other pair parameters, at a smaller residual.
+- ~connect~ starts from a converged band of pair distances, and a single search can end at another index-1 saddle.
+- The trust-region band (~RtrConfig~, ~RGSADDLE_METHOD_RTR~) gets on where it used to stay at one point, and returns ~SaddleError::Stalled~ (~RGSADDLE_STALLED~) when its radius is under the spacing of the coordinates.
+- An angle constraint within 1.5e-8 of a straight or a folded bend is refused.
+- ~connect~ refuses step settings that cannot work with ~SaddleError::Invalid~ before its first surface call.
+
 * From 0.8 to 0.9
 In 0.8, fixed-energy tunneling paths, imaginary-time orbits and harmonic quantum rates lived in ~rgsaddle~ (~lineb~, ~line_neb~, ~lineb_solve~, ~rgsaddle_lineb_*~). In 0.9 those symbols are removed from ~rgsaddle~ and live in [[https://rginstanton.rgoswami.me/guide.html][rginstanton]]. Saddle searches and minimum-energy paths stay here. Rebuild C and Fortran callers against the 0.9 headers or module (ABI major 2).
 

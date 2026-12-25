@@ -1,6 +1,6 @@
 [package]
 name = "rgsaddle"
-version = "2.0.0"
+version = "3.2.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
@@ -12,22 +12,21 @@ keywords = ["neb", "saddle", "transition-state", "optimization"]
 categories = ["science"]
 
 [package.metadata.docs.rs]
-features = ["capi", "ohtst", "readcon-db"]
+features = ["capi", "readcon-db"]
 
 [lib]
 crate-type = ["lib", "cdylib", "staticlib"]
 
 [features]
 default = ["faer"]
-# The C header declares the OH-TST handle.
-capi = ["ohtst", "eindir-core/capi"]
+# The PAFI, OH-TST and lambda integration entries load librgflux at run time.
+capi = ["dep:libloading", "eindir-core/capi"]
 par = ["rgmin/par"]
 highs = ["rgmin/highs"]
-ohtst = []
-lammps = ["ohtst", "dep:capnp", "dep:libloading", "dep:rgpot-core"]
+lammps = ["dep:capnp", "dep:libloading", "dep:rgpot-core"]
 readcon = ["dep:readcon-core"]
-# The corpus and writer exchange ConFrame and FloatFormat across their API.
-# readcon-db 0.2.0 uses readcon-core 0.17.1 for both types.
+# The corpus and writer exchange ConFrame and FloatFormat across their API,
+# so readcon-db and this crate resolve one readcon-core.
 readcon-db = ["readcon", "dep:readcon-db"]
 chemfiles = ["readcon", "readcon-core/chemfiles"]
 # GMP and MPFR stay off the default build. `cargo test --features capi`
@@ -37,7 +36,7 @@ verify = ["dep:proptest", "dep:rug"]
 # out of the default graph because the profile schema needs capnp at build
 # time and the full PAFI cases need an external backend such as lammpc.
 pafi-repro = ["dep:capnp", "dep:rgpot-core"]
-# Dense self-adjoint spectra in connect, SQNM, and exact_eigh above
+# Dense self-adjoint spectra in connect and in exact_eigh above
 # dimension 128. On by default.
 # The Kani prove step passes `--no-default-features` so this stays off:
 # faer pulls pulp, and pulp's global assembly does not compile under Kani.
@@ -45,23 +44,25 @@ pafi-repro = ["dep:capnp", "dep:rgpot-core"]
 # would turn this feature on. The verify workflow overrides that command
 # and does not pass `--ignore-global-asm`.
 faer = ["dep:faer"]
-descriptor-core = ["dep:rgdesc-core"]
+# rgmin assembles the pullback metric; the band and the relaxation solvers
+# share that one definition.
+descriptor-core = ["dep:rgdesc-core", "rgmin/descriptor"]
 descriptor = ["descriptor-core", "dep:rgdesc-conf"]
 # Presence-aware rgconf Cap'n Proto patches. Separate from `descriptor`.
 conf = ["dep:rgconf", "dep:capnp"]
 [dependencies]
 dlpk = { version = "0.1.5", features = ["ndarray"] }
 # ConFrameWriter::new is RoundTrip and canonical stays off.
-readcon-core = { version = "=0.17.1", optional = true }
-readcon-db = { version = "=0.2.0", optional = true }
-# Free-end bands retract their terminal image through rgmin’s LevelSetConstraint,
-# and the rate methods that moved to rgflux use pcg_solve with partial
-# results; rgmin 1.4 carries both. The dimer rotation memory uses
-# LbfgsPairs::push_positive, which rgmin 1.6 adds.
-rgmin = "1.6"
+readcon-core = { version = "0.27.3", optional = true }
+readcon-db = { version = "0.4.0", optional = true }
+# Its types cross the interface of this crate. Free-end bands retract their
+# terminal image through its LevelSetConstraint, the dimer rotation memory
+# uses LbfgsPairs::push_positive, connect steps with Sqnm, and the conjugate
+# translation of the minimum mode measures its length with bb1_length.
+rgmin = "2.2.1"
 eindir-core = "0.6.0"
 ndarray = "0.17"
-rgsafemath-core = { version = "=0.6.0", features = ["ndarray"] }
+rgsafemath-core = { version = "0.12", features = ["ndarray"] }
 faer = { version = "0.24.4", optional = true, default-features = false, features = ["std", "linalg"] }
 rayon = "1.12"
 thiserror = "2"
@@ -72,21 +73,23 @@ thiserror = "2"
 # fail to compile. Enabling the same features here keeps one copy.
 either = { version = "1", features = ["use_std"] }
 zerocopy = { version = "0.8", features = ["derive"] }
-# crates.io. linkcell 0.4.2 and this crate share one minimage 0.2.3.
-# Default features keep the minimage_* C ABI and leave capi-compat-names
-# off, so mi_version is not exported next to mimalloc.
-linkcell = { version = "=0.4.2", default-features = false }
-minimage = "=0.2.3"
+# linkcell and this crate share one minimage, so the two move together.
+# Only the Rust API of both is used. Without default features neither
+# exports its C functions from this library.
+linkcell = { version = "0.8.9", default-features = false }
+minimage = { version = "0.3.6", default-features = false }
 proptest = { version = "1.6", optional = true }
 rug = { version = "1.27", optional = true }
 # The reproduction harness constructs rgpot-core's generated schema, whose
 # public Builder types use the Cap'n Proto 0.20 runtime.
 capnp = { version = "0.20", optional = true }
 libloading = { version = "0.8.9", optional = true }
-rgpot-core = { version = "=3.7.0", features = ["profile"], optional = true }
-rgdesc-core = { version = "0.3.0", optional = true }
-rgdesc-conf = { version = "0.3.0", optional = true }
-rgconf = { version = "0.6.0", optional = true, features = ["capnp-wire"] }
+rgpot-core = { version = "3.8.0", features = ["profile"], optional = true }
+rgdesc-core = { version = "0.4.0", optional = true }
+rgdesc-conf = { version = "0.4.1", optional = true }
+# rgconf 0.7 adds aliases to the messages that `conf` reads and no field, and
+# 0.8 leaves the messages alone, so all three versions work.
+rgconf = { version = ">=0.6.0, <0.9.0", optional = true, features = ["capnp-wire"] }
 
 [package.metadata.rgsaddle-lammps]
 lammpc-git = "https://github.com/OmniPotentRPC/lammpc"
@@ -102,7 +105,7 @@ faer = { version = "0.24.4", default-features = false, features = ["std", "linal
 sha2 = "0.10"
 # From crates.io. No dependencies of its own, so it adds no second copy of
 # eindir-core, dlpk or rgmin; its build script compiles its C kernels with cc.
-rgpot-pair = "=3.8.0"
+rgpot-pair = "3.8.0"
 
 [[bench]]
 name = "band_scaling"
@@ -123,6 +126,20 @@ opt-level = 3
 
 [profile.dev.package.gemm-common]
 opt-level = 3
+
+# colour_block_recovery_of_a_small_vacancy_is_bounded searches the pairs of
+# 6911 atoms 846 times. The recovery took 93 and 95 seconds with this crate
+# at opt-level 0, 9 and 10 at opt-level 3.
+[profile.dev.package.linkcell]
+opt-level = 3
+
+# Without a debug level of its own, a crate that a build script needs takes
+# the one of the tests as soon as the tests need that crate too. cbindgen in
+# the build script of eindir-core shares crates with criterion, so
+# `cargo test` would build eindir-core and rgmin a second time, and the
+# doctests that pass a type of rgmin to this crate would not compile.
+[profile.dev.build-override]
+debug = false
 
 # cargo test inherits dev and would compile this crate at opt-level 0.
 # colour_block_strong_scaling_on_vacancy_cells recovers a 10975-atom

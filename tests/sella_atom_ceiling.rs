@@ -234,11 +234,11 @@ fn non_finite_prediction_keeps_the_session() {
     infinite_slope[1] = f64::MAX;
 
     // On the Euclidean chart the seeded axes stay the free coordinates.
-    // One uphill step is longer than 1, so its curvature of -5e307 and
-    // the other uphill curvature of -1e308 sum past the finite range
-    // while the linear term overflows the other way. The prediction is
-    // NaN and the step itself stays finite.
-    let nan = || {
+    // The curvatures vanish next to a gradient at the finite extreme, so
+    // each of the three downhill steps has a length of 1 / sqrt(3). Their
+    // products with the gradient add past the extreme: the prediction is
+    // -inf and the step itself stays finite.
+    let negative_infinity = || {
         let mut session = SellaSaddleSession::on(
             config(),
             start(6),
@@ -247,25 +247,21 @@ fn non_finite_prediction_keeps_the_session() {
         )
         .unwrap();
         for axis in 0..18 {
-            let curvature = match axis {
-                0 => -5.0e307,
-                8 => -1.0e308,
-                _ => 2.0 + axis as f64,
-            };
+            let curvature = if axis < 2 { -1.0 } else { 1.0 } * (2.0 + axis as f64);
             let mut mode = Array1::zeros(18);
             mode[axis] = 1.0;
             session.seed_mode(mode.view(), curvature).unwrap();
         }
         session
     };
-    let mut nan_slope = Array1::zeros(18);
-    for axis in [0, 4, 8, 12] {
-        nan_slope[axis] = f64::MAX;
+    let mut downhill_slope = Array1::zeros(18);
+    for axis in [4, 8, 12] {
+        downhill_slope[axis] = f64::MAX;
     }
 
     for (mut used, mut fresh, slope) in [
         (positive_infinity(), positive_infinity(), infinite_slope),
-        (nan(), nan(), nan_slope),
+        (negative_infinity(), negative_infinity(), downhill_slope),
     ] {
         let before = bits(used.position());
         match used.step(&Push { slope }) {

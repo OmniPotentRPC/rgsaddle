@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Zip};
-use rgmin::{Accept, Control, FireVariant, Method, Solver};
+use rgmin::{Accept, Conjugacy, ConjugacyContext, Control, FireVariant, Method, SmallEigenError, Solver};
 
 use crate::error::SaddleError;
 use crate::force::ForceGate;
@@ -1578,8 +1578,7 @@ fn lanczos_mode<S: PointSurface>(
                 .for_each(|w, &q| *w -= q * overlap);
         }
         let b = w.dot(&*w).sqrt();
-        let theta = ritz.lowest(alpha, beta);
-        let s = &ritz.vector;
+        let (theta, s) = ritz.lowest(alpha, beta)?;
         let residual = b * s[j].abs();
         // Olsen, Kroes, Henkelman, Arnaldsson, and Jónsson, J. Chem.
         // Phys. 121, 9776 (2004), doi:10.1063/1.1809574: stop on the
@@ -1646,42 +1645,63 @@ struct LanczosWork {
     block: KrylovBlock,
 }
 
-/// Tables of [`lowest_ritz`], kept between calls.
+/// Lowest eigenpair of a Lanczos tridiagonal, in tables kept between calls.
 #[derive(Default)]
 struct RitzWork {
-    /// The tridiagonal, rotated in place, `k * k` row-major.
-    t: Vec<f64>,
-    /// Eigenvector table `v[row * k + col]`.
-    v: Vec<f64>,
-    /// The lowest eigenvector.
-    vector: Vec<f64>,
+    /// The diagonal, and the Ritz values after a solve.
+    values: Vec<f64>,
+    /// The couplings and one spare entry.
+    couplings: Vec<f64>,
+    /// The eigenvector of `values[j]` at `j * k..(j + 1) * k`.
+    vectors: Vec<f64>,
 }
 
 impl RitzWork {
-    /// [`lowest_ritz`] into these tables; the eigenvector lands in
-    /// `self.vector`.
-    fn lowest(&mut self, alpha: &[f64], beta: &[f64]) -> f64 {
+    /// Lowest eigenpair of the symmetric tridiagonal (`alpha`, `beta`). The
+    /// eigenvector is in the Lanczos basis. Its first component is not
+    /// negative, so the mode it forms stays on the side of the seed.
+    ///
+    /// An action that is not finite leaves no spectrum. The value is NaN then,
+    /// which a caller refuses as a curvature, and the mode is the seed.
+    fn lowest(&mut self, alpha: &[f64], beta: &[f64]) -> Result<(f64, &[f64]), SaddleError> {
         let k = alpha.len();
-        self.t.clear();
-        self.t.resize(k * k, 0.0);
-        for i in 0..k {
-            self.t[i * k + i] = alpha[i];
-            if i + 1 < k {
-                self.t[i * k + i + 1] = beta[i];
-                self.t[(i + 1) * k + i] = beta[i];
-            }
-        }
-        jacobi_eigen(&mut self.t, &mut self.v, k);
+        self.values.clear();
+        self.values.extend_from_slice(alpha);
+        self.couplings.clear();
+        self.couplings.extend_from_slice(beta);
+        self.couplings.push(0.0);
+        self.vectors.clear();
+        self.vectors.resize(k * k, 0.0);
+        let solved = rgmin::tridiagonal_eig_in_place(
+            &mut self.values,
+            &mut self.couplings,
+            &mut self.vectors,
+        );
         let mut lowest = 0;
-        for i in 1..k {
-            if self.t[i * k + i] < self.t[lowest * k + lowest] {
-                lowest = i;
+        match solved {
+            Ok(()) => {
+                for (j, value) in self.values.iter().enumerate() {
+                    if *value < self.values[lowest] {
+                        lowest = j;
+                    }
+                }
+            }
+            Err(SmallEigenError::NotFinite) => {
+                self.values[0] = f64::NAN;
+                self.vectors.fill(0.0);
+                self.vectors[0] = 1.0;
+            }
+            Err(error) => {
+                return Err(SaddleError::Solver(format!("Lanczos tridiagonal: {error}")));
             }
         }
-        self.vector.clear();
-        self.vector
-            .extend((0..k).map(|row| self.v[row * k + lowest]));
-        self.t[lowest * k + lowest]
+        let vector = &mut self.vectors[lowest * k..(lowest + 1) * k];
+        if vector[0] < 0.0 {
+            for component in vector.iter_mut() {
+                *component = -*component;
+            }
+        }
+        Ok((self.values[lowest], vector))
     }
 }
 
@@ -1711,14 +1731,6 @@ fn lanczos_ritz_agreed(
         return false;
     };
     ritz_value_agreed(theta, old, scale, rel_tol.unwrap_or(rotation_tol))
-}
-
-/// Lowest eigenpair of the symmetric tridiagonal (alpha, beta), with
-/// the eigenvector in the Lanczos basis.
-fn lowest_ritz(alpha: &[f64], beta: &[f64]) -> (f64, Vec<f64>) {
-    let mut work = RitzWork::default();
-    let theta = work.lowest(alpha, beta);
-    (theta, work.vector)
 }
 
 /// Components of an eigenvector with eigenvalue `lambda` on the Lanczos
@@ -1759,77 +1771,24 @@ fn lanczos_components(alpha: &[f64], beta: &[f64], lambda: f64) -> Option<Vec<f6
 /// Edinburgh 46, 289 (1927), doi:10.1017/S0370164600022070) then
 /// extrapolates `previous`, `theta`, and that prediction when the steps
 /// fall and shrink. Otherwise the prediction is the estimate.
-fn extrapolated_eigenvalue(alpha: &[f64], beta: &[f64], previous: Option<f64>, theta: f64) -> f64 {
+fn extrapolated_eigenvalue(
+    alpha: &[f64],
+    beta: &[f64],
+    previous: Option<f64>,
+    theta: f64,
+) -> Result<f64, SaddleError> {
     let mut ahead = alpha.to_vec();
     ahead.push(alpha[alpha.len() - 1]);
-    let (next, _) = lowest_ritz(&ahead, beta);
+    let (next, _) = RitzWork::default().lowest(&ahead, beta)?;
     let Some(previous) = previous else {
-        return next;
+        return Ok(next);
     };
     let (d1, d2) = (theta - previous, next - theta);
-    if d1 < 0.0 && d2 < 0.0 && d2 > d1 {
+    Ok(if d1 < 0.0 && d2 < 0.0 && d2 > d1 {
         next - d2 * d2 / (d2 - d1)
     } else {
         next
-    }
-}
-
-/// Cyclic Jacobi for a small symmetric matrix `a`, `n * n` row-major,
-/// diagonalized in place: the eigenvalues end on its diagonal. `v`
-/// receives the eigenvector table `v[row * n + col]`.
-// The rotation sweeps touch two columns of one row at a time, so an
-// index loop is the readable form here.
-#[allow(clippy::needless_range_loop)]
-fn jacobi_eigen(a: &mut [f64], v: &mut Vec<f64>, n: usize) {
-    v.clear();
-    v.resize(n * n, 0.0);
-    for i in 0..n {
-        v[i * n + i] = 1.0;
-    }
-    let scale = a
-        .iter()
-        .fold(0.0_f64, |largest, value| largest.max(value.abs()));
-    let off_tolerance = 1e-12 * scale;
-    for _sweep in 0..64 {
-        let mut off = 0.0;
-        for i in 0..n {
-            for value in a[i * n + i + 1..(i + 1) * n].iter() {
-                off += value * value;
-            }
-        }
-        if off <= off_tolerance * off_tolerance {
-            break;
-        }
-        for p in 0..n {
-            for qi in (p + 1)..n {
-                if a[p * n + qi].abs() <= 1e-18 * scale {
-                    continue;
-                }
-                let theta = (a[qi * n + qi] - a[p * n + p]) / (2.0 * a[p * n + qi]);
-                let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
-                let c = 1.0 / (t * t + 1.0).sqrt();
-                let s = t * c;
-                for k in 0..n {
-                    let akp = a[k * n + p];
-                    let akq = a[k * n + qi];
-                    a[k * n + p] = c * akp - s * akq;
-                    a[k * n + qi] = s * akp + c * akq;
-                }
-                for k in 0..n {
-                    let apk = a[p * n + k];
-                    let aqk = a[qi * n + k];
-                    a[p * n + k] = c * apk - s * aqk;
-                    a[qi * n + k] = s * apk + c * aqk;
-                }
-                for k in 0..n {
-                    let vkp = v[k * n + p];
-                    let vkq = v[k * n + qi];
-                    v[k * n + p] = c * vkp - s * vkq;
-                    v[k * n + qi] = s * vkp + c * vkq;
-                }
-            }
-        }
-    }
+    })
 }
 
 /// The surface's answer at one point.
@@ -2601,7 +2560,7 @@ impl MinModeSession {
         let mode = checked_mode(mode)?;
         // The solver's cached force at this point was inverted along the
         // old mode; a turn past the Householder cone also retires the pairs.
-        let turned = crate::vec3::acute_unit_angle_slice(
+        let turned = rgsafemath_core::acute_angle_rad(
             self.mode.as_slice().unwrap(),
             mode.as_slice().unwrap(),
         );
@@ -2627,7 +2586,7 @@ impl MinModeSession {
     /// also drops the L-BFGS pairs and the FIRE velocity. Inside the
     /// cone the history stays: it is the same mode, turned.
     fn retire_translation_memory(&mut self, turned: f64) {
-        if turned > MODE_RESET_ANGLE {
+        if !turned.is_finite() || turned > MODE_RESET_ANGLE {
             self.solver.forget();
             self.lbfgs_shadow.clear();
             self.clear_cg();
@@ -2984,7 +2943,7 @@ impl MinModeSession {
         };
         let old = self.mode.clone();
         let (curvature, rotations) = self.refresh_mode(&counted, g0.view())?;
-        self.pending_turn = crate::vec3::acute_unit_angle_slice(
+        self.pending_turn = rgsafemath_core::acute_angle_rad(
             old.as_slice().unwrap(),
             self.mode.as_slice().unwrap(),
         );
@@ -3126,16 +3085,18 @@ impl MinModeSession {
             w = &w - &(qi * overlap);
         }
         let b = w.dot(&w).sqrt();
-        let (theta, s) = lowest_ritz(&carry.alpha, &carry.beta);
+        let mut ritz = RitzWork::default();
+        let (theta, s) = ritz.lowest(&carry.alpha, &carry.beta)?;
         let capped = carry.alpha.len() == dim;
-        let coefficients = if !capped && b > 1e-12 * carry.scale {
+        let ahead = if !capped && b > 1e-12 * carry.scale {
             carry.beta.push(b);
             carry.q.push(w / b);
-            let target = extrapolated_eigenvalue(&carry.alpha, &carry.beta, carry.theta, theta);
-            lanczos_components(&carry.alpha, &carry.beta, target).unwrap_or(s)
+            let target = extrapolated_eigenvalue(&carry.alpha, &carry.beta, carry.theta, theta)?;
+            lanczos_components(&carry.alpha, &carry.beta, target)
         } else {
-            s
+            None
         };
+        let coefficients = ahead.as_deref().unwrap_or(s);
         carry.theta = Some(theta);
         let mut mode = Array1::zeros(dim);
         for (qi, ci) in carry.q.iter().zip(coefficients.iter()) {
@@ -3336,7 +3297,10 @@ impl MinModeSession {
     /// Polak-Ribiere, the same conjugacy Kästner and Sherwood, J. Chem.
     /// Phys. 128, 014106 (2008), doi:10.1063/1.2815812, use for the
     /// dimer rotation, with the Barzilai-Borwein length when the last
-    /// perpendicular secant is positive and `1/|λ|` otherwise. The atom
+    /// perpendicular secant is positive and `1/|λ|` otherwise. The
+    /// coefficient is `rgmin::Conjugacy::PolakRibierePlus` and the length
+    /// `rgmin::bb1_length`; the step stays here, because the reflected
+    /// force has no energy a line search of rgmin could test. The atom
     /// cap is the trust radius. A step that raises the energy is halved,
     /// up to four times.
     fn translate_cg<S: PointSurface>(
@@ -3352,12 +3316,12 @@ impl MinModeSession {
         perp_in_place(&mut g_perp, mode);
         let mut direction = -&g_perp;
         if let (Some(prev), Some(dir)) = (&self.cg_prev_perp, &self.cg_dir) {
-            let delta = &g_perp - prev;
-            let denom = prev.dot(prev);
-            if denom > 1e-24 {
-                let beta = (g_perp.dot(&delta) / denom).max(0.0);
-                direction = &direction + &(dir * beta);
-            }
+            let beta = Conjugacy::PolakRibierePlus.beta(&ConjugacyContext {
+                current_gradient: g_perp.view(),
+                previous_gradient: prev.view(),
+                previous_direction: dir.view(),
+            });
+            direction.scaled_add(beta, dir);
         }
         perp_in_place(&mut direction, mode);
         let alpha = self
@@ -3395,9 +3359,7 @@ impl MinModeSession {
         let mut g_new = arrived.clone();
         perp_in_place(&mut g_new, mode);
         let secant = &g_new - &g_perp;
-        let sy = step_perp.dot(&secant);
-        let ss = step_perp.dot(&step_perp);
-        self.cg_alpha = (sy > 1e-12 && ss > 0.0).then_some(ss / sy);
+        self.cg_alpha = rgmin::bb1_length(step_perp.view(), secant.view());
         self.cg_prev_perp = Some(g_new);
         self.cg_dir = Some(direction);
         Ok((
@@ -3843,7 +3805,7 @@ impl MinModeSession {
             // The solver cached the inverted force at this point under the
             // previous mode; the step must see the latest one. The mode's
             // sign is arbitrary, so the angle reads |cos|.
-            let turned = crate::vec3::acute_unit_angle_slice(
+            let turned = rgsafemath_core::acute_angle_rad(
                 previous_mode.as_slice().unwrap(),
                 self.mode.as_slice().unwrap(),
             );
@@ -3874,7 +3836,7 @@ impl MinModeSession {
                 });
                 let previous_mode = self.mode.clone();
                 let (arrived, arrived_rotations) = self.refresh_mode(&counted, gradient.view())?;
-                let turned = crate::vec3::acute_unit_angle_slice(
+                let turned = rgsafemath_core::acute_angle_rad(
                     previous_mode.as_slice().unwrap(),
                     self.mode.as_slice().unwrap(),
                 );
@@ -4011,7 +3973,7 @@ impl MinModeSession {
             // confirmation pays only for the required Hessian actions.
             let (mode, accepted_curvature, accepted_rotations, ready) =
                 self.mode_into_krylov(&counted, x.view(), centre.gradient.view())?;
-            let turned = crate::vec3::acute_unit_angle_slice(
+            let turned = rgsafemath_core::acute_angle_rad(
                 self.mode.as_slice().unwrap(),
                 mode.as_slice().unwrap(),
             );
@@ -4316,7 +4278,8 @@ mod tests {
     fn lanczos_components_at_a_ritz_value_are_the_ritz_vector() {
         let alpha = [2.0, -1.0, 3.0];
         let beta = [0.7, 0.4, 0.5];
-        let (theta, s) = super::lowest_ritz(&alpha, &beta[..2]);
+        let mut ritz = super::RitzWork::default();
+        let (theta, s) = ritz.lowest(&alpha, &beta[..2]).unwrap();
         let p = super::lanczos_components(&alpha, &beta, theta).unwrap();
         assert_abs_diff_eq!(p[3], 0.0, epsilon = 1e-10);
         let scale = s[0] / p[0];
@@ -5284,6 +5247,28 @@ mod tests {
         assert!(session.position()[1].abs() < 1e-2, "{}", session.position());
     }
 
+    /// The curvatures across the mode are 80 and 2. Only the length that
+    /// the last move measured serves both, and close to the saddle the
+    /// product of that move and its change of gradient is tiny.
+    #[test]
+    fn cg_translate_measures_its_length_close_to_the_saddle() {
+        for unit in [1.0, 1e-6] {
+            let config = MinModeConfig::default()
+                .with_force_tol(1e-3 * unit)
+                .with_max_move(0.2 * unit)
+                .with_rotation_angle_tol(0.0);
+            let start = array![0.002, 0.15, 0.1] * unit;
+            let mut session = MinModeSession::new(config, start, array![1.0, 0.0, 0.0]).unwrap();
+            session.set_cg_translate(true);
+            let report = session.run(&StiffWell, 40).unwrap();
+            assert_eq!(
+                report.status,
+                super::MinModeStatus::Converged,
+                "{unit:e}: {report:?}"
+            );
+        }
+    }
+
     #[test]
     fn projected_lbfgs_on_a_stiff_well_converges() {
         let config = MinModeConfig::default()
@@ -5387,8 +5372,11 @@ mod tests {
             // the converged mode, times the curvature and the length, is
             // inside force_tol.
             assert!(curvature < 0.0, "{kind:?}: {curvature}");
-            let cosine = cut_mode.dot(&full_mode).abs().min(1.0);
-            let sine = (1.0 - cosine * cosine).sqrt();
+            let sine = rgsafemath_core::acute_angle_rad(
+                cut_mode.as_slice().unwrap(),
+                full_mode.as_slice().unwrap(),
+            )
+            .sin();
             assert!(2.0 * 1e-3 * sine <= 1e-3, "{kind:?}: sin {sine}");
         }
     }

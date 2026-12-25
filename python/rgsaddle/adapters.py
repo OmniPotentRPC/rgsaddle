@@ -9,6 +9,7 @@ instantiate :class:`rgsaddle.DescriptorBand` or :class:`rgsaddle.Band` directly.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -28,12 +29,14 @@ _SYMBOL_TO_Z: dict[str, int] = {
     "Ni": 28, "Cu": 29, "Zn": 30, "Pd": 46, "Ag": 47, "Pt": 78, "Au": 79,
 }
 _MASS_TABLE: tuple[tuple[str, int, float], ...] = (
-    ("H", 1, 1.008), ("He", 2, 4.0026), ("Li", 3, 6.94), ("B", 5, 10.81),
-    ("C", 6, 12.011), ("N", 7, 14.007), ("O", 8, 15.999), ("F", 9, 18.998),
-    ("Na", 11, 22.990), ("Mg", 12, 24.305), ("Al", 13, 26.982), ("Si", 14, 28.085),
-    ("P", 15, 30.974), ("S", 16, 32.06), ("Cl", 17, 35.45), ("Ar", 18, 39.948),
-    ("Fe", 26, 55.845), ("Ni", 28, 58.693), ("Cu", 29, 63.546), ("Pd", 46, 106.42),
-    ("Ag", 47, 107.868), ("Pt", 78, 195.084), ("Au", 79, 196.967),
+    ("H", 1, 1.008), ("He", 2, 4.0026), ("Li", 3, 6.94), ("Be", 4, 9.0122),
+    ("B", 5, 10.81), ("C", 6, 12.011), ("N", 7, 14.007), ("O", 8, 15.999),
+    ("F", 9, 18.998), ("Ne", 10, 20.180), ("Na", 11, 22.990), ("Mg", 12, 24.305),
+    ("Al", 13, 26.982), ("Si", 14, 28.085), ("P", 15, 30.974), ("S", 16, 32.06),
+    ("Cl", 17, 35.45), ("Ar", 18, 39.948), ("K", 19, 39.098), ("Ca", 20, 40.078),
+    ("Fe", 26, 55.845), ("Co", 27, 58.933), ("Ni", 28, 58.693), ("Cu", 29, 63.546),
+    ("Zn", 30, 65.38), ("Pd", 46, 106.42), ("Ag", 47, 107.868), ("Pt", 78, 195.084),
+    ("Au", 79, 196.967),
 )
 _SYMBOL_TO_MASS: dict[str, float] = {sym: mass for sym, _, mass in _MASS_TABLE}
 
@@ -55,9 +58,12 @@ def _symbol_to_mass(symbol: str) -> float:
         return _SYMBOL_TO_MASS[sym]
     try:
         from ase.data import atomic_masses, atomic_numbers as ase_z
-        return float(atomic_masses[ase_z[sym]])
-    except Exception:
-        return 1.0
+        mass = float(atomic_masses[ase_z[sym]])
+    except Exception as exc:
+        raise ValueError(f"unknown chemical symbol {symbol!r}") from exc
+    if not (np.isfinite(mass) and mass > 0.0):
+        raise ValueError(f"non-positive mass for chemical symbol {symbol!r}")
+    return mass
 
 
 @dataclass
@@ -122,7 +128,18 @@ class BandFrames:
             if fixed_idx:
                 atoms.set_constraint(FixAtoms(indices=fixed_idx))  # type: ignore[no-untyped-call]
             if calculator is not None:
-                atoms.calc = calculator() if callable(calculator) else calculator
+                if callable(calculator) and not hasattr(calculator, "get_potential_energy"):
+                    atoms.calc = calculator()
+                elif self.n_images <= 1:
+                    atoms.calc = calculator
+                else:
+                    try:
+                        atoms.calc = copy.deepcopy(calculator)
+                    except Exception as exc:
+                        raise ValueError(
+                            "calculator instance cannot be copied; pass a class or a "
+                            "zero-argument factory so each image gets its own ASE calculator"
+                        ) from exc
             images.append(atoms)
         return images
 

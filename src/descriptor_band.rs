@@ -26,12 +26,15 @@ use rgdesc_conf::{ResolvedDescriptorConf, build_descriptor, from_capnp_bytes};
 use rgdesc_core::{
     AceConfig, AceDescriptor, CellSpec, CurvatureAdaptiveRetraction, Descriptor, GramPrecision,
     InverseDistanceConfig, InverseDistanceDescriptor, MorsePairConfig, MorsePairDescriptor,
-    NormalCurvatureReport, PullbackConfig, PullbackConstraints, PullbackMetric,
-    RiemannianNewtonCgResult, ScalarCurvatureReport, SoapConfig, SoapDescriptor, SystemView,
-    oas_sample_count, oas_shrinkage, regularized_pullback,
+    NormalCurvatureReport, PullbackMetric, RiemannianNewtonCgResult, ScalarCurvatureReport,
+    SoapConfig, SoapDescriptor, SystemView,
 };
-use rgmin::{Accept, Control, FireKind, Method, RigidMode, RigidRequest, RigidWorkspace, Solver};
-use rgsafemath_core::{Sum2, blue_norm2, dot2, mgs2_reorthogonalize, unit_roundoff};
+use rgmin::precon::DescriptorParams;
+use rgmin::{
+    Accept, Control, FireKind, Method, PreconSpec, RigidMode, RigidRequest, RigidWorkspace, Solver,
+};
+use rgsafemath_core::ndarray_ext::gemv_dot2_nd;
+use rgsafemath_core::{Sum2, blue_norm2, dot2, unit_roundoff};
 
 use crate::band::{BandSurface, Cell, lock_guard};
 use crate::error::SaddleError;
@@ -47,13 +50,6 @@ use crate::tangent::TangentKind;
 #[inline]
 const fn mach_eps() -> f64 {
     2.0 * unit_roundoff()
-}
-
-/// Derived orthogonality threshold \(\sqrt{2 u} = \sqrt{\varepsilon_{\mathrm{mach}}}\)
-/// (half the binary64 significand) for MGS2 horizontal-subspace construction.
-#[inline]
-fn constraint_eps() -> f64 {
-    mach_eps().sqrt()
 }
 
 /// Derived norm floor \(8 u = 4 \varepsilon_{\mathrm{mach}}\)
@@ -96,14 +92,11 @@ fn max_atom_displacement_norm(v: ArrayView1<'_, f64>) -> f64 {
     max_n
 }
 
-/// Construct an orthonormal horizontal basis \(Z \in \mathbb{R}^{3N \times k}\)
-/// (`k` vectors of length `3N`) via two-pass MGS2 + `mgs2_reorthogonalize` polish:
-/// - When any coordinate is frozen or `remove_rigid` is `false`, spans all unfrozen
-///   Cartesian coordinates with the exact canonical basis.
-/// - When `remove_rigid` is `true` and no coordinates are frozen, removes the 3
-///   rigid translations (periodic cells) or the 3 rigid translations plus the 2/3
-///   infinitesimal rigid rotations around the centroid (isolated linear/nonlinear
-///   molecules).
+/// Orthonormal basis of the horizontal tangent space at `pos`, as `rgmin`
+/// builds it for the descriptor manifold and preconditioner: the unfrozen
+/// coordinates when any coordinate is frozen or `remove_rigid` is `false`,
+/// otherwise the coordinates with rigid translations (periodic cells) or rigid
+/// translations and rotations (isolated molecules) projected out.
 fn build_horizontal_basis(
     pos: ArrayView1<'_, f64>,
     cell_spec: CellSpec,
@@ -125,149 +118,18 @@ fn build_horizontal_basis(
     if pos.iter().any(|v| !v.is_finite()) {
         return Err(SaddleError::NonFinite("positions"));
     }
-
-    let has_frozen = frozen_coordinates.iter().any(|&f| f);
-    if !remove_rigid || has_frozen {
-        let mut z_basis = Vec::with_capacity(n_dof);
-        for (c, &frozen) in frozen_coordinates.iter().enumerate() {
-            if !frozen {
-                let mut e = vec![0.0_f64; n_dof];
-                e[c] = 1.0;
-                z_basis.push(e);
-            }
-        }
-        return Ok(z_basis);
-    }
-
-    let n_atoms = n_dof / 3;
-    let has_pbc = match cell_spec {
+    let periodic = match cell_spec {
         CellSpec::Free => false,
         CellSpec::Orthorhombic { periodic, .. } | CellSpec::Triclinic { periodic, .. } => {
             periodic.iter().any(|&p| p)
         }
     };
-    let eps = constraint_eps();
-
-    let mut q_forb: Vec<Vec<f64>> = Vec::with_capacity(6);
-    let inv_sqrt_n = 1.0 / (n_atoms as f64).sqrt();
-    for ax in 0..3 {
-        let mut t = vec![0.0_f64; n_dof];
-        for a in 0..n_atoms {
-            t[3 * a + ax] = inv_sqrt_n;
-        }
-        q_forb.push(t);
-    }
-
-    if !has_pbc && n_atoms >= 2 {
-        let mut sx = Sum2::new();
-        let mut sy = Sum2::new();
-        let mut sz = Sum2::new();
-        for a in 0..n_atoms {
-            sx.add(pos[3 * a]);
-            sy.add(pos[3 * a + 1]);
-            sz.add(pos[3 * a + 2]);
-        }
-        let inv_n = 1.0 / (n_atoms as f64);
-        let c = [sx.value() * inv_n, sy.value() * inv_n, sz.value() * inv_n];
-
-        let mut rots = [
-            vec![0.0_f64; n_dof],
-            vec![0.0_f64; n_dof],
-            vec![0.0_f64; n_dof],
-        ];
-        for a in 0..n_atoms {
-            let dx = pos[3 * a] - c[0];
-            let dy = pos[3 * a + 1] - c[1];
-            let dz = pos[3 * a + 2] - c[2];
-            rots[0][3 * a + 1] = -dz;
-            rots[0][3 * a + 2] = dy;
-            rots[1][3 * a] = dz;
-            rots[1][3 * a + 2] = -dx;
-            rots[2][3 * a] = -dy;
-            rots[2][3 * a + 1] = dx;
-        }
-        let max_rot_norm = rots.iter().map(|r| blue_norm2(r)).fold(0.0_f64, f64::max);
-        if max_rot_norm > 0.0 {
-            let rot_thresh = eps * max_rot_norm;
-            for mut v in rots {
-                for _pass in 0..2 {
-                    for q in &q_forb {
-                        let dot = dot2(&v, q);
-                        if dot != 0.0 {
-                            for (vi, &qi) in v.iter_mut().zip(q.iter()) {
-                                *vi -= dot * qi;
-                            }
-                        }
-                    }
-                }
-                let nrm = blue_norm2(&v);
-                if nrm.is_finite() && nrm > rot_thresh {
-                    let inv = 1.0 / nrm;
-                    for vi in &mut v {
-                        *vi *= inv;
-                    }
-                    q_forb.push(v);
-                }
-            }
-        }
-    }
-
-    let mut z_basis: Vec<Vec<f64>> = Vec::with_capacity(n_dof.saturating_sub(q_forb.len()));
-    for c in 0..n_dof {
-        let mut e = vec![0.0_f64; n_dof];
-        e[c] = 1.0;
-        for _pass in 0..2 {
-            for q in &q_forb {
-                let dot = dot2(&e, q);
-                if dot != 0.0 {
-                    for (ei, &qi) in e.iter_mut().zip(q.iter()) {
-                        *ei -= dot * qi;
-                    }
-                }
-            }
-            for z in &z_basis {
-                let dot = dot2(&e, z);
-                if dot != 0.0 {
-                    for (ei, &zi) in e.iter_mut().zip(z.iter()) {
-                        *ei -= dot * zi;
-                    }
-                }
-            }
-        }
-        let nrm = blue_norm2(&e);
-        if nrm.is_finite() && nrm > eps {
-            let inv = 1.0 / nrm;
-            for ei in &mut e {
-                *ei *= inv;
-            }
-            z_basis.push(e);
-        }
-    }
-
-    let n_forb = q_forb.len();
-    let k = z_basis.len();
-    if k > 0 {
-        let total = n_forb + k;
-        let mut col_major = Vec::with_capacity(n_dof * total);
-        for q in &q_forb {
-            col_major.extend_from_slice(q);
-        }
-        for z in &z_basis {
-            col_major.extend_from_slice(z);
-        }
-        let rank = mgs2_reorthogonalize(&mut col_major, n_dof, total);
-        if rank != total {
-            return Err(SaddleError::Invalid(format!(
-                "horizontal basis MGS2 polish rank drop: expected {total}, got {rank}"
-            )));
-        }
-        for (j, col_dst) in z_basis.iter_mut().enumerate() {
-            let col = &col_major[(n_forb + j) * n_dof..(n_forb + j + 1) * n_dof];
-            col_dst.copy_from_slice(col);
-        }
-    }
-
-    Ok(z_basis)
+    Ok(rgmin::manifold::horizontal_basis_cols(
+        pos,
+        periodic,
+        remove_rigid,
+        Some(frozen_coordinates),
+    ))
 }
 
 /// Center a flat `3*n_atoms` coordinate vector at its geometric centroid.
@@ -277,12 +139,13 @@ fn center_cloud(pos: ArrayView1<'_, f64>) -> Vec<f64> {
     if n_atoms == 0 {
         return out;
     }
-    let mut mean = [0.0_f64; 3];
+    let mut acc = [Sum2::new(), Sum2::new(), Sum2::new()];
     for a in 0..n_atoms {
-        mean[0] += pos[3 * a];
-        mean[1] += pos[3 * a + 1];
-        mean[2] += pos[3 * a + 2];
+        for (axis, sum) in acc.iter_mut().enumerate() {
+            sum.add(pos[3 * a + axis]);
+        }
     }
+    let mean = [acc[0].value(), acc[1].value(), acc[2].value()];
     let inv = 1.0 / (n_atoms as f64);
     for a in 0..n_atoms {
         out[3 * a] = pos[3 * a] - mean[0] * inv;
@@ -295,89 +158,34 @@ fn center_cloud(pos: ArrayView1<'_, f64>) -> Vec<f64> {
 /// Atoms whose three Cartesian coordinates are frozen.
 ///
 /// Distances among those atoms do not vary, so this is `F` in
-/// [`oas_sample_count`].
+/// [`rgdesc_core::oas_sample_count`].
 fn frozen_atom_count(frozen_coordinates: &[bool]) -> usize {
     frozen_coordinates
-        .chunks_exact(3)
-        .filter(|chunk| chunk.iter().all(|&frozen| frozen))
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|atom| atom.iter().all(|&frozen| frozen))
         .count()
-}
-
-/// Exact horizontal dimension (free Cartesian DOFs minus rigid-body modes)
-/// for a molecular or periodic configuration.
-fn horizontal_dof_count(
-    pos: ArrayView1<'_, f64>,
-    has_cell: bool,
-    has_frozen: bool,
-    n_free: usize,
-) -> usize {
-    if has_frozen || n_free == 0 {
-        return n_free.max(1);
-    }
-    if has_cell {
-        return n_free.saturating_sub(3).max(1);
-    }
-    let n_atoms = pos.len() / 3;
-    if n_atoms <= 1 {
-        return n_free.saturating_sub(3).max(1);
-    }
-    let inv_n = 1.0 / (n_atoms as f64);
-    let mut cx = 0.0_f64;
-    let mut cy = 0.0_f64;
-    let mut cz = 0.0_f64;
-    for a in 0..n_atoms {
-        cx += pos[3 * a];
-        cy += pos[3 * a + 1];
-        cz += pos[3 * a + 2];
-    }
-    cx *= inv_n;
-    cy *= inv_n;
-    cz *= inv_n;
-    // 3x3 position covariance C = sum_a (r_a - c)(r_a - c)^T determines exact
-    // rotational rank (rank 0: coincident, rank 1: linear molecule with 2
-    // rotational modes, rank >= 2: 3 rotational modes).
-    let mut c = [[0.0_f64; 3]; 3];
-    for a in 0..n_atoms {
-        let d = [pos[3 * a] - cx, pos[3 * a + 1] - cy, pos[3 * a + 2] - cz];
-        for r in 0..3 {
-            for col in 0..3 {
-                c[r][col] += d[r] * d[col];
-            }
-        }
-    }
-    let tr = c[0][0] + c[1][1] + c[2][2];
-    if tr <= mach_eps() {
-        return n_free.saturating_sub(3).max(1);
-    }
-    // Sum of 2x2 principal minors equals lambda1*lambda2 + lambda2*lambda3 + lambda3*lambda1.
-    // It vanishes if and only if rank(C) <= 1 (linear molecule, 5 rigid modes).
-    let minor_sum = (c[0][0] * c[1][1] - c[0][1] * c[1][0])
-        + (c[1][1] * c[2][2] - c[1][2] * c[2][1])
-        + (c[2][2] * c[0][0] - c[2][0] * c[0][2]);
-    let n_rigid = if minor_sum <= mach_eps() * tr * tr {
-        5
-    } else {
-        6
-    };
-    n_free.saturating_sub(n_rigid).max(1)
 }
 
 /// E(3)-invariant Kabsch-aligned chord `R(neighbor -> curr) * neighbor_c - curr_c`
 /// for isolated molecules (`Cell::None` with no frozen coordinates).
 ///
 /// Guarantees that any rigid translation or proper rotation applied independently
-/// to neighboring images leaves the configuration-space chord invariant.
-fn kabsch_aligned_delta(curr: ArrayView1<'_, f64>, neighbor: ArrayView1<'_, f64>) -> Array1<f64> {
+/// to neighboring images leaves the configuration-space chord invariant. A fit
+/// that fails is an error: the plain chord has no such invariance.
+fn kabsch_aligned_delta(
+    curr: ArrayView1<'_, f64>,
+    neighbor: ArrayView1<'_, f64>,
+) -> Result<Array1<f64>, SaddleError> {
     let n_dof = curr.len();
     let n_atoms = n_dof / 3;
     if n_atoms < 2 {
-        return &neighbor - &curr;
+        return Ok(&neighbor - &curr);
     }
     let curr_c = center_cloud(curr);
     let neigh_c = center_cloud(neighbor);
-    let Ok(rot) = kabsch_rotation(&neigh_c, &curr_c, n_atoms) else {
-        return &neighbor - &curr;
-    };
+    let rot = kabsch_rotation(&neigh_c, &curr_c, n_atoms)?;
     let mut delta = Array1::<f64>::zeros(n_dof);
     for a in 0..n_atoms {
         let p = [neigh_c[3 * a], neigh_c[3 * a + 1], neigh_c[3 * a + 2]];
@@ -386,7 +194,7 @@ fn kabsch_aligned_delta(curr: ArrayView1<'_, f64>, neighbor: ArrayView1<'_, f64>
             delta[3 * a + r] = rotated - curr_c[3 * a + r];
         }
     }
-    delta
+    Ok(delta)
 }
 
 /// Converts an `rgsaddle::Cell` into an `rgdesc_core::CellSpec`.
@@ -1150,11 +958,6 @@ impl DescriptorBandState {
 
         let d = descs[0].len();
         let unit_weights = Array1::<f64>::ones(d);
-        let constraints = PullbackConstraints {
-            frozen_coordinates: self.frozen_coordinates.clone(),
-            rigid_group_labels: Vec::new(),
-            remove_translation: self.config.remove_translation,
-        };
         let n_free = self
             .frozen_coordinates
             .iter()
@@ -1304,70 +1107,18 @@ impl DescriptorBandState {
                 tau_p /= tau_p_norm;
             }
 
-            // Scale-normalized Tikhonov damping so G_lambda = J^T J + lambda_eff I has
-            // descriptor-scale-invariant conditioning across SOAP, ACE, Morse, and InvDist.
-            // `config.damping == 0.0` selects closed-form parameter-free OAS shrinkage
-            // (Chen-Wiesel-Eldar-Hero 2010, Eq. 23) over the horizontal internal subspace.
-            // The sample count is `oas_sample_count`: in a free cell,
-            // `min(active rows, N(N-1)/2 - F(F-1)/2)`, with `F` the atoms whose
-            // three coordinates are frozen. A periodic cell keeps the active-row count.
-            let (eff_damping, oas_flat) = if self.config.damping == 0.0 {
-                let free_cols: Vec<Vec<f64>> = (0..n_dof)
-                    .filter(|&c| !self.frozen_coordinates[c])
-                    .map(|c| j_mat.column(c).iter().copied().collect())
-                    .collect();
-                let k_col = free_cols.len();
-                let k_horiz =
-                    horizontal_dof_count(band_pos.row(i), self.cell.is_some(), has_frozen, k_col);
-                let mut tr_a = 0.0_f64;
-                let mut tr_a2 = 0.0_f64;
-                for ci in 0..k_col {
-                    let diag = dot2(&free_cols[ci], &free_cols[ci]).max(0.0);
-                    tr_a += diag;
-                    tr_a2 += diag * diag;
-                    for cj in (ci + 1)..k_col {
-                        let v = dot2(&free_cols[ci], &free_cols[cj]);
-                        tr_a2 += 2.0 * v * v;
-                    }
-                }
-                let mean_sv2 = (tr_a / (k_horiz as f64)).max(mach_eps());
-                let row_thresh = mach_eps() * mean_sv2;
-                let mut active_rows = 0usize;
-                for r in 0..d {
-                    let mut rn2 = 0.0_f64;
-                    for c in 0..n_dof {
-                        if !self.frozen_coordinates[c] {
-                            let v = j_mat[[r, c]];
-                            rn2 += v * v;
-                        }
-                    }
-                    if rn2 > row_thresh {
-                        active_rows += 1;
-                    }
-                }
-                let n_samples = oas_sample_count(
-                    active_rows,
-                    n_atoms,
-                    frozen_atom_count(&self.frozen_coordinates),
-                    self.cell_spec.is_periodic(),
-                );
-                let rho = oas_shrinkage(tr_a, tr_a2, k_horiz, n_samples);
-                // The divided ridge λ = (ρ/(1-ρ)) μ is the convex estimator
-                // G = (1-ρ) A + ρ μ I written as (1-ρ)(A + λ I). That identity
-                // holds only for ρ < 1. At the OAS clip ρ = 1 the same estimator
-                // is G = μ I, which is the limit of the divided ridge, not
-                // A + μ I. Images on a band with n_samples = k (three and four
-                // atoms, where the free-cell distance count equals the internal
-                // dimension) sit on both sides of the clip, so substituting
-                // λ = μ makes the tangent, the spring and the fold weight jump.
-                // The clip therefore takes the limit: descriptor spring and
-                // descriptor-tangent weight vanish, and the fold guard keeps
-                // the rigid-mode-free chord. Unclipped images keep λ = (ρ/(1-ρ)) μ.
-                let flat = rho >= 1.0 - mach_eps();
-                let ratio = if flat { 1.0 } else { rho / (1.0 - rho) };
-                // Pullback damping stays finite. On the clip the fold weight
-                // and the spring take the ρ → 1 limit below.
-                (ratio * mean_sv2, flat)
+            // One pullback metric per image, assembled and factored by rgdesc on the
+            // horizontal basis rgmin builds. `config.damping == 0.0` selects the
+            // closed-form OAS estimator (1 - rho) J_Z^T J_Z + rho mu I using
+            // `rgdesc_core::oas_sample_count` (`min(active rows, N(N-1)/2 - F(F-1)/2)`
+            // in a free cell, active rows in a periodic cell), which is (1 - rho)
+            // times the ridge form J_Z^T J_Z + lambda_eff I with
+            // lambda_eff = rho mu / (1 - rho) for rho < 1. At the OAS clip rho = 1
+            // the convex estimator is mu I, the limit of the divided ridge, not
+            // A + mu I; `oas_flat` takes that rho -> 1 limit in the fold weight
+            // and descriptor spring below so clipped and unclipped images do not jump.
+            let explicit_damping = if self.config.damping == 0.0 {
+                0.0
             } else if self.scale_normalized_damping {
                 let mut frob2 = Sum2::new();
                 for c in 0..n_dof {
@@ -1378,33 +1129,64 @@ impl DescriptorBandState {
                         }
                     }
                 }
-                (
-                    self.config.damping * (frob2.value().max(0.0) / n_free).max(mach_eps()),
-                    false,
-                )
+                self.config.damping * (frob2.value().max(0.0) / n_free).max(mach_eps())
             } else {
-                (self.config.damping, false)
+                self.config.damping
             };
-            let pb_cfg = PullbackConfig {
-                damping: eff_damping,
-                trust_radius: f64::MAX,
-                length_scale: 1.0,
+            let z_basis = build_horizontal_basis(
+                band_pos.row(i),
+                self.cell_spec,
+                &self.frozen_coordinates,
+                self.config.remove_translation,
+            )?;
+            let assemble = |damping: f64| {
+                PullbackMetric::from_jacobian_with_basis(
+                    j_mat.view(),
+                    unit_weights.view(),
+                    z_basis.clone(),
+                    self.frozen_coordinates.clone(),
+                    damping,
+                    false,
+                    GramPrecision::AdaptiveCompensated,
+                    n_atoms,
+                    frozen_atom_count(&self.frozen_coordinates),
+                    self.cell_spec.is_periodic(),
+                )
+                .map_err(|e| SaddleError::Invalid(e.to_string()))
+            };
+            let mut metric = assemble(explicit_damping)?;
+            let (eff_damping, ridge_scale, oas_flat) = match metric.oas_rho() {
+                Some(rho) if rho < 1.0 - mach_eps() => {
+                    (metric.eff_damping() / (1.0 - rho), 1.0 - rho, false)
+                }
+                Some(_) => {
+                    // Full shrinkage (rho >= 1 - eps): pullback damping stays finite
+                    // while the fold weight and descriptor spring take the rho -> 1
+                    // limit below.
+                    let k = metric.free_dim().max(1) as f64;
+                    let mean_eig = (metric.trace_gram() / k).max(mach_eps());
+                    metric = assemble(mean_eig)?;
+                    (metric.eff_damping(), 1.0, true)
+                }
+                None => (metric.eff_damping(), 1.0, false),
+            };
+            // Pull a descriptor-space vector into Cartesian space as
+            // (J_Z^T J_Z + lambda_eff I)^{-1} J^T v on the horizontal subspace.
+            let pull_back = |v: ArrayView1<'_, f64>| -> Result<Array1<f64>, SaddleError> {
+                let jt_v = gemv_dot2_nd(j_mat.t(), v);
+                let rhs: Vec<f64> = jt_v.iter().copied().collect();
+                let step = metric
+                    .riemannian_gradient(&rhs)
+                    .map_err(|e| SaddleError::Invalid(e.to_string()))?;
+                Ok(Array1::from_vec(step) * ridge_scale)
             };
 
             // Pull tangent into Cartesian space via G_lambda^{-1} J_i^T tau_p.
-            let pb_tan = regularized_pullback(
-                j_mat.view(),
-                tau_p.view(),
-                unit_weights.view(),
-                None,
-                &constraints,
-                pb_cfg,
-            )
-            .map_err(|e| SaddleError::Invalid(e.to_string()))?;
+            let pb_tan_step = pull_back(tau_p.view())?;
 
             // `dx = G^{-1} J^T tau_p` is already the Cartesian tangent.
             // `J dx` lies in col(J) and is not fed back into `tau_r`.
-            let mut tau_r = pb_tan.step;
+            let mut tau_r = pb_tan_step;
             let tau_r_norm = safe_norm(tau_r.view());
             if tau_r_norm > mach_eps() {
                 tau_r /= tau_r_norm;
@@ -1418,8 +1200,8 @@ impl DescriptorBandState {
             let (mut dr_plus, mut dr_minus) =
                 if self.config.remove_translation && self.cell.is_none() && !has_frozen {
                     (
-                        kabsch_aligned_delta(band_pos.row(i), band_pos.row(i + 1)),
-                        -&kabsch_aligned_delta(band_pos.row(i), band_pos.row(i - 1)),
+                        kabsch_aligned_delta(band_pos.row(i), band_pos.row(i + 1))?,
+                        -kabsch_aligned_delta(band_pos.row(i), band_pos.row(i - 1))?,
                     )
                 } else {
                     let mut dp = &band_pos.row(i + 1) - &band_pos.row(i);
@@ -1463,7 +1245,9 @@ impl DescriptorBandState {
                     broken_rotation: [false; 3],
                 };
                 if let Some(slice) = tau_int.as_slice_mut() {
-                    rigid_ws.project(slice, &req);
+                    rigid_ws
+                        .project(slice, &req)
+                        .map_err(|e| SaddleError::Invalid(e.to_string()))?;
                 }
             }
             let tau_int_norm = safe_norm(tau_int.view());
@@ -1503,7 +1287,7 @@ impl DescriptorBandState {
                 } else {
                     (1.0 + cos_fold).clamp(0.0, 1.0)
                 };
-                let j_tr = j_mat.dot(&tau_r);
+                let j_tr = gemv_dot2_nd(j_mat.view(), tau_r.view());
                 let j_tr_sq = safe_dot(j_tr.view(), j_tr.view()).max(0.0);
                 // ρ → 1- sends φ → 0. The clip must take that limit, not the
                 // φ of the λ = μ substitute.
@@ -1548,7 +1332,7 @@ impl DescriptorBandState {
                     spring_ks[i] * arc_lengths[i] - spring_ks[i - 1] * arc_lengths[i - 1];
                 // Tangent-restricted metric-scaled parallel spring along tau_r:
                 //   F_spring = [||J_i tau_r|| / (||J_i tau_r||^2 + lambda_eff)] * (k_+ d_+ - k_- d_-) * tau_r
-                let j_tau = j_mat.dot(&tau_r);
+                let j_tau = gemv_dot2_nd(j_mat.view(), tau_r.view());
                 let j_tau_sq = safe_dot(j_tau.view(), j_tau.view()).max(0.0);
                 let j_tau_norm = j_tau_sq.sqrt();
                 // Divided-ridge spring. ρ → 1- sends it to 0; the λ = μ
@@ -1560,19 +1344,11 @@ impl DescriptorBandState {
                     spring_mag * j_tau_norm / (j_tau_sq + eff_damping)
                 };
                 let f_spring_par = &tau_r * spring_cart;
-                if self.config.doubly_nudged {
+                if self.config.doubly_nudged && !oas_flat {
                     // Trygubenko-Wales (2004) doubly-nudged orthogonal descriptor spring pulled back via G_lambda^{-1} J_i^T.
                     let f_spring_desc = &dp_plus * spring_ks[i] - &dp_minus * spring_ks[i - 1];
-                    let dneb_pb = regularized_pullback(
-                        j_mat.view(),
-                        f_spring_desc.view(),
-                        unit_weights.view(),
-                        None,
-                        &constraints,
-                        pb_cfg,
-                    )
-                    .map_err(|e| SaddleError::Invalid(e.to_string()))?;
-                    let f_dneb = dneb_component(dneb_pb.step.view(), tau_r.view(), f_perp.view());
+                    let dneb_step = pull_back(f_spring_desc.view())?;
+                    let f_dneb = dneb_component(dneb_step.view(), tau_r.view(), f_perp.view());
                     &f_perp + &f_spring_par + &f_dneb
                 } else {
                     &f_perp + &f_spring_par
@@ -1618,7 +1394,7 @@ const DEFAULT_BAND_LBFGS_MEMORY: usize = 10;
 /// Computes Henkelman–Jónsson tangents and energy-weighted springs in descriptor
 /// space, projects tangents onto \(\operatorname{col}(J_i)\) to eliminate
 /// off-manifold drift, pulls back spring and tangent vectors via
-/// \(G_\lambda = J_i^T J_i + \lambda I\) (`rgdesc_core::regularized_pullback`),
+/// \(G_\lambda = J_i^T J_i + \lambda I\) ([`rgdesc_core::PullbackMetric`]),
 /// removes rigid modes through [`rgmin::RigidWorkspace`], wraps periodic
 /// chords via [`Cell::minimum_image`] (`minimage`), steps interior images
 /// through [`rgmin::Solver`] (L-BFGS under `Accept::Step` by default, or any
@@ -1638,6 +1414,8 @@ pub struct DescriptorBandSession {
     max_normal_curvature: f64,
     geodesic_clipped_steps: usize,
     last_lbfgs_h0: Option<f64>,
+    metric_optimizer: bool,
+    metric_installed: bool,
 }
 
 impl DescriptorBandSession {
@@ -1706,6 +1484,8 @@ impl DescriptorBandSession {
             max_normal_curvature: 0.0,
             geodesic_clipped_steps: 0,
             last_lbfgs_h0: None,
+            metric_optimizer: false,
+            metric_installed: false,
         })
     }
 
@@ -1764,6 +1544,7 @@ impl DescriptorBandSession {
         let (n_images, n_dof) = self.positions.dim();
         let interior_dof = (n_images - 2) * n_dof;
         self.solver = build_descriptor_solver(&self.state.config, &method, interior_dof);
+        self.metric_installed = false;
         self.method = method;
         self.last_lbfgs_h0 = None;
         *lock_guard(&self.state.last_eval) = None;
@@ -1850,6 +1631,53 @@ impl DescriptorBandSession {
         self.positions.nrows()
     }
 
+    /// Step the band in the descriptor pullback metric.
+    ///
+    /// The band solver is an `rgmin` session; this installs
+    /// `rgmin::PreconSpec::DescriptorBand` on it, the block-diagonal matrix of
+    /// the OAS pullback metric of each interior image. L-BFGS then takes the
+    /// inverse metric as its initial inverse Hessian and FIRE takes the metric
+    /// as its mass, exactly as an `rgmin` relaxation does with
+    /// `PreconSpec::Descriptor`; `rgmin` rebuilds the metric as the images
+    /// move. Convergence is still judged on the Cartesian band force, which
+    /// the metric never rescales. Bands with frozen coordinates are refused.
+    #[must_use]
+    pub fn with_metric_optimizer(mut self, enabled: bool) -> Self {
+        self.metric_optimizer = enabled;
+        self.metric_installed = false;
+        self
+    }
+
+    /// Install the band metric on the current solver.
+    fn install_metric(&mut self) -> Result<(), SaddleError> {
+        if self.state.frozen_coordinates.iter().any(|f| *f) {
+            return Err(SaddleError::Invalid(
+                "the metric optimizer does not support frozen coordinates".into(),
+            ));
+        }
+        let n_images = self.positions.nrows();
+        let n_dof = self.positions.ncols();
+        let mut interior = Array1::<f64>::zeros((n_images - 2) * n_dof);
+        for i in 1..n_images - 1 {
+            interior
+                .slice_mut(s![(i - 1) * n_dof..i * n_dof])
+                .assign(&self.positions.row(i));
+        }
+        let params = DescriptorParams::default().with_damping(self.state.config.damping);
+        self.solver
+            .set_precon(PreconSpec::DescriptorBand {
+                descriptor: Arc::clone(&self.state.descriptor),
+                positions: interior.view(),
+                images: n_images - 2,
+                atomic_numbers: self.state.atomic_numbers.clone(),
+                cell: self.state.cell_spec,
+                params: &params,
+            })
+            .map_err(|e| SaddleError::Solver(e.to_string()))?;
+        self.metric_installed = true;
+        Ok(())
+    }
+
     /// Move interior image `image` to `position` (length `3 * n_atoms`).
     ///
     /// Frozen coordinates keep their values. The cached band evaluation and
@@ -1889,6 +1717,7 @@ impl DescriptorBandSession {
         *lock_guard(&self.state.last_eval) = None;
         self.solver =
             build_descriptor_solver(&self.state.config, &self.method, (n_images - 2) * n_dof);
+        self.metric_installed = false;
         Ok(())
     }
 
@@ -2149,12 +1978,17 @@ impl DescriptorBandSession {
         // because climbing-image force reflection discontinuously changes the force field.
         if curr.ci_idx != self.prev_ci_idx {
             self.solver = build_descriptor_solver(&self.state.config, &self.method, interior_dof);
+            self.metric_installed = false;
             self.last_lbfgs_h0 = None;
             self.prev_ci_idx = curr.ci_idx;
         }
 
         let use_geodesic =
             self.geodesic_retraction && self.state.descriptor.supports_second_order();
+
+        if self.metric_optimizer && !self.metric_installed {
+            self.install_metric()?;
+        }
 
         let after = if use_geodesic && matches!(self.method, Method::Lbfgs { .. }) {
             // Propose L-BFGS tangent displacement with NEB guards, retract along
@@ -2412,7 +2246,8 @@ impl DescriptorSpaceOptimizer {
         })
     }
 
-    /// Construct from a framed binary Cap'n Proto `DescriptorPlanConfig` (`rgdesc.capnp`).
+    /// Construct from a framed binary Cap'n Proto `RgDescConfig` message
+    /// (`descriptor.capnp` of rgconf).
     ///
     /// # Errors
     ///
@@ -2479,6 +2314,8 @@ impl DescriptorSpaceOptimizer {
 
 #[cfg(test)]
 mod tests {
+    use rgdesc_core::{oas_sample_count, oas_shrinkage};
+
     use super::*;
 
     /// Three atoms have `N(N-1)/2 = 3N-6`, so free-cell OAS clips ρ to 1.
@@ -2530,6 +2367,16 @@ mod tests {
     }
 
     use crate::geodesic::{GeodesicConfig, geodesic_path};
+
+    /// The squares of these coordinates are not finite, so no rotation comes
+    /// out of the fit.
+    #[test]
+    fn a_failed_fit_is_not_replaced_by_the_plain_chord() {
+        let image = Array1::from_shape_fn(9, |i| 1e200 * (i % 4) as f64);
+        let neighbor = &image * -0.5;
+        let error = kabsch_aligned_delta(image.view(), neighbor.view()).unwrap_err();
+        assert!(matches!(error, SaddleError::NonFinite(_)), "{error}");
+    }
 
     #[test]
     fn frozen_atoms_shrink_the_band_sample_count_and_morse_stays_put() {
@@ -2804,6 +2651,21 @@ mod tests {
     }
 
     #[test]
+    fn metric_optimizer_band_converges_on_hcn() {
+        let (opt, init) = hcn_soap_optimizer();
+        let mut session = opt
+            .build_band(init, Some(vec![1u32, 6, 7]), None)
+            .unwrap()
+            .with_metric_optimizer(true);
+        let report = session.run(&HcnIsomerSurface, 800).unwrap();
+        assert!(
+            report.converged,
+            "the metric optimizer did not converge: max_force={}, steps={}",
+            report.max_force, report.steps
+        );
+    }
+
+    #[test]
     fn descriptor_band_supports_modular_tangents_springs_and_dneb() {
         let soap_cfg = SoapConfig {
             cutoff: 4.5,
@@ -2922,7 +2784,7 @@ mod tests {
                         let dx = positions[[img, 3 * a]] - positions[[img, 3 * b]];
                         let dy = positions[[img, 3 * a + 1]] - positions[[img, 3 * b + 1]];
                         let dz = positions[[img, 3 * a + 2]] - positions[[img, 3 * b + 2]];
-                        let r = (dx * dx + dy * dy + dz * dz).sqrt().max(constraint_eps());
+                        let r = (dx * dx + dy * dy + dz * dz).sqrt().max(mach_eps().sqrt());
                         let ex = (-1.6 * (r - re)).exp();
                         e += (1.0 - ex).powi(2);
                         let de_dr = 3.2 * (1.0 - ex) * ex;

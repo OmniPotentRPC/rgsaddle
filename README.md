@@ -105,7 +105,7 @@ climbing image 4 at (0.0000, -0.0001, 0.0000), energy 1.000000
 - [Getting started](https://rgsaddle.rgoswami.me/getting-started.html) builds a band and steps it from a host loop.
 - [The tutorial](https://rgsaddle.rgoswami.me/tutorials/quickstart.html) follows the intrinsic reaction coordinate (IRC) down from a first-order saddle.
 - [How-to guides](https://rgsaddle.rgoswami.me/howto.html) cover AutoNEB, the minimum-mode search, the C interface and Python.
-- [The API documentation](https://docs.rs/rgsaddle) on docs.rs covers the default solver, C ABI, OH-TST, and readcon interfaces.
+- [The API documentation](https://docs.rs/rgsaddle) on docs.rs covers the default solver, C ABI and readcon interfaces.
 
 ## Design notes
 
@@ -175,6 +175,7 @@ inverted force is not its potential.
 
 PAFI, OH-TST, Bennett-Chandler shooting and the defect-pair rates live in [rgflux](https://github.com/OmniPotentRPC/rgflux), which drives the `PointSurface`, `ArcPath`, `Hyperplane` and `HyperplaneSampler` types of this crate.
 `ArcPath::from_positions` takes the images of a converged band as the path those estimators sample along.
+The C, Fortran and Python calls for PAFI, OH-TST and lambda integration stay in this library and load rgflux at run time; [the C interface guide](https://rgsaddle.rgoswami.me/howto/c-abi.html) says how the library is found.
 
 ## Validation
 

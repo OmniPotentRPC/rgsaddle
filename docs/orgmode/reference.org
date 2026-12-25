@@ -2,11 +2,11 @@
 #+options: toc:nil num:nil
 
 * Public Rust types
-The hosted [[https://docs.rs/rgsaddle][Rust API reference]] includes the default solver, C ABI, OH-TST, and readcon interfaces.
-=cargo doc --no-deps --features capi,ohtst,readcon-db --open= builds these pages from a checkout.
+The hosted [[https://docs.rs/rgsaddle][Rust API reference]] includes the default solver, C ABI and readcon interfaces.
+=cargo doc --no-deps --features capi,readcon-db --open= builds these pages from a checkout.
 The =lammps= feature adds the LAMMPS adapter to a local documentation build.
 Runnable examples open =BandSession=, =AutoNeb=, =OcinebSession=, =MinModeSession=, =Index1Session=, =IndexKSession=, =SolidDimer=, =SolidNeb= and =Stencil=, and, with =--features capi=, the C band, min-mode and stencil handles.
-~meson -Dfortran=enabled~ adds the Fortran 2008 =rgsaddle= module on the same C ABI.
+~meson -Dfortran=enabled~ adds the Fortran 2008 modules =rgsaddle= and =rgsaddle_descriptor= on the same C ABI.
 =cargo test --doc= runs them.
 Every public configuration struct is non-exhaustive.
 Start from =Default= or the type's named constructor and chain the =with_*= setters, as in =BandConfig::default().with_force_tol(1e-3)=.
@@ -28,7 +28,7 @@ The table below lists the main types.
 | =ZoomConfig=                   | The nudged elastic band (NEB) zoom, Zoom-NEB, on =BandConfig::zoom=. Non-exhaustive, off unless set. Recommended settings for a band that opts in are the defaults: =alpha= 0.5, =offset= 1, =stability= 5, cubic placement, and =after= 0. An =after= of 0 zooms once the largest per-image force, measured by the session's convergence norm, is below twice =force_tol=. The window always reaches both neighbours of the climbing image. The min-mode refinement waits for the zoom decision. Plain climbing image NEB (CI-NEB) on the 51 benchmark pairs of the 38-atom Lennard-Jones cluster (LJ38) converged 20 pairs with the zoom on and 21 without it. It used more force calls on 10 of the 17 pairs that converged both ways. With the default min-mode refinement on, one LJ38 pair ran to the 250000 call cap. On Müller-Brown at 13 images with FIRE and =max_move= 0.05, plain CI-NEB took 30593 force calls with the zoom and 31308 without it. With L-BFGS of memory 100 and climbing from half the first force, the zoom does not help on Müller-Brown: the band took 6503 force calls with it and 3280 without it. The zoom is an opt-in, not a general default. |
 | =BandSurface=                  | Host potential on a band (energies + gradients per image)                                                          |
 | =BandReport=                   | =status=, =max_force=, =ci_index=, =iteration=, =surface_rows=, =curvature= (refinement steps only), =saddle_index= (converged steps) |
-| =SaddleIndexCheck=             | The saddle-index check of a converged band, min-mode or OCI-NEB search, on =BandConfig::saddle_check= and =MinModeConfig::saddle_check=, on by default. Non-exhaustive. Block 2, lowest 4, residual 1e-2, curvature threshold -1e-3, 100 forward actions of 1e-3. =escape= takes a =SaddleEscape= (push 0.1, two attempts) |
+| =SaddleIndexCheck=             | The saddle-index check of a converged band, min-mode or OCI-NEB search, on =BandConfig::saddle_check= and =MinModeConfig::saddle_check=, on by default. Non-exhaustive. Block 2, lowest 4, residual 1e-2, curvature threshold -1e-3, 100 forward actions of 1e-3, with a central one where the forward error leaves the count in doubt. =escape= takes a =SaddleEscape= (push 0.1, two attempts) |
 | =SaddleIndex=                  | =index=, ascending =curvatures= and their =residuals=, =converged=, =evaluations=. =saddle_index= certifies one point on a =PointSurface= |
 | =MinModeSession=               | Dimer or Lanczos lowest-mode search, same stepping contract; =set_position=, =set_mode=, =estimate_mode= for reuse; =set_torque_window= sets the dimer and Lanczos torque window apart from =rotation_tol=; =set_rotation_stop_length= turns on the curvature-aware rotation stop; =set_artn= enables or disables the ART nouveau protocol |
 | =SoftModeDirectionPlan=        | Soft-mode-subspace-first direction seeding (=soft_mode_then_full_directions=, =spectral_gap_rank=). Recovers a sparse Hessian at a minimum, selects the soft-subspace rank =k= from the largest spectral gap, and emits =2 * phase_count= unit directions |
@@ -72,8 +72,8 @@ The table below lists the main types.
 | =sidpp_alternating_path_image= | =sidpp_alternating_path= on an =ImageCell=, including a slab or a wire |
 | =sidpp_alternating_inverse_distance_path= | Inverse-distance form of =sidpp_alternating_path=. The call turns =inverse_distance= and =pull_to_target= on, then inserts, relaxes, and reparametrizes on that same loop, so neither flag can be left off for this entry point. Target pair distances at a path fraction are the reciprocal of the linear blend of the reciprocal endpoint distances. A short endpoint pair uses the IDPP floor in the denominators, and the distance is not left below that floor. The pull minimizes each interior image on its finished-path target and reads =pull=, which must be a usable =IdppConfig=. The errors are those of =sidpp_alternating_path=. This is not =geodesic_interpolate= |
 | =sidpp_alternating_inverse_distance_path_image= | =sidpp_alternating_inverse_distance_path= on an =ImageCell=, including a slab or a wire |
-| =geodesic_path=                | Geodesic interpolation on a caller supplied chart (Zhu, Thompson, and Martinez, J. Chem. Phys. 150, 164103 (2019)). =GeodesicConfig= and =MorsePairChart= are non-exhaustive. =geodesic_interpolate= builds the path from the two endpoints |
-| =PathInitializer=              | Initial path selector (=Linear=, =Idpp=, =Sidpp=, =SidppAlternating=, =Trics=) for =initialize_path= and =ConnectConfig::path_initializer= (=None= keeps the built-in steepest-descent IDPP band; =Some= forwards the chosen initializer to =initialize_path=). =Sidpp= calls =sidpp_path=. =SidppAlternating= calls =sidpp_alternating_inverse_distance_path= when =inverse_distance= is set and =sidpp_alternating_path= otherwise, both with an empty frozen-atom mask. =TricsStartConfig= pairs a =TricsSeed= (=Linear= or =Idpp=) with =TricsConfig= |
+| =geodesic_path=                | Geodesic interpolation on a caller supplied chart (Zhu, Thompson, and Martinez, J. Chem. Phys. 150, 164103 (2019)). All interior images relax together to a shortest path with evenly spaced images. =GeodesicConfig= and =MorsePairChart= are non-exhaustive. =geodesic_interpolate= builds the path from the two endpoints |
+| =PathInitializer=              | Initial path selector (=Linear=, =Idpp=, =Sidpp=, =SidppAlternating=, =Trics=) for =initialize_path= and =ConnectConfig::path_initializer= (=None= is =Idpp= with =IdppWeight::Interpolated=; =Some= forwards the chosen initializer to =initialize_path=). =Sidpp= calls =sidpp_path=. =SidppAlternating= calls =sidpp_alternating_inverse_distance_path= when =inverse_distance= is set and =sidpp_alternating_path= otherwise, both with an empty frozen-atom mask. =TricsStartConfig= pairs a =TricsSeed= (=Linear= or =Idpp=) with =TricsConfig= |
 | =trics_path=                   | Translation-rotation internal coordinates with splicing (TRICS). Builds per-image =TricSystem= charts (=tric_systems=) over =TricPrimitive= coordinates with =TricConfig=, scores the stability =diagnostic_matrix= (re-exported at the crate root as =tric_diagnostic_matrix=), selects overlapping =TricsSegment= intervals (=tric_segments=), inverts each segment (=interpolate_tric_segment= with =TricInversionConfig=), and splices to =TricsConfig::splice_tolerance= (=TRICS_SPLICE_TOLERANCE_ANGSTROM=), returning a =TricsReport= |
 | =connect=                      | Double-ended search. The callback returns energy and the Cartesian gradient. =evaluations= counts finite differences that decide a step or an index. The Lanczos acceptance does not build a dense Hessian |
 
@@ -103,6 +103,7 @@ Every public module exported by =src/lib.rs=, with its public types, free functi
 | =constraints= | Types: =Constraints=, =Equality=, =InternalCounts= |
 | =covalent= | Functions: =atomic_number=, =covalent_radius=, =element_symbol=. Constants: =CORDERO_2008_PM=, =LAST_CORDERO_Z= |
 | =direction_cover= | Types: =ArmFailure=, =ArmId=, =ArmOutcome=, =ArmPolicy=, =ArmRecord=, =ArmSuggestion=, =ArmTrial=, =AtomCoverage=, =CoverBudget=, =CoverageReport=, =DirectionCover=, =DirectionCoverConfig=, =ProductState=, =SaddleEntry=. Functions: =covering_radius_s2=, =sphere_cover= |
+| =edge= | Types: =ChargedEvaluations=, =EdgeFailure=, =EdgeRecord=, =EdgeRequest=, =EdgeStage=, =EdgeStart=, =EdgeStatus=, =EndRole=, =HessianSource=, =KnownMinimum=, =ReactionCoordinate=. Functions: =default_same_minimum=, =edge=, =edge_with_quench=. Constants: =DEFAULT_PATH_STEPS=, =EDGE_FORMAT=. See @@rst::doc:`the edge of a saddle <howto/irc>`@@ |
 | =eigensolve= | Types: =EigenDevice=, =ExpandKind=, =RitzDecomposition=. Functions: =dense_logabsdet=, =eigh_on=, =exact_eigh=, =exact_eigvalsh=, =expand=, =faer_eigh=, =lowest_on=, =rayleigh_ritz=, =rayleigh_ritz_iter=, =relative_zero_tolerance=, =solve_dense=, =solve_dense_matrix=, =spd_logdet= |
 | =elastic= | Types: =ElasticMultipole=, =LocalField=, =Octupole=, =Quadrupole=, =StrainGradient=. Functions: =quadrupole_energy= |
 | =elastic_dipole= | Types: =AnisotropicGreen=, =AnisotropicGreenConfig=, =CorrectedEnergy=, =CorrectedRate=, =DefectDipole=, =ElasticConstants=, =ElasticCorrection=, =ElasticPairState=, =ElasticRate=, =GreenSecondDerivative=, =InteractionEstimate=, =PeriodicElastic=, =PeriodicElasticConfig=, =Tensor4= |
@@ -112,8 +113,7 @@ Every public module exported by =src/lib.rs=, with its public types, free functi
 | =force_match= | Types: =ForceMatchOpts=, =ForceMatchReport=, =ForceMatchedHessian=, =PairKind=. Functions: =bond_hessian=, =covalent_pairs=, =covalent_radius=, =fit_bond_ks=, =force_match=, =force_match_hessian=, =force_match_on=, =project_force_match=, =retract_force_match=, =transport_force_match= |
 | =geom= | Types: =SellaGeom=, =TrustSchedule=. Functions: =trust_update=, =u_t_h_u=, =u_t_vec=, =u_vec=, =update_trust= |
 | =gpu= | Types: =GpuPolicy=. Functions: =clear_oom_floor=, =cuda_available=, =cuda_device=, =fail_next_cuda_claim=, =gpu_eigh=, =gpu_eigh_env=, =gpu_eigh_t=, =gpu_eigh_with=, =gpu_ok=, =gpu_ok_env=, =gpu_project=, =gpu_project_env=, =gpu_project_with=, =gpu_qr=, =gpu_qr_env=, =gpu_qr_with=, =lock_oom_for_test=, =oom_floor=, =record_oom=, =to_gpu=, =to_gpu_matrix=, =to_gpu_view=. Constants: =DEFAULT_MIN_DIM=, =GPU_MIN_DIM= |
-| =hyperplane_ti= | With =ohtst=. Types: =ThermodynamicIntegrationConfig=, =ThermodynamicIntegrationEstimate=, =ThermodynamicIntegrationNode=. Functions: =restricted_thermodynamic_integration=, =thermodynamic_integration=. Constants: =THERMODYNAMIC_DERIVATIVE= |
-| =idpp= | Types: =IdppConfig=, =PathInitializer=, =SidppAlternatingConfig=, =SidppConfig=, =TricsSeed=, =TricsStartConfig=. Functions: =idpp_path=, =idpp_path_fixed=, =idpp_path_fixed_image=, =initialize_path=, =linear_path=, =linear_path_image=, =sidpp_alternating_inverse_distance_path=, =sidpp_alternating_inverse_distance_path_image=, =sidpp_alternating_path=, =sidpp_alternating_path_image=, =sidpp_path= |
+| =idpp= | Types: =IdppConfig=, =IdppWeight=, =PathInitializer=, =SidppAlternatingConfig=, =SidppConfig=, =TricsSeed=, =TricsStartConfig=. Functions: =idpp_path=, =idpp_path_fixed=, =idpp_path_fixed_image=, =initialize_path=, =linear_path=, =linear_path_image=, =sidpp_alternating_inverse_distance_path=, =sidpp_alternating_inverse_distance_path_image=, =sidpp_alternating_path=, =sidpp_alternating_path_image=, =sidpp_path= |
 | =indexk= | Types: =BlockEigenKind=, =HessianProduct=, =IndexKConfig=, =IndexKReport=, =IndexKSession=, =WithHessian=. Functions: =indexk_step=, =reflect_force=, =translated_force= |
 | =internal= | Types: =CartAxis=, =Displacement=, =InternalSlot=, =Rotation=, =Translation=. Functions: =pack_cart=, =seam_nrm2= |
 | =io= | Types: =ConImage=, =ConSpecies=, =MolecularFrame=. Functions: =frame_from_con=, =frame_from_con_nth=, =frames_from_con=, =store_band=, =write_band=, =write_restart= |
@@ -138,7 +138,7 @@ Every public module exported by =src/lib.rs=, with its public types, free functi
 | =prfo= | Types: =PartitionedRationalFunctionOptimization=, =PrfoKind=. Functions: =partitioned_rfo_eigen=, =prfo_get_s=, =prfo_stepper=, =prfo_trust_region=, =restricted_partitioned_rfo=, =restricted_prfo_displacement=. Constants: =SYNONYMS= |
 | =prfo_restricted= | Types: =PrfoKind=. Functions: =partitioned_rfo_eigen=, =restricted_partitioned_rfo=, =restricted_prfo_displacement= |
 | =projection= | Types: =ProjectionKind=. Functions: =climbing_image_force=, =dneb_component=, =force_perp= |
-| =projector= | Types: =Hyperplane=, =HyperplaneCoordinates=, =HyperplaneEnsemble=, =HyperplaneModes=, =HyperplaneObservation=, =HyperplaneSampleBudget=, =HyperplaneSampler=, =ManifoldTangent=, =ProjectedConstraint=, =TangentProjector=, =UnitNormal=. Functions: =flux_mass=, =orthonormal_rows= |
+| =projector= | Types: =Hyperplane=, =HyperplaneCoordinates=, =HyperplaneEnsemble=, =HyperplaneModes=, =HyperplaneObservation=, =HyperplaneSampleBudget=, =HyperplaneSampler=, =ManifoldTangent=, =ProjectedConstraint=, =TangentProjector=, =UnitNormal=. Functions: =flux_mass=, =orthonormal_rows=. Constants: =THERMODYNAMIC_DERIVATIVE= |
 | =qn= | Types: =HessUpdate=, =QuasiNewton=, =StepperKind=. Functions: =get_stepper=, =matches=, =qn_get_s=, =qn_restricted=, =qn_retract=, =qn_tangent=, =retract_qn=, =symmetrize_y=, =symmetrize_y_cols=, =symmetrize_y_pair=, =update_h=, =update_h_ms=, =update_hessian=, =update_hessian_cols=. Constants: =ALPHA0=, =ALPHA_MAX=, =ALPHA_MIN=, =NEWTON_SAFE=, =SLOPE=, =SYNONYMS= |
 | =region= | Types: =AffineSymmetry=, =BoundaryViolation=, =CrystalSymmetryConfig=, =CrystalSymmetryOperation=, =CrystalSymmetryRegion=, =PathSlab=, =PeriodicSymmetryOperations=, =PlanarBoundary=, =Region=, =RegionIntersection=, =SymmetryOperations=, =SymmetrySource=, =SymmetryUniqueRegion=. Functions: =reflect_velocity= |
 | =relax= | Types: =RelaxConfig=, =Relaxation=. Functions: =max_atom_force=, =relax_to_tolerance=. Constants: =DEFAULT_FORCE_TOL=, =DEFAULT_MAX_STEPS= |
@@ -200,6 +200,8 @@ Every public configuration struct, its public fields, and the corresponding chai
 | =CrystalSymmetryOperation= | =centre= (=with_centre=), =permutation= (=with_permutation=), =rotation= (=with_rotation=), =translation= (=with_translation=) |
 | =CurvatureBound= | =fraction= (=with_fraction=), =lambda0= (=with_lambda0=), =slope= (=with_slope=) |
 | =DirectionCoverConfig= | =art= (=with_art=), =art_max_steps= (=with_art_max_steps=), =batch= (=with_batch=), =cell= (=with_cell=), =cover_points= (=with_cover_points=), =cover_sweeps= (=with_cover_sweeps=), =ei_margin= (=with_ei_margin=), =kick_radius= (=with_kick_radius=), =kick_width= (=with_kick_width=), =length_scale= (=with_length_scale=), =minimum_energy_tol= (=with_minimum_energy_tol=), =minimum_rmsd_tol= (=with_minimum_rmsd_tol=), =policy= (=with_policy=), =saddle_energy_tol= (=with_saddle_energy_tol=), =saddle_rmsd_tol= (=with_saddle_rmsd_tol=) |
+| =EdgeRecord= | =saddle_hessian=, =end_hessians= (=with_hessians=) |
+| =EdgeRequest= | =connect= (=with_connect=), =frozen= (=with_frozen=), =irc= (=with_irc=), =known= (=with_known=), =masses= (=with_masses=), =path_steps= (=with_path_steps=), =pbc= (=with_pbc=), =quench= (=with_quench=), =saddle_check= (=with_saddle_check=), =saddle_hessian= (=with_saddle_hessian=), =start= (=EdgeRequest::saddle=, =EdgeRequest::minima=) |
 | =ExpBandPrecon= | =a= (=with_a=), =c_stab= (=with_c_stab=), =mu= (=with_mu=), =r_cut_factor= (=with_r_cut_factor=) |
 | =FmmSolver= | =green= (=with_green=), =leaf= (=with_leaf=), =theta= (=with_theta=) |
 | =ForceMatchOpts= | =bond_scale= (=with_bond_scale=), =kinds= (=with_kinds=), =rcut_factor= (=with_rcut_factor=), =tvecs= (=with_tvecs=) |
@@ -208,7 +210,7 @@ Every public configuration struct, its public fields, and the corresponding chai
 | =GrowingStringConfig= | =band= (=with_band=, =with_cell=, =with_climbing=, =with_fixed_atoms=, =with_force_tol=, =with_max_move=, =with_method=, =with_min_mode=, =with_quickmin=, =with_remove_translation=, =with_reparametrization=, =with_saddle_check=, =with_time_step=), =force_gate= (=with_force_gate=), =frontier_tol= (=with_frontier_tol=), =join_tol= (=with_join_tol=), =max_steps_per_node= (=with_max_steps_per_node=), =min_steps_per_node= (=with_min_steps_per_node=), =n_images= (=with_n_images=) |
 | =HyperplaneObservation= | =constraint_force= (=with_constraint_force=), =jacobian= (=with_jacobian=), =observables= (=with_observable=), =pafi_gradient= (=with_pafi_gradient=), =position= (=with_position=), =projected_force= (=with_projected_force=), =projected_velocity= (=with_projected_velocity=) |
 | =HyperplaneSampleBudget= | =coordinates= (=with_coordinates=), =lambda= (=with_lambda=), =observables= (=with_observable=), =positions= (=with_positions=), =region= (=with_region=), =samples= (=with_samples=), =seed= (=with_seed=), =stride= (=with_stride=), =thermal= (=with_thermal=), =thermalize= (=with_thermalize=) |
-| =IdppConfig= | =grad_tol= (=with_grad_tol=), =max_iterations= (=with_max_iterations=), =max_move= (=with_max_move=), =memory= (=with_memory=) |
+| =IdppConfig= | =grad_tol= (=with_grad_tol=), =max_iterations= (=with_max_iterations=), =max_move= (=with_max_move=), =memory= (=with_memory=), =weight= (=with_weight=) |
 | =Index1Config= | =fd_dr= (=with_fd_dr=), =force_tol= (=with_force_tol=), =mode= (=with_mode=), =sparse_pattern= (=with_sparse_pattern=), =trust_radius= (=with_trust_radius=), =update= (=with_update=) |
 | =IndexCheck= | =escape= (=with_escape=), =escapes= (=with_escapes=), =lowest= (=with_lowest=), =negative= (=with_negative=), =step= (=with_step=) |
 | =IndexKConfig= | =block= (=with_block=), =k= (=with_k=), =max_block_iterations= (=with_max_block_iterations=), =residual_tol= (=with_residual_tol=), =search= (=with_search=) |
@@ -243,7 +245,6 @@ Every public configuration struct, its public fields, and the corresponding chai
 | =StressCheck= | =absolute= (=with_absolute=, =with_tolerance=), =relative= (=with_relative=), =step= (=with_step=) |
 | =StringConfig= | =reparametrization= (=with_reparametrization=) |
 | =SymmetryOperations= | =operations= (=with_operations=) |
-| =ThermodynamicIntegrationConfig= | =blocks= (=with_blocks=), =nodes= (=with_nodes=), =observable= (=with_observable=), =samples= (=with_samples=), =seed= (=with_seed=), =stride= (=with_stride=), =thermal= (=with_thermal=), =thermalize= (=with_thermalize=) |
 | =TopologyConfig= | =back_transform_iterations= (=with_back_transform_iterations=), =back_transform_tol= (=with_back_transform_tol=), =bond_scale= (=with_bond_scale=), =dummy_distance= (=with_dummy_distance=), =linear_tol= (=with_linear_tol=), =max_weld_rounds= (=with_max_weld_rounds=), =planar_tol= (=with_planar_tol=), =require_complete= (=with_require_complete=), =sv_tol= (=with_sv_tol=), =weld_growth= (=with_weld_growth=) |
 | =TricConfig= | =bond_factor= (=with_bond_factor=), =bonds= (=with_bonds=), =rank_tolerance= (=with_rank_tolerance=) |
 | =TricInversionConfig= | =max_atom_move= (=with_max_atom_move=), =max_iterations= (=with_max_iterations=), =tolerance= (=with_tolerance=) |
@@ -292,7 +293,7 @@ For config minors 5 through 62 this field is read as given, so 0 disables the an
 From minor 63, 0 keeps the Rust default unless flag bit 0, =RGSADDLE_MINMODE_EXPLICIT_ROTATION_ANGLE_TOL=, is set; then 0 disables it.
 The Rust default is five degrees. With an explicit 0 (legacy minors, or minor 63 with the explicit flag) the stop is off.
 Both fields are read only from a config whose version minor is 5 or newer.
-=RGSADDLE_ABI_MINOR= is 78.
+=RGSADDLE_ABI_MINOR= is 79.
 From minor 75, =dimer_rotational_force= is the two-gradient rotational force, =dimer_trial_angle= is =0.5*atan2(0.5*norm, abs(C))=, and =dimer_modified_newton_step= is one force-Fourier angle in the caller's L-BFGS plane. A zero norm returns zero for every finite curvature, including a zero curvature. A zero in-plane force has trial angle zero for every finite curvature and is stationary when the angle tolerance is above zero. A tolerance of zero or a finite negative tolerance leaves that step non-finite. NaN and negative infinity are invalid. =DimerLbfgsPair= holds one pair and =DimerNewtonStep= holds the axis, the curvature, and the image the step evaluated. On a converged step the curvature is 0 and no image is evaluated. The C entries are =rgsaddle_dimer_rotational_force=, =rgsaddle_dimer_trial_angle=, =rgsaddle_dimer_modified_newton_step=, =rgsaddle_dimer_lbfgs_pair_t=, and =rgsaddle_dimer_image_fn=. =rgsaddle_minmode_estimate= stays the looped curvature-Fourier dimer.
 =rgsaddle_band_set_dynamic= (minor 65) sets or clears =DynamicNeb= on a band.
 =rgsaddle_dyneb_mask= (minor 65) applies that mask to a projected band.
@@ -333,7 +334,10 @@ The surface writes energy and the Cartesian gradient for one image.
 It also carries the kind (=s=, =u=, or =f=), the Hessian index and the evaluation count.
 That count includes the finite differences that decide a step or an index.
 The Lanczos acceptance does not build a dense Hessian.
-=howto/fortran= wraps this ABI for Fortran with finalizer-backed handles for band, min-mode, PAFI, and OH-TST sessions (=rgsaddle_pafi_*= and =rgsaddle_ohtst_*=, ABI minor 72).
+=howto/fortran= wraps this ABI for Fortran with finalizer-backed handles for band, min-mode, PAFI, and OH-TST sessions (=rgsaddle_pafi_*= and =rgsaddle_ohtst_*=, ABI minor 72), and for the band in descriptor space (=rgsaddle_descriptor_band_*=, ABI minor 76).
+From minor 78 the =rgsaddle_hyperplane_*=, =rgsaddle_pafi_*= and =rgsaddle_ohtst_*= calls run in rgflux, which the first of them loads at run time.
+=RGFLUX_LIBRARY= names the file, and without it the platform's loader searches for =librgflux.so=, =librgflux.dylib= or =rgflux.dll=.
+Without that library a create call returns NULL, every other call returns =RGSADDLE_INVALID_PARAMETER=, and =rgsaddle_last_error= names the file that was tried.
 Band flag bit 2 is =RGSADDLE_BAND_CI_AFTER=.
 It arms the climbing image under =ci_trigger_force= or =ci_trigger_factor= times the first force.
 Either of the two may be 0.
@@ -351,22 +355,27 @@ Cells go in and Cauchy stresses come out through =rgsaddle_solid_surface_request
 The report's =evaluations= field took the place of =reserved= at minor 5.
 =cargo cinstall= installs =include/rgsaddle.h= as written.
 
-* Fortran module (meson ~-Dfortran=enabled~)
-=fortran/rgsaddle.f90= defines the Fortran 2008 module =rgsaddle= on top of =include/rgsaddle.h= at ABI 2.78. Use =RGSADDLE_ABI_MAJOR= and =RGSADDLE_ABI_MINOR= from the installed module. Meson installs =librgsaddle_fortran.a=, =include/rgsaddle/fortran/rgsaddle.mod=, =rgsaddle-fortran.pc=, and the relocatable CMake package =rgsaddleFortran= (imported target =rgsaddle::fortran=). =librgsaddle= itself is built by cargo (=--features capi=). Narrative and runnable programs are in @@rst::doc:`howto/fortran <howto/fortran>`@@.
+* Fortran modules (meson ~-Dfortran=enabled~)
+=fortran/rgsaddle.f90= defines the Fortran 2008 module =rgsaddle= on top of =include/rgsaddle.h= at ABI 2.79. Use =RGSADDLE_ABI_MAJOR= and =RGSADDLE_ABI_MINOR= from the installed module. =fortran/rgsaddle_descriptor.f90= defines the module =rgsaddle_descriptor= for the band in descriptor space. Meson installs =librgsaddle_fortran.a= with both, =include/rgsaddle/fortran/rgsaddle.mod=, =include/rgsaddle/fortran/rgsaddle_descriptor.mod=, =rgsaddle-fortran.pc=, and the relocatable CMake package =rgsaddleFortran= (imported target =rgsaddle::fortran=). =librgsaddle= itself is built by cargo, with =--features capi=, or with =--features capi,descriptor= for a program that uses =rgsaddle_descriptor=. Narrative and runnable programs are in @@rst::doc:`howto/fortran <howto/fortran>`@@.
 
 | Item | Role |
 |------+------|
 | =band_handle= | Owning NEB session. =create(config, n_images, n_atoms, positions)=, =step(callback[, user, out])=, =step_c(surface[, user, out])=, =positions(positions)=, =move_from(src)=, =release()=, scope-exit finalizer. Empty handle returns =RGSADDLE_NULL_BAND= |
 | =minmode_handle= | Owning dimer or Lanczos session. =create(config, n_atoms, position, mode)=, =step(callback[, user, out])=, =step_c(surface[, user, out])=, =position(position)=, =mode(mode)=, =move_from(src)=, =release()=, scope-exit finalizer. Empty handle returns =RGSADDLE_NULL_SESSION= |
-| =pafi_handle= | Owning PAFI session. =create(config, n_frames, n_dof, frames[, arcs])=, =set_config(config)=, =run(callback[, user])=, =run_c(surface[, user])=, =result(out)=, =profile(arcs, gradients, gradient_errors, free_energy, free_energy_errors[, written])=, =move_from(src)=, =release()=, scope-exit finalizer |
-| =ohtst_handle= | Owning OH-TST session. =create(config, n_dof, point, normal)=, =set_config(config)=, =run(callback[, user])=, =run_c(surface[, user])=, =result(out)=, =curve(times, kappa_of_t[, written])=, =move_from(src)=, =release()=, scope-exit finalizer |
-| ~assignment(=)~ | Overloaded on all four handle types; executes =error stop RGSADDLE_HANDLE_NOT_ASSIGNABLE= (17) so raw C session pointers are never copied |
+| =pafi_handle= | Owning PAFI session. =create(config, n_frames, n_dof, frames[, arcs])=, =set_config(config)=, =run(callback[, user])=, =run_c(surface[, user])=, =result(out)=, =profile(arcs, gradients, gradient_errors, free_energy, free_energy_errors[, written])=, =move_from(src)=, =release()=, scope-exit finalizer. Needs the rgflux library at run time |
+| =ohtst_handle= | Owning OH-TST session. =create(config, n_dof, point, normal)=, =set_config(config)=, =run(callback[, user])=, =run_c(surface[, user])=, =result(out)=, =curve(times, kappa_of_t[, written])=, =move_from(src)=, =release()=, scope-exit finalizer. Needs the rgflux library at run time |
+| =descriptor_band_handle= | In =rgsaddle_descriptor=. Owning session of a band in descriptor space. =create(config, spec, n_images, n_atoms, positions[, atomic_numbers, cell, fixed_atoms])=, =create_from_capnp(config, capnp_bytes, n_images, n_atoms, positions[, atomic_numbers, cell])=, =step(callback[, user, out])=, =step_c(surface[, user, out])=, =positions(positions)=, =energies(energies)=, =move_from(src)=, =release()=, scope-exit finalizer. Empty handle returns =RGSADDLE_INVALID_PARAMETER= |
+| ~assignment(=)~ | Overloaded on every handle type; executes =error stop RGSADDLE_HANDLE_NOT_ASSIGNABLE= (17) so raw C session pointers are never copied |
 | =init_band_config=, =init_minmode_config=, =init_pafi_config=, =init_ohtst_config= | Populate default settings and stamp =version= with =abi_stamp=. =init_minmode_config(config[, kind])= defaults to =RGSADDLE_MINMODE_DIMER= and sets the five-degree =rotation_angle_tol= |
+| =init_descriptor_band_config=, =init_descriptor_spec= | In =rgsaddle_descriptor=. The Rust =DescriptorMetricConfig= defaults with the version stamp, and the Morse pair specification of the Python class =DescriptorBand= |
 | =abi_stamp=, =status_name=, =uint64_bits= | Stamp an =rgsaddle_version_t=, map a status code to an allocatable ~character(len=:)~ (=UNKNOWN= when unmapped), and pack two 32-bit halves =(high, low)= into a signed =c_int64_t= bit pattern for C =uint64_t= seeds |
 | =surface_proc= | Abstract interface =(user, n_images, n_atoms, positions, energies, gradients, image) -> c_int=. =n_images= is the evaluated row count (=1= for =RGSADDLE_REQ_ONE_IMAGE=); =image= is the zero-based band index or =-1= for a batch |
 | =point_surface_proc= | Abstract interface =(user, n_dof, position, energy, gradient) -> c_int=. Invoked from worker threads during PAFI and OH-TST runs; implementations must be thread-safe and =recursive= |
+| =descriptor_surface_proc= | In =rgsaddle_descriptor=. Abstract interface =(user, n_images, n_atoms, positions, energies, gradients) -> c_int=. Each call covers all images |
 | =rgsaddle_version_t=, =rgsaddle_surface_request_t=, =rgsaddle_band_config_t=, =rgsaddle_minmode_config_t=, =rgsaddle_report_t=, =rgsaddle_pafi_config_t=, =rgsaddle_pafi_result_t=, =rgsaddle_ohtst_config_t=, =rgsaddle_ohtst_result_t= | =bind(C)= wire structs matching =include/rgsaddle.h= |
+| =rgsaddle_descriptor_band_config_t=, =rgsaddle_descriptor_band_report_t=, =rgsaddle_descriptor_spec_t= | In =rgsaddle_descriptor=. =bind(C)= wire structs of the band in descriptor space |
 | Status and mode constants | =RGSADDLE_OK= through =RGSADDLE_STALLED=, =RGSADDLE_NOT_EQUILIBRATED= (-14), =RGSADDLE_INSUFFICIENT_EFFECTIVE_SAMPLES= (-15), =RGSADDLE_STATUS_RUNNING=, =RGSADDLE_STATUS_CONVERGED=, =RGSADDLE_METHOD_FIRE=, =RGSADDLE_METHOD_LBFGS=, =RGSADDLE_MINMODE_DIMER=, =RGSADDLE_MINMODE_LANCZOS=, =RGSADDLE_OHTST_INTEGRATOR_BAOAB=, =RGSADDLE_OHTST_INTEGRATOR_GHMC=, =RGSADDLE_OHTST_COUNT_FINAL=, =RGSADDLE_OHTST_COUNT_FIRST_CROSSING=, =RGSADDLE_BAND_PER_IMAGE=, =RGSADDLE_REQ_ONE_IMAGE=, =RGSADDLE_HANDLE_NOT_ASSIGNABLE= |
+| Descriptor kinds | In =rgsaddle_descriptor=. =RGSADDLE_DESC_SOAP=, =RGSADDLE_DESC_ACE=, =RGSADDLE_DESC_MORSE_PAIR=, =RGSADDLE_DESC_INV_DIST= |
 
 Fortran arrays map onto the row-major C buffers without transposing when coordinate dimensions precede the image or frame dimension: =(3, n_atoms, n_images)= for bands and =(n_dof, n_frames)= for PAFI. =rgsaddle_report_t%ci_index= and =rgsaddle_pafi_result_t%dividing= are zero-based C indices. =pafi_handle%profile= and =ohtst_handle%curve= pass the minimum slice length as capacity; when shorter than the stored series, they return =RGSADDLE_INVALID_PARAMETER= and write the required length to =written=. Trampolines store the callback and =user= pointer per call with no module state, allowing nested sessions and concurrent worker callbacks.
 
@@ -383,7 +392,7 @@ The importable package is =rgsaddle=. =rgsaddle._core= is the nanobind extension
 | =rgsaddle.Stencil= | Point search. =point=, =band=, =step=, =run=, =positions=, =mode=, =curvature=. =band= raises =ValueError= because band presets are not implemented. Step report is =StencilReport= (=status=, =max_force=, =curvature=, =iteration=, =evaluations=, =converged=) |
 | =rgsaddle.__version__= | Package version string returned by =rgsaddle._core.version= |
 | =rgsaddle.THERMODYNAMIC_DERIVATIVE= | Observable name =potential.full_minus_harmonic= used by =rgsaddle.hyperplane_thermodynamic_integration= |
-| =rgsaddle.hyperplane_thermodynamic_integration= | Constrained hyperplane thermodynamic integration, BAR, MBAR, and PAFI profile estimation from hyperplane sample batches |
+| =rgsaddle.hyperplane_thermodynamic_integration= | Lambda thermodynamic integration on a fixed hyperplane through a Python sampler, returning the free energy, its error and the record count. Runs in rgflux, which the call loads at run time. Without that library it raises =RuntimeError= with the name of the file that was tried |
 | =rgsaddle.saddle_index= | Standalone point saddle-index certification on a callback surface, returning =SaddleIndex= (=certified=, =index=, =converged=, =curvatures=, =evaluations=, =total_evaluations=, =escapes=) |
 | =rgsaddle.reparametrize= | Equal-arc-length reparametrization of a path with ~scheme="linear"~ or ="not-a-knot"= (="spline"=) |
 | =rgsaddle.spline_resample= | Interior images at equal steps of the normalized cumulative chord length on the not-a-knot cubic (ABI minor 70) |
@@ -426,12 +435,19 @@ The importable package is =rgsaddle=. =rgsaddle._core= is the nanobind extension
   split into contiguous blocks, the first failing image is reported, and
   zero threads is refused.
 - =tests/band_repeat_evaluations.rs=: no band reaches the surface twice
-  under the trust-region stepper on coupled double wells or under ODE12r
-  on LJ38 through its stall.
+  under the trust-region stepper on a double well and on coupled double
+  wells, or under ODE12r on LJ38 through its stall.
+  The band on the coupled wells ends at the root of its equations that
+  Newton's method finds.
+- =tests/rtr_uneven_band.rs=: the trust-region stepper moves an unevenly
+  spaced band whose redistribution runs against the perpendicular force,
+  spreads a straight band without one, and reports a stall once the
+  radius is under the spacing of the coordinates.
 - =tests/minmode_workspace.rs=: outside the surface,
   a dimer estimate allocates as often at eight rotations as at two,
-  and Lanczos as often at eight Krylov products as at two,
-  and five searches keep the hashes of the allocating code.
+  and Lanczos as often at eight Krylov products as at two.
+  Five searches repeat the bits of a fresh session in used buffers,
+  and end at the saddle of Newton's method.
 - =tests/nichols_saddle.rs= — Nichols step against i-PI on the same Hessian and gradient, Muller-Brown saddles, quadratic saddle
 - =tests/prfo_saddle.rs= — partitioned RFO against the augmented Hessian, trust sphere changes the mode ratio
 - =tests/sella_symmetrized_ritz.rs=: the Sella saddle walk on a linear gradient field with an antisymmetric Jacobian part.
@@ -443,7 +459,7 @@ The importable package is =rgsaddle=. =rgsaddle._core= is the nanobind extension
   A twelve-coordinate search and a search without iterative diagonalization step the same with the option on or off.
   The default takes the ceiling.
 - =tests/c_abi.rs= — header and symbols with =capi=
-- =tests/fortran/= and =ci/fortran_abi.sh= — Fortran 2008 module, relocatable pkg-config and CMake consumers, static archive link, handle move/release and non-assignability, NEB (batch and per-image), dimer, Lanczos, PAFI 1D and 2D widening barriers, OH-TST aligned and tilted planes under BAOAB and GHMC, optional and forwarded =user= pointers on =step=, =step_c=, =run=, and =run_c=, nested outer band, min-mode, PAFI, and OH-TST re-entrancy, and the documented runnable examples under ~-std=f2008 -Wall -Wextra -Werror -fcheck=all~
+- =tests/fortran/= and =ci/fortran_abi.sh= — Fortran 2008 modules, the layout of every structure against the C header, the band in descriptor space, relocatable pkg-config and CMake consumers, static archive link, handle move/release and non-assignability, NEB (batch and per-image), dimer, Lanczos, PAFI 1D and 2D widening barriers, OH-TST aligned and tilted planes under BAOAB and GHMC, optional and forwarded =user= pointers on =step=, =step_c=, =run=, and =run_c=, nested outer band, min-mode, PAFI, and OH-TST re-entrancy, and the documented runnable examples under ~-std=f2008 -Wall -Wextra -Werror -fcheck=all~
 - =tests/solid_bain_lj.rs= — =tests/c/solid_bain_lj.c= runs the solid-state band from bcc to fcc for switched LJ on the two-atom tetragonal cell through =rgsaddle_band_create_solid=; the climbing image matches the relaxed scan of =validation/bain_lj_reference.py= in c/a within 2.5e-4 and in barrier within 1.2e-6 eV/atom, and every image keeps a diagonal tetragonal cell and its fractional coordinates
 - =tests/solid_dimer_barrier.rs= — the variable-cell dimer and the solid-state band meet on the shear-coupled double well; a frozen cell reproduces the one-dimensional barrier
 - =tests/ssneb.rs= — a frozen =SolidNeb= matches the ordinary band and CI-NEB; the variable-cell double well barrier is 1

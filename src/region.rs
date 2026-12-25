@@ -127,6 +127,9 @@ impl PlanarBoundary {
                 "boundary and configuration dimensions differ".into(),
             ));
         }
+        if point.iter().any(|value| !value.is_finite()) {
+            return Err(SaddleError::NonFinite("boundary configuration"));
+        }
         Ok((&point - &self.point).dot(&self.normal))
     }
 }
@@ -1232,6 +1235,14 @@ impl Region for SymmetryUniqueRegion {
         &self,
         point: ArrayView1<'_, f64>,
     ) -> Result<Option<BoundaryViolation>, SaddleError> {
+        if point.len() != self.representative.len() {
+            return Err(SaddleError::Shape(
+                "boundary and configuration dimensions differ".into(),
+            ));
+        }
+        if point.iter().any(|value| !value.is_finite()) {
+            return Err(SaddleError::NonFinite("boundary configuration"));
+        }
         for boundary in &self.boundaries {
             if let Some(violation) = boundary.violation(point)? {
                 return Ok(Some(violation));
@@ -1310,6 +1321,11 @@ pub fn reflect_velocity(
             "velocity and boundary normal dimensions differ".into(),
         ));
     }
+    if velocity.iter().any(|value| !value.is_finite())
+        || outward_normal.iter().any(|value| !value.is_finite())
+    {
+        return Err(SaddleError::NonFinite("velocity reflection"));
+    }
     let tangent = constraint.project(outward_normal);
     let norm = tangent.dot(&tangent).sqrt();
     if !(norm.is_finite() && norm > 0.0) {
@@ -1325,15 +1341,23 @@ pub fn reflect_velocity(
 }
 
 fn unit(vector: Array1<f64>) -> Result<Array1<f64>, SaddleError> {
-    if vector.is_empty() || vector.iter().any(|value| !value.is_finite()) {
+    if vector.iter().any(|value| !value.is_finite()) {
         return Err(SaddleError::NonFinite("boundary normal"));
     }
-    let norm = vector.dot(&vector).sqrt();
-    if norm > 0.0 {
-        Ok(vector / norm)
-    } else {
-        Err(SaddleError::Invalid("boundary normal vanishes".into()))
+    if vector.is_empty() {
+        return Err(SaddleError::Shape(
+            "boundary normal needs a nonzero length".into(),
+        ));
     }
+    let norm_sq = vector.dot(&vector);
+    if !(norm_sq.is_finite() && norm_sq > 0.0) {
+        return Err(SaddleError::Invalid("boundary normal vanishes".into()));
+    }
+    let scaled = vector / norm_sq.sqrt();
+    if scaled.iter().any(|value| !value.is_finite()) {
+        return Err(SaddleError::Invalid("boundary normal vanishes".into()));
+    }
+    Ok(scaled)
 }
 
 #[cfg(test)]

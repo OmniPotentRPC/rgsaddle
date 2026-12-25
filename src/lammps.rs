@@ -8,22 +8,24 @@
 use std::collections::BTreeMap;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use libloading::Library;
 use ndarray::{Array1, Array2, ArrayView1};
 use rgpot_core::profile::{ProfileRequest, encode_force_input, library_candidates};
 
-use crate::hyperplane_ti::THERMODYNAMIC_DERIVATIVE;
 use crate::json::{parse_json, required_f64, required_str};
 use crate::{
     Hyperplane, HyperplaneCoordinates, HyperplaneEnsemble, HyperplaneObservation,
-    HyperplaneSampleBudget, HyperplaneSampler, SaddleError,
+    HyperplaneSampleBudget, HyperplaneSampler, SaddleError, THERMODYNAMIC_DERIVATIVE,
 };
 
 const LAMMPC_ABI_VERSION: c_int = 0;
 const LAMMPS_THERMOSTAT_RECORD_FORMAT: &str = "rgsaddle.lammps_thermostat";
 const LAMMPS_OBSERVABLE_THERMOSTAT: &str = "lammps.thermostat";
 const LAMMPS_OBSERVABLE_EFFECTIVE_DOF: &str = "lammps.effective_degrees_of_freedom";
+
+static LAMMPC_LIVE_SESSIONS: AtomicUsize = AtomicUsize::new(0);
 
 /// Thermostat used by the constrained LAMMPS backend.
 #[non_exhaustive]
@@ -94,15 +96,11 @@ impl LammpsThermostatRecord {
             ));
         }
         let thermostat = required_str(object, "thermostat")?.parse()?;
-        let dof = required_f64(object, "effective_degrees_of_freedom")?;
-        if !dof.is_finite() || dof < 0.0 || dof.fract() != 0.0 {
-            return Err(SaddleError::Invalid(
-                "effective_degrees_of_freedom must be a nonnegative integer".into(),
-            ));
-        }
+        let effective_degrees_of_freedom =
+            nonnegative_usize(required_f64(object, "effective_degrees_of_freedom")?)?;
         Ok(Self {
             thermostat,
-            effective_degrees_of_freedom: dof as usize,
+            effective_degrees_of_freedom,
         })
     }
 
@@ -198,11 +196,19 @@ impl LammpsSystem {
                 .masses
                 .iter()
                 .all(|mass| mass.is_finite() && *mass > 0.0)
-            || self
-                .box_matrix
-                .is_some_and(|cell| !cell.iter().all(|value| value.is_finite()))
         {
             return Err(SaddleError::NonFinite("LAMMPS system"));
+        }
+        if let Some(cell) = self.box_matrix {
+            if !cell.iter().all(|value| value.is_finite()) {
+                return Err(SaddleError::NonFinite("LAMMPS system"));
+            }
+            let volume = row_major_cell_volume(&cell);
+            if !(volume.is_finite() && volume > 0.0) {
+                return Err(SaddleError::Invalid(
+                    "LAMMPS box volume must be finite and positive".into(),
+                ));
+            }
         }
         Ok(())
     }
@@ -386,7 +392,7 @@ impl LammpsSamplerConfig {
             .ok_or_else(|| SaddleError::Invalid("LAMMPS excluded-mode count overflow".into()))?;
         cartesian.checked_sub(constrained).ok_or_else(|| {
             SaddleError::Invalid(format!(
-                "LAMMPS needs 3N > 1 + excluded_modes, got N={n_atoms}, excluded_modes={}",
+                "LAMMPS needs 3N >= 1 + excluded_modes, got N={n_atoms}, excluded_modes={}",
                 self.excluded_modes
             ))
         })
@@ -487,6 +493,7 @@ impl HyperplaneSampler for LammpsHyperplaneSampler {
                 HyperplaneCoordinates::MassWeighted => 0,
                 HyperplaneCoordinates::Cartesian => 1,
             },
+            _pad: 0,
         };
         engine.initialize(
             &force_input,
@@ -550,7 +557,11 @@ fn gather_constrained_samples<E: PotentialStep>(
     engine.step(budget.thermalize)?;
 
     let mut observations = Vec::with_capacity(budget.samples);
-    let mut accounting = MdObservation::default();
+    let mut accounting = if budget.samples == 0 {
+        engine.state(dimension)?.accounting
+    } else {
+        MdObservation::default()
+    };
     for _ in 0..budget.samples {
         engine.step(budget.stride)?;
         let state = engine.state(dimension)?;
@@ -640,6 +651,8 @@ struct MdConfig {
     friction_per_ps: f64,
     seed: u64,
     coordinates: c_int,
+    #[allow(dead_code)]
+    _pad: c_int,
 }
 
 #[repr(C)]
@@ -712,12 +725,23 @@ struct Engine {
     md_state: MdStateFn,
     md_set_thermodynamic_coupling: Option<MdSetThermodynamicCouplingFn>,
     md_potential_energy: Option<MdPotentialEnergyFn>,
+    coupling: MdThermodynamicCoupling,
+    coupling_hessian: Vec<f64>,
+    boundary_points: Vec<f64>,
+    boundary_normals: Vec<f64>,
+    permit: Option<SessionPermit>,
     _library: Library,
 }
 
 impl Engine {
     fn load(path: Option<&Path>, config: &[u8]) -> Result<Self, SaddleError> {
-        let explicit = path.and_then(Path::to_str);
+        let explicit = match path {
+            None => None,
+            Some(path) => Some(path.to_str().ok_or_else(|| {
+                SaddleError::Invalid("LAMMPS library path must be Unicode".into())
+            })?),
+        };
+        let permit = SessionPermit::acquire()?;
         let mut failures = Vec::new();
         let mut loaded = None;
         for candidate in library_candidates("lammpc", explicit) {
@@ -801,6 +825,14 @@ impl Engine {
                 md_state,
                 md_set_thermodynamic_coupling,
                 md_potential_energy,
+                coupling: MdThermodynamicCoupling {
+                    lambda: 0.0,
+                    reference_energy: 0.0,
+                },
+                coupling_hessian: Vec::new(),
+                boundary_points: Vec::new(),
+                boundary_normals: Vec::new(),
+                permit: Some(permit),
                 _library: library,
             })
         }
@@ -835,10 +867,6 @@ impl Engine {
             ));
         }
         reference.energy_at(reference.point.view())?;
-        let coupling = MdThermodynamicCoupling {
-            lambda,
-            reference_energy: reference.energy,
-        };
         let point = reference.point.as_slice().ok_or_else(|| {
             SaddleError::Shape("LAMMPS reference geometry must be contiguous".into())
         })?;
@@ -849,13 +877,18 @@ impl Engine {
         let hessian = symmetric.as_slice().ok_or_else(|| {
             SaddleError::Shape("LAMMPS reference Hessian must be contiguous".into())
         })?;
+        self.coupling = MdThermodynamicCoupling {
+            lambda,
+            reference_energy: reference.energy,
+        };
+        self.coupling_hessian = hessian.to_vec();
         let status = unsafe {
             set(
                 self.session,
-                &coupling,
+                &self.coupling,
                 point.as_ptr(),
                 gradient.as_ptr(),
-                hessian.as_ptr(),
+                self.coupling_hessian.as_ptr(),
                 dimension,
             )
         };
@@ -887,6 +920,11 @@ impl Engine {
         normal: &[f64],
         config: &MdConfig,
     ) -> Result<(), SaddleError> {
+        if point.len() != normal.len() {
+            return Err(SaddleError::Shape(
+                "LAMMPS plane point and normal lengths differ".into(),
+            ));
+        }
         let status = unsafe {
             (self.md_initialize)(
                 self.session,
@@ -920,7 +958,7 @@ impl Engine {
         let mut points = Vec::with_capacity(boundaries.len() * dimension);
         let mut normals = Vec::with_capacity(boundaries.len() * dimension);
         for boundary in boundaries {
-            if boundary.point().len() != dimension {
+            if boundary.point().len() != dimension || boundary.normal().len() != dimension {
                 return Err(SaddleError::Shape(
                     "LAMMPS boundary and plane dimensions differ".into(),
                 ));
@@ -928,11 +966,13 @@ impl Engine {
             points.extend(boundary.point());
             normals.extend(boundary.normal());
         }
+        self.boundary_points = points;
+        self.boundary_normals = normals;
         let status = unsafe {
             set(
                 self.session,
-                points.as_ptr(),
-                normals.as_ptr(),
+                self.boundary_points.as_ptr(),
+                self.boundary_normals.as_ptr(),
                 boundaries.len(),
                 dimension,
             )
@@ -996,6 +1036,25 @@ impl Drop for Engine {
             self.session = std::ptr::null_mut();
             (self.finalize)();
         }
+        // Release the process-wide slot after finalize returns.
+        self.permit.take();
+    }
+}
+
+struct SessionPermit;
+
+impl SessionPermit {
+    fn acquire() -> Result<Self, SaddleError> {
+        LAMMPC_LIVE_SESSIONS
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| Self)
+            .map_err(|_| SaddleError::Surface("lammpc allows one in-process session".into()))
+    }
+}
+
+impl Drop for SessionPermit {
+    fn drop(&mut self) {
+        LAMMPC_LIVE_SESSIONS.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -1012,6 +1071,22 @@ fn last_error_message(last_error: LastErrorFn) -> String {
             .to_string_lossy()
             .into_owned()
     }
+}
+
+fn row_major_cell_volume(cell: &[f64; 9]) -> f64 {
+    cell[0] * (cell[4] * cell[8] - cell[5] * cell[7])
+        - cell[1] * (cell[3] * cell[8] - cell[5] * cell[6])
+        + cell[2] * (cell[3] * cell[7] - cell[4] * cell[6])
+}
+
+fn nonnegative_usize(value: f64) -> Result<usize, SaddleError> {
+    let invalid = || {
+        SaddleError::Invalid("effective_degrees_of_freedom must be a nonnegative integer".into())
+    };
+    if !((0.0..18446744073709551616.0).contains(&value) && value.fract() == 0.0) {
+        return Err(invalid());
+    }
+    usize::try_from(value as u64).map_err(|_| invalid())
 }
 
 #[cfg(test)]
@@ -1098,6 +1173,8 @@ mod tests {
     fn thermodynamic_coupling_is_two_doubles() {
         assert_eq!(std::mem::size_of::<MdThermodynamicCoupling>(), 16);
         assert_eq!(std::mem::align_of::<MdThermodynamicCoupling>(), 8);
+        assert_eq!(std::mem::size_of::<MdConfig>(), 40);
+        assert_eq!(std::mem::align_of::<MdConfig>(), 8);
     }
 
     struct NanAtRest {

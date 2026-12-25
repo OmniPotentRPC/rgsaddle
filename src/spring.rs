@@ -87,8 +87,9 @@ pub enum SpringKind {
         /// Softest constant, eV/Angstrom^2. Segments at or below the
         /// reference endpoint energy get this value.
         k_min: f64,
-        /// Stiffest constant, eV/Angstrom^2. The segment at the highest
-        /// interior image gets this value.
+        /// Stiffest constant, eV/Angstrom^2. A segment that touches the
+        /// highest image gets this value when that image lies above the
+        /// reference energy.
         k_max: f64,
         /// Which of the two endpoint energies is `E_ref`.
         reference: EnergyReference,
@@ -137,8 +138,8 @@ pub enum EnergyReference {
 /// energies onto each window. Zoom copies the reactant and product
 /// from before the rebuild.
 /// [`EnergyReference`] still takes the higher or the lower of the
-/// pair. The highest interior image, and each segment's higher image,
-/// stay images of the band being evaluated.
+/// pair. The highest image, and each segment's higher image, stay
+/// images of the band being evaluated, its end images included.
 ///
 /// A path whose reactant and product have not been copied yet reads
 /// the evaluated ends, so a band that is still the full path agrees
@@ -198,20 +199,22 @@ impl EnergyEnds {
 
 /// Segment constants of the energy-weighted rule of Henkelman, Uberuaga
 /// and Jonsson, J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672,
-/// which stiffens
-/// the springs near the saddle so the images stay spread over the
-/// high-energy part of the path.
+/// Eq. (6), which stiffens the springs near the saddle so the images
+/// stay spread over the high-energy part of the path.
 ///
 /// `energies` has one entry per image in eV, endpoints included, and
 /// `ks[i]` couples images `i` and `i + 1`. `k_min` and `k_max` are in
 /// eV/Angstrom^2 and the result has `energies.len() - 1` constants in the
 /// same unit (empty for fewer than two images, all `k_min` for fewer than
 /// three). With `E_ref` the higher endpoint ([`energy_weighted_constants_from`]
-/// takes the endpoint as an [`EnergyReference`]), `E_max` the highest
-/// interior image, and `E_i` the higher image of segment `i`, a segment
-/// above `E_ref` gets `k_max - (k_max - k_min) (E_max - E_i) /
-/// (E_max - E_ref)` and every other segment gets `k_min`. A band whose
-/// highest interior image is not above `E_ref` keeps `k_min` throughout.
+/// takes the endpoint as an [`EnergyReference`]), `E_i` the higher image
+/// of segment `i`, and `E_max` the largest `E_i` of the band, which is
+/// its highest image, a segment above `E_ref` gets
+/// `k_max - (k_max - k_min) (E_max - E_i) / (E_max - E_ref)` and every
+/// other segment gets `k_min`. An end image counts for `E_max` like any
+/// other. It can lie above `E_ref` when `E_ref` is the lower endpoint or
+/// belongs to a longer path ([`EnergyEnds::Path`]). A band whose highest
+/// image is not above `E_ref` keeps `k_min` throughout.
 pub fn energy_weighted_constants(energies: ArrayView1<f64>, k_min: f64, k_max: f64) -> Vec<f64> {
     energy_weighted_constants_from(energies, k_min, k_max, EnergyReference::HigherEndpoint)
 }
@@ -233,9 +236,9 @@ pub fn energy_weighted_constants_from(
 /// [`EnergyEnds::Window`] reads the first and last of `energies`.
 /// [`EnergyEnds::Path`] reads the reactant and product when both are
 /// set, and the evaluated ends when either is still empty. The highest
-/// interior image and each segment's higher image always come from
-/// `energies`. [`EnergyReference`] then chooses the higher or the lower
-/// of that pair, so the two options compose.
+/// image and each segment's higher image always come from `energies`,
+/// its end images included. [`EnergyReference`] then chooses the higher
+/// or the lower of that pair, so the two options compose.
 pub fn energy_weighted_constants_from_ends(
     energies: ArrayView1<f64>,
     k_min: f64,
@@ -260,8 +263,12 @@ pub(crate) fn energy_weighted_constants_into(
 ) {
     let n = energies.len();
     ks.clear();
+    if !k_min.is_finite() {
+        ks.resize(n.saturating_sub(1), 0.0);
+        return;
+    }
     ks.resize(n.saturating_sub(1), k_min);
-    if n < 3 {
+    if !k_max.is_finite() || n < 3 || energies.iter().any(|energy| !energy.is_finite()) {
         return;
     }
     let (left, right) = match ends.carried() {
@@ -280,18 +287,20 @@ pub(crate) fn energy_weighted_constants_into(
         EnergyReference::HigherEndpoint => left.max(right),
         EnergyReference::LowerEndpoint => left.min(right),
     };
-    let highest = energies
-        .slice(ndarray::s![1..n - 1])
-        .fold(f64::NEG_INFINITY, |m, &e| m.max(e));
+    // The largest E_i over every segment is the highest of all images.
+    let highest = energies.fold(f64::NEG_INFINITY, |m, &e| m.max(e));
     let span = highest - reference;
-    if span.is_nan() || span < 1e-10 {
+    if !span.is_finite() || span < 1e-10 {
         return;
     }
     for (i, k) in ks.iter_mut().enumerate() {
         let e = energies[i].max(energies[i + 1]);
         if e > reference {
             let alpha = ((highest - e) / span).clamp(0.0, 1.0);
-            *k = (1.0 - alpha) * k_max + alpha * k_min;
+            let value = (1.0 - alpha) * k_max + alpha * k_min;
+            if value.is_finite() {
+                *k = value;
+            }
         }
     }
 }
@@ -300,7 +309,7 @@ pub(crate) fn energy_weighted_constants_into(
 /// scale from a gradient to an Onsager-Machlup displacement.
 pub(crate) fn onsager_machlup_scale(k: f64) -> f64 {
     let two_k = 2.0 * k;
-    if two_k.abs() < OM_RECIP_EPS {
+    if !two_k.is_finite() || two_k.abs() < OM_RECIP_EPS {
         0.0
     } else {
         1.0 / two_k
@@ -725,6 +734,92 @@ mod tests {
             EnergyEnds::path(),
         );
         assert_eq!(pending, window);
+    }
+
+    /// Eq. (6) of Henkelman, Uberuaga and Jonsson (2000), written from
+    /// the paper: `E_i` is the higher energy of the two images that
+    /// spring `i` connects, and `E_max` the largest `E_i` of the band.
+    fn equation_six(energies: &[f64], e_ref: f64, k_min: f64, k_max: f64) -> Vec<f64> {
+        let higher: Vec<f64> = energies
+            .windows(2)
+            .map(|pair| pair[0].max(pair[1]))
+            .collect();
+        let e_max = higher.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        higher
+            .iter()
+            .map(|&e_i| {
+                if e_i > e_ref {
+                    k_max - (k_max - k_min) * (e_max - e_i) / (e_max - e_ref)
+                } else {
+                    k_min
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_highest_image_of_the_rule_can_be_an_end_image() {
+        let rule = |energies: [f64; 4], reference, ends| {
+            energy_weighted_constants_from_ends(
+                Array1::from(energies.to_vec()).view(),
+                1.0,
+                5.0,
+                reference,
+                ends,
+            )
+        };
+        let assert_close = |got: Vec<f64>, want: [f64; 3], what: &str| {
+            assert!(
+                got.iter().zip(&want).all(|(g, w)| (g - w).abs() < 1e-12),
+                "{what}: {got:?} for {want:?}"
+            );
+        };
+        // E_ref = 3 and E_max = 5, the first image. Only the first segment
+        // lies above E_ref.
+        assert_close(
+            rule(
+                [5.0, 1.0, 2.0, 3.0],
+                EnergyReference::LowerEndpoint,
+                EnergyEnds::Window,
+            ),
+            [5.0, 1.0, 1.0],
+            "lower endpoint",
+        );
+        // E_ref = 0 and E_max = 5: alpha is 0, 3/5 and 1/5.
+        assert_close(
+            rule(
+                [5.0, 1.0, 2.0, 4.0],
+                EnergyReference::HigherEndpoint,
+                EnergyEnds::at_path(0.0, 0.0),
+            ),
+            [5.0, 2.6, 4.2],
+            "carried ends",
+        );
+        // Every band of four images with energies 0 to 4, both references,
+        // the ends of the band and three carried pairs.
+        for code in 0..5_usize.pow(4) {
+            let level = |digit: u32| (code / 5_usize.pow(digit) % 5) as f64;
+            let energies = [level(0), level(1), level(2), level(3)];
+            for ends in [
+                EnergyEnds::Window,
+                EnergyEnds::at_path(0.0, 0.0),
+                EnergyEnds::at_path(1.5, 0.5),
+                EnergyEnds::at_path(0.5, 6.0),
+            ] {
+                let (left, right) = ends.carried().unwrap_or((energies[0], energies[3]));
+                for (reference, e_ref) in [
+                    (EnergyReference::HigherEndpoint, left.max(right)),
+                    (EnergyReference::LowerEndpoint, left.min(right)),
+                ] {
+                    let want = equation_six(&energies, e_ref, 1.0, 5.0);
+                    assert_close(
+                        rule(energies, reference, ends),
+                        [want[0], want[1], want[2]],
+                        &format!("{energies:?} {reference:?} {ends:?}"),
+                    );
+                }
+            }
+        }
     }
 
     #[test]

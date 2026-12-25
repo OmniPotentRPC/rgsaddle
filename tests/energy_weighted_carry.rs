@@ -78,9 +78,7 @@ fn independent_constants(
         EnergyReference::HigherEndpoint => left.max(right),
         EnergyReference::LowerEndpoint => left.min(right),
     };
-    let highest = energies
-        .slice(s![1..n - 1])
-        .fold(f64::NEG_INFINITY, |m, &e| m.max(e));
+    let highest = energies.fold(f64::NEG_INFINITY, |m, &e| m.max(e));
     let span = highest - reference;
     if span.is_nan() || span < 1e-10 {
         return ks;

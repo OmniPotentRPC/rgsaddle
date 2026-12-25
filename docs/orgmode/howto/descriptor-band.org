@@ -42,7 +42,7 @@ $\lambda_{\mathrm{eff}} = \lambda$, or
 $\lambda_{\mathrm{eff}} = \lambda \, \lVert J \rVert_F^2 / n_{\mathrm{free}}$
 over the $n_{\mathrm{free}}$ unfrozen coordinates with =with_scale_normalized_damping=.
 
-=DescriptorChart= implements =rgsaddle::geodesic::CoordinateChart=, so
+=DescriptorChart= implements =rgsaddle::GeodesicChart=, so
 =geodesic_path= initializes bands directly along descriptor-space geodesics.
 For descriptors with exact second-order derivatives (=supports_second_order=),
 =DescriptorChart= also exposes exact isometric-graph Levi-Civita Riemannian
@@ -67,10 +67,12 @@ pairs never distort saddle ascent.
 =DescriptorBandSession= supports frozen substrate constraints via
 =with_frozen_atoms= and =with_frozen_coordinates=, configurable L-BFGS curvature
 memory via =with_lbfgs_history=, explicit scale-normalized Frobenius
-Tikhonov damping via =with_scale_normalized_damping=, and optional
-parameter-free curvature-adaptive second-order Levi-Civita geodesic step
-retraction via =with_geodesic_retraction= (queried with
-=geodesic_retraction_enabled=).
+Tikhonov damping via =with_scale_normalized_damping=, descriptor pullback-metric
+preconditioning via =with_metric_optimizer= (installing
+=rgmin::PreconSpec::DescriptorBand= on the band solver; bands with frozen
+coordinates are refused), and optional parameter-free curvature-adaptive
+second-order Levi-Civita geodesic step retraction via
+=with_geodesic_retraction= (queried with =geodesic_retraction_enabled=).
 
 Configurations can be constructed directly from a boxed =Descriptor= or decoded
 from a single-source Cap'n Proto =RgDescConfig= wire message via
@@ -275,13 +277,17 @@ A rejected minimum-mode config returns that error as well.
 surface.
 No climb starts when this construction fails.
 
-* C ABI (ABI minor 76)
+* C, C++ and Fortran
 
-From C or C++, either construct a band directly with the Cap'n-Proto-free
-=rgsaddle_descriptor_band_create= (using =RgsaddleDescriptorSpec= with
-=RGSADDLE_DESC_SOAP=, =RGSADDLE_DESC_ACE=, =RGSADDLE_DESC_MORSE_PAIR=, or
-=RGSADDLE_DESC_INV_DIST=), or serialize =RgDescConfig= with Cap'n Proto and pass
-the binary wire bytes to =rgsaddle_descriptor_band_create_from_capnp=:
+The C functions are in the ABI from minor 76 on.
+=rgsaddle_descriptor_band_create= takes an =rgsaddle_descriptor_spec_t= whose
+=kind= is =RGSADDLE_DESC_SOAP=, =RGSADDLE_DESC_ACE=, =RGSADDLE_DESC_MORSE_PAIR=
+or =RGSADDLE_DESC_INV_DIST=.
+It is in a library built with =--features capi,descriptor-core=.
+=rgsaddle_descriptor_band_create_from_capnp= takes the bytes of a framed Cap'n
+Proto =RgDescConfig= message.
+It is in a library built with =--features capi,descriptor=, and that build runs
+the =capnp= program.
 
 #+begin_src c
 rgsaddle_descriptor_band_t *band = NULL;
@@ -295,6 +301,28 @@ positions and energies with =rgsaddle_descriptor_band_positions= and
 =rgsaddle_descriptor_band_energies=, and release the handle with
 =rgsaddle_descriptor_band_free=.
 
+The C++ class =rgsaddle::DescriptorBand= in =include/rgsaddle/session.hpp= owns
+the handle and turns a failing status into =std::runtime_error=.
+=descriptor_band_config()= returns the default settings, and
+=descriptor_spec()= a Morse pair specification:
+
+#+begin_src cpp
+auto config = rgsaddle::descriptor_band_config();
+config.force_tol = 5e-3;
+rgsaddle::DescriptorBand band(config, rgsaddle::descriptor_spec(), n_images, n_atoms,
+                              positions, atomic_numbers);
+for (int step = 0; step < 400; ++step) {
+    if (band.step(surface, user).converged) {
+        break;
+    }
+}
+const std::vector<double> energies = band.energies();
+#+end_src
+
+The Fortran module =rgsaddle_descriptor= has the same calls on the type
+=descriptor_band_handle=.
+See @@rst::doc:`the Fortran how-to <fortran>`@@.
+
 * Python bindings and trajectory adapters
 
 The Python extension exposes =rgsaddle.DescriptorBand= over NumPy arrays and the
@@ -303,3 +331,59 @@ trajectory adapters in =rgsaddle.adapters= (=BandFrames=, =from_ase=,
 =from_readcon=, and =from_chemfiles=) convert between ASE =Atoms=, canonical
 =readcon= =.con= trajectories, and =chemfiles= formats while keeping
 =import rgsaddle= NumPy-only.
+
+* Two reactions of the Baker set
+
+=bench/descriptor-band/baker_gfn2.py= compares the descriptor band with the
+climbing-image band of =rgsaddle.Band= on two reactions of the set of Baker and
+Chan @@rst::cite:`bakerLocationTransitionStates1996`@@.
+HNC + H2 to H2CNH has five atoms, and the Claisen rearrangement of allyl vinyl
+ether has fourteen.
+The surface is GFN2-xTB @@rst::cite:`bannwarthGFN2xTBAccurateBroadly2019`@@
+through tblite 0.8.0.
+
+Both ends are relaxed to a largest force of 0.01 eV/Å.
+Both bands start from the path of =idpp_path=, with 7 and with 15 images, and
+stop at a force of 0.05 eV/Å or after 500 steps.
+The descriptor is =morse_pair= with its default settings.
+A dimer search with a force tolerance of 0.01 eV/Å then starts at the climbing
+image, along the chord between its neighbours.
+At the last point of the search the script takes the Hessian by central
+differences, projects the translations and rotations out and counts the negative
+eigenvalues.
+
+A row is one energy and gradient of one image.
+The energies of the climbing image and of the saddle are in eV above the
+reactant, and the lowest eigenvalue is in eV/Å^2.
+
+| reaction | band           | images |        band rows | climbing image | dimer rows | saddle | negative | lowest |
+|----------+----------------+--------+------------------+----------------+------------+--------+----------+--------|
+| HNC + H2 | descriptor     |      7 |              702 |          1.072 |         36 |  1.072 |        1 | -11.56 |
+| HNC + H2 | climbing image |      7 |              881 |          1.072 |         18 |  1.072 |        1 | -11.54 |
+| HNC + H2 | descriptor     |     15 |             4019 |          1.415 |         20 |  1.415 |        1 |  -9.33 |
+| HNC + H2 | climbing image |     15 |             3053 |          1.072 |         19 |  1.072 |        1 | -11.58 |
+| Claisen  | descriptor     |      7 |              527 |          0.858 |         62 |  0.857 |        1 |  -9.88 |
+| Claisen  | climbing image |      7 |              768 |          0.184 |        157 |  0.857 |        1 |  -9.87 |
+| Claisen  | descriptor     |     15 |             1744 |          0.857 |         50 |  0.857 |        1 |  -9.88 |
+| Claisen  | climbing image |     15 | 7126 (500 steps) |          4.377 |       2095 | 10.609 |       10 |  -0.04 |
+
+On the Claisen rearrangement the descriptor band finds the barrier with both
+image counts.
+The climbing-image band with 7 images meets its force tolerance beside the
+barrier.
+Its climbing image lies at 0.184 eV, where every eigenvalue is positive, and the
+dimer search climbs from there to the same saddle.
+With 15 images it does not meet the tolerance in 500 steps, and the search from
+its climbing image ends at a point that is not a saddle of index one.
+On HNC + H2 the descriptor band with 15 images ends at another saddle of index
+one, 0.343 eV higher.
+
+A band that meets its force tolerance can therefore stop beside the barrier or
+on a higher one.
+The search from the climbing image and the eigenvalues at its end tell the cases
+apart.
+The command, from the repository root, is
+
+#+begin_src sh
+OMP_NUM_THREADS=1 uv run --script --with-editable . bench/descriptor-band/baker_gfn2.py
+#+end_src

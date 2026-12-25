@@ -18,6 +18,7 @@ use rgsaddle::{
     MinModeConfig, MinModeKind, MinModeSession, MinModeStatus, PointSurface, SaddleError,
     soft_mode_then_full_directions,
 };
+use rgsafemath_core::erfc_certified;
 
 const MB_A: [f64; 4] = [-200.0, -100.0, -170.0, 15.0];
 const MB_AA: [f64; 4] = [-1.0, -1.0, -6.5, 0.7];
@@ -526,7 +527,7 @@ fn paired_z_and_p(diffs: &[f64]) -> (f64, f64) {
         return (0.0, 1.0);
     }
     let z = mean / (sd / (n as f64).sqrt());
-    let p = erfc_approx(z.abs() / std::f64::consts::SQRT_2);
+    let p = erfc_certified(z.abs() / std::f64::consts::SQRT_2);
     (z, p)
 }
 
@@ -549,7 +550,7 @@ fn mcnemar_z_and_p(b: usize, c: usize) -> (f64, f64) {
         return (0.0, 1.0);
     }
     let z = (b as f64 - c as f64) / n.sqrt();
-    let p = erfc_approx(z.abs() / std::f64::consts::SQRT_2);
+    let p = erfc_certified(z.abs() / std::f64::consts::SQRT_2);
     (z, p)
 }
 
@@ -594,19 +595,6 @@ fn median_se(values: &[f64], seed: u64) -> f64 {
         .sum::<f64>()
         / (meds.len() - 1) as f64;
     var.sqrt()
-}
-
-fn erfc_approx(x: f64) -> f64 {
-    // Abramowitz-Stegun 7.1.26
-    let p = 0.3275911;
-    let a1 = 0.254829592;
-    let a2 = -0.284496736;
-    let a3 = 1.421413741;
-    let a4 = -1.453152027;
-    let a5 = 1.061405429;
-    let t = 1.0 / (1.0 + p * x);
-    let poly = (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t;
-    poly * (-x * x).exp()
 }
 
 fn unit_uniform_from_seed(seed: u64, index: u64, tag: u64) -> f64 {

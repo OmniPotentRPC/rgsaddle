@@ -282,7 +282,7 @@ const LINKCELL_MAX_CELLS: i64 = 16_777_216;
 
 /// Partner stencil past which a thin cell uses the image walk.
 ///
-/// linkcell 0.4.2 clamps the bin edge to the shortest width, so a thin
+/// linkcell clamps the bin edge to the shortest width, so a thin
 /// axis fills the long axes with bins of that width and every bin keeps
 /// a partner for each image inside the cutoff. The partner count over
 /// all bins is past the budget, so the search uses the image walk.
@@ -295,7 +295,7 @@ struct LinkcellStencil {
     partners: i64,
 }
 
-/// Bin edge of linkcell 0.4.2: `cutoff / k` with `k` in 1..=6 from the
+/// Bin edge of linkcell 0.8: `cutoff / k` with `k` in 1..=6 from the
 /// ideal-gas occupancy, then the shortest cell width.
 fn linkcell_bin_edge(widths: [f64; 3], n: usize, cutoff: f64) -> f64 {
     const VISIT_COST: f64 = 8.0;
@@ -2727,14 +2727,14 @@ mod tests {
     }
 
     /// One recovery of a 12³ vacancy, on a private pool, after the global
-    /// pool exists. Unoptimized this exceeds the cap and the vacancy
-    /// strong-scaling test then runs for hours. The cap is what keeps a
-    /// slow build from hanging CI.
+    /// pool exists. The test counts the work, because the time of the same
+    /// 846 surface calls depends on the machine and on how the pair search
+    /// is compiled: 89 seconds with `linkcell` at `opt-level` 0, 10 at 3.
     #[test]
     #[cfg(feature = "par")]
     fn colour_block_recovery_of_a_small_vacancy_is_bounded() {
         use rayon::prelude::*;
-        use std::time::Duration;
+        use std::collections::BTreeSet;
 
         let _warm: usize = (0..64usize).into_par_iter().sum();
         let (positions, cell) = fcc_vacancy_cell(12);
@@ -2745,22 +2745,59 @@ mod tests {
             SparsityPattern::from_positions(coords.view(), Some(&cell), rc, opts.search_skin())
                 .unwrap();
         let surface = ShiftedForce::periodic(1.0, rc, cell);
-        let started = std::time::Instant::now();
-        let recovered = with_threads(1, || {
-            sparse_hessian(&surface, coords.view(), &pattern, opts).unwrap()
+        let (recovered, batches) = with_threads(1, || {
+            BATCHES.with(|count| count.set(0));
+            let recovered = sparse_hessian(&surface, coords.view(), &pattern, opts).unwrap();
+            (recovered, BATCHES.with(|count| count.get()))
         });
-        let elapsed = started.elapsed();
+        let calls = surface.calls.load(Ordering::Relaxed);
+        let colours = recovered.n_colours();
         eprintln!(
-            "12^3 vacancy atoms {} colours {} evaluations {} elapsed {elapsed:?}",
-            coords.len() / 3,
-            recovered.n_colours(),
-            recovered.evaluations()
+            "12^3 vacancy atoms {} colours {colours} surface calls {calls} batches {batches}",
+            coords.len() / 3
         );
-        assert!(recovered.n_colours() > 1);
-        assert!(recovered.evaluations() > recovered.n_colours());
+
+        // In half lattice constants the sites of an fcc crystal are the integer
+        // triples with an even sum. The cutoff lies between the fourth shell,
+        // where the squares of a triple add up to 8, and the fifth, where they
+        // add up to 10. `near` is one site with its neighbours, and `reach`
+        // adds the neighbours of those.
+        let mut near = Vec::new();
+        for h in -2i32..=2 {
+            for k in -2i32..=2 {
+                for l in -2i32..=2 {
+                    if (h + k + l) % 2 == 0 && h * h + k * k + l * l <= 8 {
+                        near.push([h, k, l]);
+                    }
+                }
+            }
+        }
+        let reach: BTreeSet<[i32; 3]> = near
+            .iter()
+            .flat_map(|a| near.iter().map(move |b| [0, 1, 2].map(|i| a[i] + b[i])))
+            .collect();
+        // The atoms of `near` all need colours of their own. A greedy colouring
+        // finds a free one among as many as `reach` has sites, however large
+        // the crystal is. The vacancy only takes neighbours away.
         assert!(
-            elapsed < Duration::from_secs(60),
-            "12^3 vacancy colour-block recovery took {elapsed:?}"
+            (near.len()..=reach.len()).contains(&colours),
+            "{colours} colours, {} to {} expected",
+            near.len(),
+            reach.len()
+        );
+        // Two displacements along each axis for a colour.
+        assert_eq!(calls, 6 * colours);
+        assert_eq!(recovered.evaluations(), calls);
+        // A batch takes as many colours as the budget holds geometries and
+        // gradients for, 16 bytes a coordinate.
+        let fit = opts.memory_budget / (6 * coords.len() * 16);
+        assert_eq!(batches, colours.div_ceil(fit));
+        // One block for each site of `near` around each of the 12³ cells of
+        // four sites, less the row and the column of the vacancy.
+        let sites = 4 * 12 * 12 * 12;
+        assert_eq!(
+            recovered.blocks().len(),
+            sites * near.len() - (2 * near.len() - 1)
         );
     }
 

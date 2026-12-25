@@ -402,7 +402,10 @@ impl MassMetric {
     #[must_use]
     pub fn sqrt_at(&self, index: usize) -> f64 {
         match &self.scale {
-            Scale::Identity { .. } => 1.0,
+            Scale::Identity { len } => {
+                assert!(index < *len, "mass metric index out of range");
+                1.0
+            }
             Scale::Diagonal { sqrt_mass, .. } => sqrt_mass[index],
         }
     }
@@ -410,7 +413,10 @@ impl MassMetric {
     #[must_use]
     pub(crate) fn inv_sqrt_at(&self, index: usize) -> f64 {
         match &self.scale {
-            Scale::Identity { .. } => 1.0,
+            Scale::Identity { len } => {
+                assert!(index < *len, "mass metric index out of range");
+                1.0
+            }
             Scale::Diagonal { inv_sqrt_mass, .. } => inv_sqrt_mass[index],
         }
     }

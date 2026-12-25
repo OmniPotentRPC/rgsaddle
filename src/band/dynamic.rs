@@ -59,8 +59,18 @@ impl DynamicNeb {
         if !self.fmax.is_finite() {
             return Err(SaddleError::NonFinite("dynamic NEB fmax"));
         }
+        if self.fmax < 0.0 {
+            return Err(SaddleError::Invalid(
+                "dynamic NEB fmax must be nonnegative".into(),
+            ));
+        }
         if !self.scale_fmax.is_finite() {
             return Err(SaddleError::NonFinite("dynamic NEB scale_fmax"));
+        }
+        if self.scale_fmax < 0.0 {
+            return Err(SaddleError::Invalid(
+                "dynamic NEB scale_fmax must be nonnegative".into(),
+            ));
         }
         Ok(())
     }
@@ -428,5 +438,18 @@ mod tests {
         assert_eq!(forces[(0, 0)], 1.0);
         assert!(!mask[1].zeroed);
         assert!(mask[1].frozen);
+    }
+
+    #[test]
+    fn a_negative_threshold_is_rejected() {
+        let interior = Array2::zeros((1, 3));
+        let energies = ndarray::arr1(&[0.0]);
+        let mut forces = Array2::zeros((1, 3));
+        for spec in [
+            DynamicNeb::default().with_fmax(-1.0),
+            DynamicNeb::default().with_scale_fmax(-1.0),
+        ] {
+            assert!(dynamic_mask(interior.view(), energies.view(), &mut forces, spec).is_err());
+        }
     }
 }

@@ -704,7 +704,7 @@ fn bond_value(x: ArrayView1<f64>, atoms: [usize; 2], off: &Offsets) -> Result<f6
     let a = atom3_at(x, atoms[0], off[0])?;
     let b = atom3_at(x, atoms[1], off[1])?;
     let r = norm3(sub3(b, a));
-    if r <= f64::MIN_POSITIVE {
+    if !r.is_finite() || r <= f64::MIN_POSITIVE {
         return Err(SaddleError::NonFinite("constraint bond"));
     }
     Ok(r)
@@ -719,7 +719,7 @@ fn bond_grad(
     let b = atom3_at(x, atoms[1], off[1])?;
     let d = sub3(b, a);
     let r = norm3(d);
-    if r <= f64::MIN_POSITIVE {
+    if !r.is_finite() || r <= f64::MIN_POSITIVE {
         return Err(SaddleError::NonFinite("constraint bond"));
     }
     let u = scale3(d, 1.0 / r);
@@ -737,14 +737,10 @@ fn angle_value(x: ArrayView1<f64>, atoms: [usize; 3], off: &Offsets) -> Result<f
     let v = sub3(c, b);
     let nu = norm3(u);
     let nv = norm3(v);
-    if nu * nv <= f64::MIN_POSITIVE {
+    if !(nu * nv).is_finite() || nu * nv <= f64::MIN_POSITIVE {
         return Err(SaddleError::NonFinite("constraint angle"));
     }
-    let uh = scale3(u, 1.0 / nu);
-    let vh = scale3(v, 1.0 / nv);
-    let diff = sub3(uh, vh);
-    let sum = [uh[0] + vh[0], uh[1] + vh[1], uh[2] + vh[2]];
-    Ok(2.0 * norm3(diff).atan2(norm3(sum)))
+    Ok(rgsafemath_core::angle_rad(&u, &v))
 }
 
 fn angle_grad(
@@ -760,15 +756,16 @@ fn angle_grad(
     let ru = norm3(u);
     let rv = norm3(v);
     let denom = ru * rv;
-    if denom <= f64::MIN_POSITIVE {
+    if !denom.is_finite() || denom <= f64::MIN_POSITIVE {
         return Err(SaddleError::NonFinite("constraint angle"));
     }
-    let cos_t = (dot3(u, v) / denom).clamp(-1.0, 1.0);
-    let sin2 = 1.0 - cos_t * cos_t;
-    if sin2 <= f64::MIN_POSITIVE {
+    let (sin_t, cos_t) = rgsafemath_core::angle_rad(&u, &v).sin_cos();
+    // The direction is the difference of two unit vectors and as long as
+    // the sine. Under this sine it keeps less than half of its digits.
+    if sin_t.is_nan() || sin_t <= f64::EPSILON.sqrt() {
         return Err(SaddleError::NonFinite("constraint angle"));
     }
-    let inv_sin = 1.0 / sin2.sqrt();
+    let inv_sin = 1.0 / sin_t;
     let dtheta_du = scale3(
         sub3(scale3(v, 1.0 / denom), scale3(u, cos_t / (ru * ru))),
         -inv_sin,
@@ -800,7 +797,9 @@ fn dihedral_value(
     let n2 = cross3(dx2, dx3);
     let numer = dot3(dx2, cross3(n1, n2));
     let denom = norm3(dx2) * dot3(n1, n2);
-    if numer * numer + denom * denom <= f64::MIN_POSITIVE {
+    if !(numer * numer + denom * denom).is_finite()
+        || numer * numer + denom * denom <= f64::MIN_POSITIVE
+    {
         return Err(SaddleError::NonFinite("constraint dihedral"));
     }
     Ok(numer.atan2(denom))
@@ -821,7 +820,7 @@ fn dihedral_grad(
     let dx2 = sub3(pts[2], pts[1]);
     let dx3 = sub3(pts[3], pts[2]);
     let dx2_norm = norm3(dx2);
-    if dx2_norm <= f64::MIN_POSITIVE {
+    if !dx2_norm.is_finite() || dx2_norm <= f64::MIN_POSITIVE {
         return Err(SaddleError::NonFinite("constraint dihedral"));
     }
     let n1 = cross3(dx1, dx2);
@@ -829,7 +828,7 @@ fn dihedral_grad(
     let numer = dot3(dx2, cross3(n1, n2));
     let denom = dx2_norm * dot3(n1, n2);
     let atan_n2 = numer * numer + denom * denom;
-    if atan_n2 <= f64::MIN_POSITIVE {
+    if !atan_n2.is_finite() || atan_n2 <= f64::MIN_POSITIVE {
         return Err(SaddleError::NonFinite("constraint dihedral"));
     }
     let mut g = Array1::zeros(x.len());
@@ -1064,6 +1063,51 @@ mod tests {
         let y = cons.retract(&x, &step);
         let a1 = angle_value(y.view(), [1, 0, 2], &ZERO).unwrap();
         assert!((a0 - a1).abs() < 1e-9, "angle {a0} -> {a1}");
+    }
+
+    /// Arms of 1.3 and 0.7, `delta` away from a folded bend (`side` 1) or
+    /// from a straight one (`side` -1).
+    fn sharp_bend(delta: f64, side: f64) -> Array1<f64> {
+        pack_cart(&[
+            [1.3, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.7 * side * delta.cos(), 0.7 * delta.sin(), 0.0],
+        ])
+    }
+
+    /// The gradient of an angle is a unit vector across each arm over the
+    /// arm's length.  It is the difference of two terms that cancel down to
+    /// the sine of the angle.  Each term carries at most seven roundings of
+    /// `EPSILON / 2`, so the error of the quotient is `7 EPSILON` over the
+    /// sine.
+    #[test]
+    fn an_angle_gradient_keeps_its_length_near_a_straight_bend() {
+        for delta in [1e-2_f64, 1e-4, 1e-6] {
+            for side in [1.0, -1.0] {
+                let g = angle_grad(sharp_bend(delta, side).view(), [0, 1, 2], &ZERO).unwrap();
+                let first = [0.0, -1.0 / 1.3, 0.0];
+                let last = [-delta.sin() / 0.7, side * delta.cos() / 0.7, 0.0];
+                let bound = 7.0 * f64::EPSILON / (0.7 * delta.sin());
+                for k in 0..3 {
+                    let exact = [first[k], -first[k] - last[k], last[k]];
+                    for (atom, exact) in exact.into_iter().enumerate() {
+                        let error = (g[3 * atom + k] - exact).abs();
+                        assert!(
+                            error <= 2.0 * bound,
+                            "{delta:e} from {side}, atom {atom}, axis {k}: {error:e} over {bound:e}"
+                        );
+                    }
+                }
+            }
+        }
+        // Closer than the square root of the rounding error, fewer than
+        // half of the digits of the direction are left.
+        for side in [1.0, -1.0] {
+            assert!(matches!(
+                angle_grad(sharp_bend(1e-9, side).view(), [0, 1, 2], &ZERO),
+                Err(SaddleError::NonFinite(_))
+            ));
+        }
     }
 
     #[test]

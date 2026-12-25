@@ -86,6 +86,9 @@ pub unsafe extern "C" fn rgsaddle_dimer_rotational_force(
     {
         return RGSADDLE_INVALID_PARAMETER;
     }
+    if !(separation.is_finite() && separation > 0.0) {
+        return RGSADDLE_INVALID_PARAMETER;
+    }
     let basis = match load_basis(basis, n_us, basis_cols) {
         Ok(basis) => basis,
         Err(status) => return status,
@@ -193,6 +196,9 @@ pub unsafe extern "C" fn rgsaddle_dimer_modified_newton_step(
         || converged.is_null()
         || evaluated.is_null()
     {
+        return RGSADDLE_INVALID_PARAMETER;
+    }
+    if !(separation.is_finite() && separation > 0.0) {
         return RGSADDLE_INVALID_PARAMETER;
     }
     if pair_count > 0 && pairs.is_null() {

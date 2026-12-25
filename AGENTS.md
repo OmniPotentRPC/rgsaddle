@@ -1,4 +1,4 @@
-# AGENTS.md
+# Contributor instructions
 
 Instructions for contributors working in `rgsaddle`.
 
@@ -16,16 +16,17 @@ Instructions for contributors working in `rgsaddle`.
   - `src/sella_min.rs`, `src/sella_saddle.rs`, `src/pes.rs`, `src/pes_internal.rs`, `src/constraints.rs`, `src/internal.rs`, `src/vocn.rs`, `src/cell_log.rs`, `src/restricted.rs`, `src/geom.rs`, `src/force_match.rs`, `src/samd.rs`: Sella order-0 and order-1 sessions, internal coordinates, equality constraints, cell log-deformation chart, restricted steps, force-matched Hessians, and SAMD thermostat.
   - `src/irc.rs`: intrinsic reaction coordinate (`SellaSphere`, `Gs2`, `Morokuma`).
   - `src/line_neb.rs`: fixed-energy line-integral NEB (LI-NEB), its trapezoidal action and action force, and the energy-sliced seed from a saddle.
-  - `src/idpp.rs`, `src/afir.rs`, `src/connect.rs`, `src/sqnm.rs`, `src/reparam.rs`, `src/rtr.rs`: IDPP and S-IDPP path initialization, AFIR fragment pull, COMPASS and SQNM double-ended connect, equal-arc-length reparametrization, and projected band RTR.
+  - `src/idpp.rs`, `src/afir.rs`, `src/connect.rs`, `src/reparam.rs`, `src/rtr.rs`: IDPP and S-IDPP path initialization, AFIR fragment pull, COMPASS and SQNM double-ended connect, equal-arc-length reparametrization, and projected band RTR.
   - `src/solid_dimer.rs`, `src/solid_state.rs`, `src/ssneb.rs`, `src/strain_rate.rs`, `src/elastic.rs`, `src/field.rs`, `src/defect_pair.rs`, `src/pair_network.rs`, `src/occupancy.rs`, `src/relax.rs`: solid-state dimer, generalized solid-state NEB, elastic dipoles/multipoles, Kelvin/FMM fields, defect-pair hop rates, and crystal pair networks.
-  - `src/pafi.rs`, `src/bennett.rs`, `src/ohtst/`, `src/adaptive_ohtst.rs`, `src/projector.rs`, `src/region.rs`, `src/lammps.rs`: PAFI free-energy integration, Bennett-Chandler transmission, optimal hyperplanar TST (OH-TST), adaptive OH-TST strings, symmetry-unique hard regions, and the opt-in LAMMPS sampler (`lammps` feature).
+  - `src/projector.rs`, `src/region.rs`, `src/stats.rs`, `src/npt.rs`, `src/lammps.rs`: hyperplanes and the constrained-ensemble interface (`HyperplaneSampler`), symmetry-unique hard regions, statistics of correlated series, NPT lattice sampling, and the opt-in LAMMPS sampler (`lammps` feature).
   - `src/sparse_hessian.rs`, `src/eigensolve.rs`, `src/linalg.rs`, `src/gpu.rs`: Curtis-Powell-Reid sparse Hessian recovery by distance-2 colouring, Rayleigh-Ritz eigensolvers, numerical Hessian-vector products, and DLPK device policy.
   - `src/stencil/`: unified point stencil (`Stencil`, `Chain`, `Mesh`, `Triad`).
-  - `src/capi.rs`, `src/capi/`, `src/capi_hyperplane.rs`, `src/capi_kappa.rs`: C ABI entry points (`capi` feature).
+  - `src/capi.rs`, `src/capi/`, `src/capi_hyperplane.rs`, `src/capi_kappa.rs`: C ABI entry points (`capi` feature). `src/capi/rgflux.rs` loads the rgflux library at run time, and `src/capi/pafi_ohtst.rs` and `src/capi_hyperplane.rs` forward to it.
   - `src/io.rs`: CON and molecular frame I/O (`readcon`, `readcon-db`, `chemfiles` features).
 - `include/`: hand-written C header (`include/rgsaddle.h`) and C++ RAII wrappers (`include/rgsaddle/session.hpp`, `include/rgsaddle/stencil.hpp`).
+- `third_party/rgflux/`: the C header of rgflux that `src/capi/rgflux.rs` mirrors, its licence, and `PIN`, the commit it was copied from.
 - `bind/` and `python/rgsaddle/`: nanobind C++ extension (`bind/ext.cpp`), pure-Python package (`__init__.py`, `ase.py`), and generated stub (`_core.pyi`).
-- `docs/`: Org-mode narrative and reference sources (`docs/orgmode/`), Emacs Org-to-rST exporter (`docs/export.el`), Sphinx configuration (`docs/source/conf.py`, `docs/source/references.bib`), C symbol renderer (`docs/render_c_symbols.py`), LLM context renderer (`docs/render_llms.py`), and coverage/hygiene checks (`docs/check_c_symbols.py`, `docs/check_paths.py`).
+- `docs/`: Org-mode narrative and reference sources (`docs/orgmode/`), Emacs Org-to-rST exporter (`docs/export.el`), Sphinx configuration (`docs/source/conf.py`, `docs/source/references.bib`), C symbol renderer (`docs/render_c_symbols.py`), renderer of `llms.txt` and `llms-full.txt` (`docs/render_llms.py`), and coverage/hygiene checks (`docs/check_c_symbols.py`, `docs/check_paths.py`).
 - `tests/`, `examples/`, `validation/`, `formal/`, `ci/`: Rust, C, C++, and Python tests, runnable examples, symbolic/Sollya validations, Lean 4 formal proofs, and CI scripts.
 
 ## Build and test
@@ -35,19 +36,27 @@ Build the C ABI library before running the test suite so the C and C++ smoke tes
 ```sh
 cargo build --locked --features capi
 cargo test --locked --features capi
-cargo clippy --locked --features capi -- -D warnings
+cargo clippy --locked --all-targets --features capi -- -D warnings
 cargo fmt --check
 ```
 
 Check optional feature sets and MSRV (`rust-version` in `Cargo.toml`, currently `1.89`):
 
 ```sh
-cargo test --locked --features capi,ohtst
 cargo test --locked --features readcon,readcon-db
 cargo clippy --locked --all-targets --features capi,verify -- -D warnings
 python3 ci/check_dependency_pins.py
 cargo check --manifest-path ci/consumer/Cargo.toml --target-dir target
 ```
+
+The PAFI, OH-TST and lambda-integration calls of the C ABI run in rgflux. Tests that need a real library skip without `RGFLUX_LIBRARY`; `RGSADDLE_REQUIRE_RGFLUX=1` turns that skip into a failure, as in CI. `ci/build_rgflux.sh` builds the library at the commit in `third_party/rgflux/PIN` and prints its path:
+
+```sh
+export RGFLUX_LIBRARY="$(ci/build_rgflux.sh)" RGSADDLE_REQUIRE_RGFLUX=1
+cargo test --locked --features capi
+```
+
+`rgsaddle` never gains a cargo dependency on `rgflux`: `rgflux` depends on this crate.
 
 Every git dependency in `Cargo.toml` and `ci/consumer/Cargo.toml` must pin a full 40-character `rev` alongside an exact `version = "=x.y.z"` specifier so `ci/check_dependency_pins.py` resolves a single copy.
 
@@ -96,10 +105,10 @@ Every public configuration, tuning, or options struct must:
 
 ## General and system-agnostic methods
 
-All optimization, saddle-search, path-integration, and rate-theory methods in `rgsaddle` must remain general, unit-agnostic, and system-agnostic:
+Rates and free energies (PAFI, OH-TST, Bennett-Chandler, lambda integration on a plane) belong in `rgflux`. All optimization, saddle-search, and path methods in `rgsaddle` must remain general, unit-agnostic, and system-agnostic:
 
 - Never hardcode chemical elements, pair styles, lattice constants, or material-specific parameters (such as copper EAM tables or Lennard-Jones parameters) inside library modules.
-- Surfaces communicate through general traits (`PointSurface`, `BandSurface`, `HyperplaneSampler`, `HyperplaneDynamics`) in the caller's energy, length, mass, and time units.
+- Surfaces communicate through general traits (`PointSurface`, `BandSurface`, `HyperplaneSampler`) in the caller's energy, length, mass, and time units.
 - Specific potentials, materials, and benchmark systems belong only in `tests/`, `examples/`, `bench/`, or `validation/`.
 
 ## Commit message and prose rules

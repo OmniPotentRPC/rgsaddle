@@ -4,7 +4,7 @@ module rgsaddle
   private
 
   integer(c_int), parameter, public :: RGSADDLE_ABI_MAJOR = 2_c_int
-  integer(c_int), parameter, public :: RGSADDLE_ABI_MINOR = 78_c_int
+  integer(c_int), parameter, public :: RGSADDLE_ABI_MINOR = 79_c_int
   integer(c_int), parameter, public :: RGSADDLE_OK = 0_c_int
   integer(c_int), parameter, public :: RGSADDLE_NULL_SESSION = -1_c_int
   integer(c_int), parameter, public :: RGSADDLE_NULL_BAND = -2_c_int
@@ -543,7 +543,6 @@ contains
     real(c_double), intent(in) :: positions(*)
     type(c_ptr) :: ptr
     logical :: shape_ok
-    call band_finalize(self)
     shape_ok = n_images >= 3_c_int64_t .and. n_atoms >= 1_c_int64_t
     if (shape_ok) then
       if (n_atoms > max_atoms_for_triplet / n_images) shape_ok = .false.
@@ -552,6 +551,7 @@ contains
       status = create_status(c_null_ptr, config%version%major, shape_ok)
       return
     end if
+    call band_finalize(self)
     ptr = c_rgsaddle_band_create(config, n_images, n_atoms, positions)
     status = create_status(ptr, config%version%major, .true.)
     if (status == RGSADDLE_OK) call store_raw(self%raw, ptr)
@@ -599,7 +599,6 @@ contains
     real(c_double), intent(in) :: mode(*)
     type(c_ptr) :: ptr
     logical :: shape_ok
-    call minmode_finalize(self)
     shape_ok = n_atoms >= 1_c_int64_t
     if (shape_ok) then
       if (n_atoms > max_atoms_for_triplet) shape_ok = .false.
@@ -608,6 +607,7 @@ contains
       status = create_status(c_null_ptr, config%version%major, shape_ok)
       return
     end if
+    call minmode_finalize(self)
     ptr = c_rgsaddle_minmode_create(config, n_atoms, position, mode)
     status = create_status(ptr, config%version%major, .true.)
     if (status == RGSADDLE_OK) call store_raw(self%raw, ptr)
@@ -663,7 +663,6 @@ contains
     type(c_ptr) :: arcs_ptr, ptr
     integer(c_int64_t) :: n_arcs
     logical :: shape_ok
-    call pafi_finalize(self)
     arcs_ptr = c_null_ptr
     n_arcs = 0_c_int64_t
     if (present(arcs)) then
@@ -680,6 +679,7 @@ contains
       status = create_status(c_null_ptr, config%version%major, shape_ok)
       return
     end if
+    call pafi_finalize(self)
     ptr = c_rgsaddle_pafi_create(config, n_frames, n_dof, frames, arcs_ptr, n_arcs)
     status = create_status(ptr, config%version%major, .true.)
     if (status == RGSADDLE_OK) call store_raw(self%raw, ptr)
@@ -753,12 +753,12 @@ contains
     real(c_double), intent(in) :: normal(*)
     type(c_ptr) :: ptr
     logical :: shape_ok
-    call ohtst_finalize(self)
     shape_ok = n_dof >= 1_c_int64_t
     if (config%version%major /= int(RGSADDLE_ABI_MAJOR, c_int32_t) .or. .not. shape_ok) then
       status = create_status(c_null_ptr, config%version%major, shape_ok)
       return
     end if
+    call ohtst_finalize(self)
     ptr = c_rgsaddle_ohtst_create(config, n_dof, point, normal)
     status = create_status(ptr, config%version%major, .true.)
     if (status == RGSADDLE_OK) call store_raw(self%raw, ptr)

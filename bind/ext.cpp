@@ -1662,7 +1662,7 @@ nb::tuple hyperplane_ti_python(nb::callable sampler, Vector point, Vector normal
   HyperplaneTiContext context{std::move(sampler), ""};
   auto *handle = rgsaddle_hyperplane_sampler_create(&context, hyperplane_sample_python);
   if (handle == nullptr) {
-    throw std::runtime_error("could not create the hyperplane sampler");
+    throw std::runtime_error(rgsaddle_last_error());
   }
   rgsaddle_hyperplane_ti_config_t config{};
   config.version = RGSADDLE_VERSION_INIT;
@@ -1681,7 +1681,8 @@ nb::tuple hyperplane_ti_python(nb::callable sampler, Vector point, Vector normal
     if (!context.error.empty()) {
       throw std::runtime_error(context.error);
     }
-    status_error(static_cast<rgsaddle_status_t>(status));
+    const std::string name = rgsaddle_status_name(static_cast<rgsaddle_status_t>(status));
+    throw nb::value_error((name + ": " + rgsaddle_last_error()).c_str());
   }
   return nb::make_tuple(result.free_energy, result.error, result.evaluations);
 }
@@ -2475,7 +2476,8 @@ NB_MODULE(_core, m) {
               "seed: int = 1) -> tuple[float, float, int]"),
       "Fixed-plane lambda TI through a Python sampler. The callback receives point, normal, lambda, "
       "thermal, seed, thermalize, stride and samples, and returns float64 C-contiguous "
-      "V_full - V_harmonic observations.");
+      "V_full - V_harmonic observations. The integration runs in the rgflux library that "
+      "RGFLUX_LIBRARY names, and RuntimeError says why when none can be loaded.");
   nb::class_<rgsaddle::StencilReport>(m, "StencilReport")
       .def_prop_ro("status", [](const rgsaddle::StencilReport &report) { return report.status; },
                    "0 while running, 1 when converged.")

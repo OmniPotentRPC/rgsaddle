@@ -6,7 +6,7 @@
 Nothing here builds a Hessian. The inputs are the minimum, an optional per-atom active mask, a =u64= seed, a =DirectionCoverConfig= and a =CoverBudget=. Bad input returns =SaddleError=; nothing is clamped or replaced.
 
 #+begin_export rst
-:cite:`xuAdaptiveKineticMonte2008,pedersenEfficientSamplingSaddle2011,belandKineticActivationRelaxation2015,plasenciaImprovedMinimumMode2017,quappGradientOnlyAlgorithm1996,quappSearchingSaddlePoints1998,barkemaEventBasedRelaxation1996,malekDynamicsLennardJones2000,henkelmanDimerMethodFinding1999,xiaoBasinConstrainedKappa2014,jonesEfficientGlobalOptimization1998,goodPopulationFrequenciesSpecies1953`
+:cite:`xuAdaptiveKineticMonte2008,pedersenEfficientSamplingSaddle2011,belandKineticActivationRelaxation2015,plasenciaImprovedMinimumMode2017,quappGradientOnlyAlgorithm1996,quappSearchingSaddlePoints1998,barkemaEventBasedRelaxation1996,malekDynamicsLennardJones2000,henkelmanDimerMethodFinding1999,xiaoBasinConstrainedKappa2014,jonesEfficientGlobalOptimization1998,goodPopulationFrequenciesSpecies1953,huangRiemannianBFGSMethod2018`
 #+end_export
 
 * Run a budget of arms
@@ -74,7 +74,7 @@ Pass =Some(&active)= with one =bool= per atom. Only active atoms are centres, an
 
 * Reference
 ** Cover
-Every active atom carries the same cover: =cover_points= signed unit vectors on its own sphere (64 by default, at least 4). A direction and its opposite are separate arms. The points are spread by the geodesic repulsion of Plasencia Gutiérrez, Argáez and Jónsson (J. Chem. Theory Comput. 13, 125 (2017), doi:10.1021/acs.jctc.5b01216), relaxed for =cover_sweeps= Gauss-Seidel sweeps from a start drawn from the seed, then ordered farthest point first. =sphere_cover(n, sweeps, seed)= returns that set.
+Every active atom carries the same cover: =cover_points= signed unit vectors on its own sphere (64 by default, at least 4). A direction and its opposite are separate arms. The points are spread by the geodesic repulsion of Plasencia Gutiérrez, Argáez and Jónsson (J. Chem. Theory Comput. 13, 125 (2017), doi:10.1021/acs.jctc.5b01216), relaxed for at most =cover_sweeps= iterations of the Riemannian L-BFGS in rgmin (Huang, Absil and Gallivan, SIAM J. Optim. 28, 470 (2018), doi:10.1137/17M1127582) from a start drawn from the seed, then ordered farthest point first. The relaxation ends sooner when an iteration changes the repulsion by less than 1e-9 of its value. =sphere_cover(n, iterations, seed)= returns that set.
 
 An arm's seed is its cover vector on the centre plus, when =kick_radius= is positive, independent Gaussian components of standard deviation =kick_width= on every atom within the radius. Pedersen, Hafstein and Jónsson (SIAM J. Sci. Comput. 33, 633 (2011), doi:10.1137/100792743) show that this centre, radius and width set which saddles a minimum-mode search reaches and how often. Distances use the minimum image when =cell= is set; ART itself runs on open coordinates.
 
