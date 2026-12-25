@@ -646,6 +646,18 @@ pub(crate) fn certify<S: PointSurface>(
     surface: &S,
     probe: Probe<'_>,
 ) -> Result<Certificate, SaddleError> {
+    settle(check, surface, probe, usize::MAX)
+}
+
+/// [`certify`], where the residuals have to meet the tolerance only within
+/// the first `patience` actions. Past those the index alone has to be
+/// settled.
+pub(crate) fn settle<S: PointSurface>(
+    check: &SaddleIndexCheck,
+    surface: &S,
+    probe: Probe<'_>,
+    patience: usize,
+) -> Result<Certificate, SaddleError> {
     let n = probe.x.len();
     if probe.gradient.len() != n
         || (!probe.held.is_empty() && probe.held.len() != n)
@@ -766,7 +778,12 @@ pub(crate) fn certify<S: PointSurface>(
             vectors.push(u);
             residual_vectors.push(r);
         }
-        let met = m >= target && residuals[..want].iter().all(|r| *r <= check.residual_tol);
+        let tolerance = if spent < patience {
+            check.residual_tol
+        } else {
+            f64::INFINITY
+        };
+        let met = m >= target && residuals[..want].iter().all(|r| *r <= tolerance);
         let full = m >= space.dimension();
         let settled = met || full;
         let undecided = |c: usize| {
@@ -846,7 +863,7 @@ pub(crate) fn certify<S: PointSurface>(
             });
         }
         let (open, rest): (Vec<usize>, Vec<usize>) = (0..keep).partition(|&c| {
-            c < want && (residuals[c] > check.residual_tol || (c <= negative && undecided(c)))
+            c < want && (residuals[c] > tolerance || (c <= negative && undecided(c)))
         });
         let rest = rest.into_iter().filter(|&c| c >= want);
         fresh = open
