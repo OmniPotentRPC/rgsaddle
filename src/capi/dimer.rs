@@ -10,7 +10,10 @@ use std::slice;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, ShapeBuilder};
 
-use super::{RGSADDLE_INVALID_PARAMETER, RGSADDLE_OK, RGSADDLE_SURFACE_FAILED, f64_len, status_of};
+use super::{
+    RGSADDLE_INVALID_PARAMETER, RGSADDLE_OK, RGSADDLE_SHAPE, RGSADDLE_SURFACE_FAILED, f64_len,
+    status_of,
+};
 use crate::dimer::{
     DimerLbfgsPair, dimer_modified_newton_step, dimer_rotational_force, dimer_trial_angle,
 };
