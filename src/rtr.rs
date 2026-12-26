@@ -95,7 +95,7 @@ pub fn band_forces<S: BandSurface + ?Sized>(
     ci: Option<usize>,
 ) -> Result<BandForces, SaddleError> {
     if !config.remove_rotation_and_translation {
-        return band_forces_with_gate(config, surface, positions, ci, ForceGate::LinfNorm);
+        return band_forces_with_gate(config, surface, positions, ci, ForceGate::LinfNorm, None);
     }
     let n_images = positions.nrows();
     let dof = positions.ncols();
@@ -103,7 +103,7 @@ pub fn band_forces<S: BandSurface + ?Sized>(
         crate::band::rigid::reject(config, dof)?;
     }
     if n_images < 3 || dof == 0 || !dof.is_multiple_of(3) {
-        return band_forces_with_gate(config, surface, positions, ci, ForceGate::LinfNorm);
+        return band_forces_with_gate(config, surface, positions, ci, ForceGate::LinfNorm, None);
     }
     let placed = crate::band::rigid::place(positions)?;
     let mut out = band_forces_with_gate(
@@ -112,6 +112,7 @@ pub fn band_forces<S: BandSurface + ?Sized>(
         placed.positions.view(),
         ci,
         ForceGate::LinfNorm,
+        None,
     )?;
     crate::band::rigid::rotate_forces_back(&mut out.force, &mut out.tangents, &placed.rotations)?;
     out.max_force = out
@@ -127,6 +128,7 @@ fn band_forces_with_gate<S: BandSurface + ?Sized>(
     positions: ArrayView2<f64>,
     ci: Option<usize>,
     force_gate: ForceGate,
+    links: Option<&crate::band::LinkShifts>,
 ) -> Result<BandForces, SaddleError> {
     let n_images = positions.nrows();
     let dof = positions.ncols();
@@ -134,6 +136,9 @@ fn band_forces_with_gate<S: BandSurface + ?Sized>(
         return Err(SaddleError::Shape(format!(
             "a band needs at least 3 images of 3N coordinates; got {n_images} x {dof}"
         )));
+    }
+    if let Some(cell) = &config.cell {
+        cell.check()?;
     }
     crate::band::check_fixed(config, positions)?;
     let mut energies = Array1::zeros(n_images);
@@ -167,8 +172,8 @@ fn band_forces_with_gate<S: BandSurface + ?Sized>(
         let mut pos_diff_next = (&positions.row(i + 1) - &positions.row(i)).to_owned();
         let mut pos_diff_prev = (&positions.row(i) - &positions.row(i - 1)).to_owned();
         if let Some(cell) = &config.cell {
-            cell.minimum_image(&mut pos_diff_next);
-            cell.minimum_image(&mut pos_diff_prev);
+            crate::band::wrap_link(cell, links, i, pos_diff_next.view_mut());
+            crate::band::wrap_link(cell, links, i - 1, pos_diff_prev.view_mut());
         }
         zero_fixed(&config.fixed_atoms, &mut pos_diff_next);
         zero_fixed(&config.fixed_atoms, &mut pos_diff_prev);
@@ -276,6 +281,7 @@ fn spline_makri_forces(
         gradients.view(),
         spring,
         ci,
+        links,
     )?;
     let max_force = force_gate.value(force.view());
     Ok(BandForces {
@@ -295,13 +301,14 @@ pub(crate) fn spline_interior_forces(
     gradients: ArrayView2<f64>,
     spring: &SpringKind,
     ci: Option<usize>,
+    links: Option<&crate::band::LinkShifts>,
 ) -> Result<(Array2<f64>, Array1<f64>), SaddleError> {
     if config.string.is_some() {
         return Err(SaddleError::Invalid(
             "the spline tangent is the Makri band force, not the simplified string".into(),
         ));
     }
-    let frame = crate::tangent::spline_tangents(positions, config.cell.as_ref())?;
+    let frame = crate::tangent::spline_tangents_with(positions, config.cell.as_ref(), links)?;
     let n_images = positions.nrows();
     let dof = positions.ncols();
     if energies.len() != n_images || gradients.dim() != (n_images, dof) {
@@ -555,6 +562,8 @@ pub struct BandRtr {
     /// The radius fell under the finite-difference step and the complete
     /// displacement has not predicted a decrease since.
     sharing: bool,
+    /// Lattice shifts kept across the steps of one trust-region run.
+    pub(crate) links: Option<crate::band::LinkShifts>,
 }
 
 /// Band forces of the Hessian-vector products around one base band
@@ -616,6 +625,7 @@ impl BandRtr {
             force_gate: ForceGate::LinfNorm,
             memo: HvpMemo::default(),
             sharing: false,
+            links: None,
         }
     }
 
@@ -655,11 +665,25 @@ impl BandRtr {
         let n_images = positions.nrows();
         let dof = positions.ncols();
         self.config.validate()?;
-        let here = band_forces_with_gate(band, surface, positions.view(), None, self.force_gate)?;
+        if self.links.is_none()
+            && let Some(cell) = &band.cell
+        {
+            self.links = Some(crate::band::LinkShifts::new(cell, positions.view()));
+        }
+        let links = self.links.clone();
+        let links = links.as_ref();
+        let here = band_forces_with_gate(
+            band,
+            surface,
+            positions.view(),
+            None,
+            self.force_gate,
+            links,
+        )?;
         let interior = (n_images - 2) * dof;
         let ci = self.climbing_index(&here.energies);
         let here = if ci.is_some() {
-            band_forces_with_gate(band, surface, positions.view(), ci, self.force_gate)?
+            band_forces_with_gate(band, surface, positions.view(), ci, self.force_gate, links)?
         } else {
             here
         };
@@ -696,7 +720,7 @@ impl BandRtr {
                     return Ok(force.clone());
                 }
             }
-            let force = band_forces_with_gate(band, surface, x.view(), ci, gate)?.force;
+            let force = band_forces_with_gate(band, surface, x.view(), ci, gate, links)?.force;
             if displacing.get() {
                 fresh.borrow_mut().push((x, force.clone()));
             } else {
@@ -845,7 +869,7 @@ impl BandRtr {
         let held = self.memo.trial.take();
         let there = match held.filter(|(key, _)| same_bits(key, &trial)) {
             Some((_, there)) => there,
-            None => band_forces_with_gate(band, surface, trial.view(), ci, self.force_gate)?,
+            None => band_forces_with_gate(band, surface, trial.view(), ci, self.force_gate, links)?,
         };
         let grad_there = -&there.force;
         let actual_decrease = -0.5 * dot((&grad + &grad_there).view(), displacement.view());

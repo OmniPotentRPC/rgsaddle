@@ -44,7 +44,7 @@ For ~L-BFGS~ the secant pairs \((s_n, y_n)\) are taken across the reparametrized
 When a linearly interpolated guess between reactant and product crosses a rugged region far from the minimum energy path, ~GrowingStringSession~ (Peters, Heyden, Bell, and Chakraborty, J. Chem. Phys. 120, 7877 (2004), doi:10.1063/1.1691018 @@rst::cite:`petersGrowingStringMethod2004`@@) grows reactant and product string fragments inward under frontier tangent constraints and separate fragment relaxation until the fragments meet, then hands off to ~StringSession~ with image IDs and batched evaluations preserved.
 
 * Periodicity
-Positions stay unwrapped Cartesian. =Cell= wraps per-atom differences for the band mechanics through fractional coordinates (rows are lattice vectors; a zero row is a non-periodic axis). Neighbor lists, when a surface wants them, are vesin's job.
+Positions stay unwrapped Cartesian. =Cell= wraps per-atom differences for the band mechanics with =minimage='s Euclidean displacement (rows are lattice vectors; a zero row is a non-periodic axis). A periodic band stores the lattice shift of each neighbour link and keeps that shift between steps, so a link that crosses half a cell does not flip to the other image. Neighbor lists, when a surface wants them, are vesin's job.
 
 The point-defect finite-cell correction is described in @@rst::doc:`elastic dipoles and periodic images <explanation/elastic-dipole>`@@.  It uses =linkcell::Cell= / minimage for the defect separation, Barnett's anisotropic Green function, and a spherical periodic-image order with an explicit error estimate.
 

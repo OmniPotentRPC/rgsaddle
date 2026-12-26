@@ -46,7 +46,7 @@ use ndarray::{Array1, ArrayView1, Axis, s};
 
 use super::climb::ModelClimb;
 use super::pair_model::rigid_basis;
-use super::{BandReport, BandSession, BandStatus, BandSurface, Cell, zero_fixed};
+use super::{BandReport, BandSession, BandStatus, BandSurface, Cell, wrap_link, zero_fixed};
 use crate::error::SaddleError;
 use crate::minmode::{
     FiniteDifference, MinModeConfig, MinModeKind, MinModeSession, ModeEstimate, PointSurface,
@@ -976,6 +976,7 @@ impl BandSession {
     pub(super) fn put_image(&mut self, image: usize, point: &Point, projected: ArrayView1<f64>) {
         self.positions.row_mut(image).assign(&point.x);
         self.pin_fixed();
+        self.refresh_links_at(image);
         let x = self.interior_flat();
         let dof = self.positions.ncols();
         let mut slot = self.state.last.lock().unwrap_or_else(|e| e.into_inner());
@@ -1007,8 +1008,11 @@ impl BandSession {
         energies: &Array1<f64>,
     ) -> Result<Array1<f64>, SaddleError> {
         if self.config.tangent == TangentKind::Spline {
-            let frame =
-                crate::tangent::spline_tangents(self.positions.view(), self.config.cell.as_ref())?;
+            let frame = crate::tangent::spline_tangents_with(
+                self.positions.view(),
+                self.config.cell.as_ref(),
+                self.state.links.as_ref(),
+            )?;
             let mut tangent = frame.tangents.row(image).to_owned();
             let n_atoms = tangent.len() / 3;
             let mut projected_fixed = false;
@@ -1034,8 +1038,9 @@ impl BandSession {
         let mut next = &self.positions.row(image + 1) - &pos;
         let mut prev = &pos - &self.positions.row(image - 1);
         if let Some(cell) = &self.config.cell {
-            cell.minimum_image(&mut next);
-            cell.minimum_image(&mut prev);
+            let links = self.state.links.as_ref();
+            wrap_link(cell, links, image, next.view_mut());
+            wrap_link(cell, links, image - 1, prev.view_mut());
         }
         zero_fixed(&self.config.fixed_atoms, &mut next);
         zero_fixed(&self.config.fixed_atoms, &mut prev);
@@ -1124,7 +1129,7 @@ pub(super) fn one_row<S: BandSurface + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::band::{BandConfig, CiConfig, ExpBandPrecon, assemble_band_with};
+    use crate::band::{BandConfig, CiConfig, ExpBandPrecon, LinkShifts, assemble_band_with};
     use crate::minmode::MinModeConfig;
     use approx::assert_abs_diff_eq;
     use ndarray::{Array1, Array2, ArrayView2, array};
@@ -1513,5 +1518,27 @@ mod tests {
         assert_abs_diff_eq!(kept_on[0], 0.4, epsilon = 0.0);
         assert_abs_diff_eq!(kept_on[1], 0.15, epsilon = 0.0);
         assert_abs_diff_eq!(kept_on[2], 0.0, epsilon = 0.0);
+    }
+
+    #[test]
+    fn finish_refine_replacement_refreshes_periodic_links() {
+        let cell = Cell([[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]);
+        let config = BandConfig::default().with_cell(Some(cell));
+        let positions = array![[0.0, 0.0, 0.0], [4.9, 0.0, 0.0], [12.0, 0.0, 0.0]];
+        let mut session = BandSession::new(config, positions).expect("periodic refine session");
+        session.state.links = Some(LinkShifts {
+            shifts: vec![Array1::zeros(3); 2],
+        });
+        let point = Point {
+            x: array![-4.9, 0.0, 0.0],
+            energy: 0.0,
+            gradient: Array1::zeros(3),
+        };
+        session.put_image(1, &point, Array1::zeros(3).view());
+        let expected = LinkShifts::new(&cell, session.positions.view());
+        assert_eq!(
+            session.state.links.as_ref().expect("periodic links").shifts,
+            expected.shifts
+        );
     }
 }

@@ -27,6 +27,14 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
   `RGSADDLE_STENCIL_KEY_ART_THRESHOLD` and `art_threshold` default to `-0.01`,
   and `RGSADDLE_STENCIL_KEY_ART_PUSH` and `art_push` default to `3`.
 
+### Fixed
+
+- A periodic atomic band keeps each neighbour-link image shift continuous
+  between steps, using minimage's Euclidean displacement. The simplified
+  string, the spline tangent, and the trust-region stepper use the same
+  stored shifts. Slabs and wires take their image translations from
+  linkcell. A nonfinite or dependent cell is rejected.
+
 ## [3.3.0] - 2026-12-26
 
 ### Added
