@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import _thread
+import signal
 import threading
 import time
 
@@ -28,6 +29,10 @@ def _interrupt_during(threads: int) -> None:
     x = np.zeros((threads, 1), dtype=np.float64)
     owners = np.arange(threads, dtype=np.uint64)
     flags = np.zeros(threads, dtype=np.uint8)
+    # A shell that starts this process in the background leaves SIGINT
+    # ignored, and Python keeps that disposition. Restore the default
+    # handler so interrupt_main reaches the evaluation.
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
     timer = threading.Timer(0.05, _thread.interrupt_main)
     timer.start()
     try:
@@ -35,6 +40,7 @@ def _interrupt_during(threads: int) -> None:
             drive_eval(_slow, ids, x, owners, flags, threads, slot)
     finally:
         timer.cancel()
+        signal.signal(signal.SIGINT, previous)
 
 
 def test_sigint_on_the_serial_path() -> None:
