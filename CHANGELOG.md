@@ -11,6 +11,11 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Added
 
+- A reproducible build and test gate runs `ci/gate/plan.json` through
+  `ci/gate/run.py`. The pixi leg covers x86_64 and the EESSI leg covers
+  x86_64 and aarch64. `ci/gate/plan.ncl` is the source of the plan and of
+  `.github/workflows/gate.yml`.
+
 - C ABI minor 81 adds optional analytic Hessian vector products.
   `BandSurface::hessian_vector` supplies Cartesian Hessian actions for
   `BandRtr`. `rgsaddle_band_set_hvp` and `rgsaddle_minmode_set_hvp`
