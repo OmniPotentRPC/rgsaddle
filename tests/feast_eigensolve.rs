@@ -37,7 +37,7 @@ fn hadamard_conjugate(d: &[f64]) -> Array2<f64> {
     let n = d.len();
     let scale = (n as f64).sqrt().recip();
     let q = |i: usize, j: usize| {
-        if (i & j).count_ones() % 2 == 0 {
+        if (i & j).count_ones().is_multiple_of(2) {
             scale
         } else {
             -scale
