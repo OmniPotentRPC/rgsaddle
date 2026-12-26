@@ -107,7 +107,7 @@ impl Cell {
 
     /// Periodic lattice of this cell, including slabs and wires.
     fn partial_minimage(&self) -> Result<minimage::PartialCell, minimage::Error> {
-        let periodic = std::array::from_fn(|i| self.0[i].iter().any(|component| component != 0.0));
+        let periodic = std::array::from_fn(|i| self.0[i].iter().any(|component| *component != 0.0));
         minimage::PartialCell::from_ase(self.0, periodic)
     }
 

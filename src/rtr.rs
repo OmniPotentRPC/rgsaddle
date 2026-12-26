@@ -165,6 +165,7 @@ fn band_forces_with_gate<S: BandSurface + ?Sized>(
             springs.as_ref(),
             ci,
             force_gate,
+            links,
         );
     }
     let mut tangents = Array2::zeros((n_images - 2, dof));
@@ -274,6 +275,7 @@ fn spline_makri_forces(
     spring: &SpringKind,
     ci: Option<usize>,
     force_gate: ForceGate,
+    links: Option<&crate::band::LinkShifts>,
 ) -> Result<BandForces, SaddleError> {
     let (tangents, force) = spline_interior_forces(
         config,
