@@ -355,6 +355,7 @@ public:
 
     [[nodiscard]] bool is_refining() const noexcept {
         return rgsaddle_band_is_refining(handle_) != 0;
+    }
 
     // Analytic Hessian vector product, ABI minor 81. nullptr clears it.
     void set_hvp(rgsaddle_band_hvp_fn hvp, void* user) {
