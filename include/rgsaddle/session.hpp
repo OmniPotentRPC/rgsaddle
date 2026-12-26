@@ -340,6 +340,19 @@ public:
         check(rgsaddle_band_set_refine(handle_, method, threshold, memory));
     }
 
+    // FIRE schedule, ABI minor 79. RGSADDLE_FIRE_RGMIN is the default.
+    // Another accepted code rebuilds the optimizer and clears an armed
+    // climbing image. The trust-region stepper refuses any other code.
+    void set_fire_variant(std::int32_t code) {
+        check(rgsaddle_band_set_fire_variant(handle_, code));
+    }
+
+    [[nodiscard]] std::int32_t fire_variant() const {
+        std::int32_t out = 0;
+        check(rgsaddle_band_fire_variant(handle_, &out));
+        return out;
+    }
+
     [[nodiscard]] bool is_refining() const noexcept {
         return rgsaddle_band_is_refining(handle_) != 0;
     }
@@ -465,6 +478,17 @@ public:
     // nullptr turns the check off. ABI minor 40.
     void set_saddle_check(rgsaddle_saddle_check_t const* config) {
         check(rgsaddle_minmode_set_saddle_check(handle_, config));
+    }
+
+    // FIRE schedule, ABI minor 79. RGSADDLE_FIRE_RGMIN is the default.
+    void set_fire_variant(std::int32_t code) {
+        check(rgsaddle_minmode_set_fire_variant(handle_, code));
+    }
+
+    [[nodiscard]] std::int32_t fire_variant() const {
+        std::int32_t out = 0;
+        check(rgsaddle_minmode_fire_variant(handle_, &out));
+        return out;
     }
 
     [[nodiscard]] SaddleIndex saddle_index(std::size_t capacity = 8) const {

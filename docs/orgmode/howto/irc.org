@@ -145,6 +145,7 @@ The record has the source of every count in ~saddle_hessian~ and ~end_hessians~.
 
 Where a relaxation leaves a force, the turns of a free structure have a curvature of that force over the distance from the centre.
 A negative one that a turn explains is not counted, and the ~sign_bound~ of the count is then twice its size.
+A turn whose curvature is more than half that of a negative mode that stays is counted, as one of the two bends of a nearly straight chain is.
 
 ~edge_with_quench~ takes the relaxation as a function that returns a ~StationaryPoint~, for another method or another stop.
 ~EdgeRecord::new~ builds the record of stages that the caller ran itself.

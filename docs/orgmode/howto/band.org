@@ -118,6 +118,79 @@ An armed climbing image is refined by its lowest mode, the OCI-NEB of Goswami, G
 
 ~BandConfig::quickmin~ selects the quick-min step. The velocity is projected onto the force when that projection is non-negative and replaced by zero otherwise, then the Euler update is ~v <- v + dt F~ and ~dx = dt v~, with ~dt~ the session step (1 by default). The per-atom cap shortens ~dx~ and rescales the velocity by the fraction kept. The projection is one vector over the interior coordinates. FIRE version 2 stays the default. ~BandConfig::quickmin_options~ picks the variant: ~QuickMinOptions::rgmin()~ (default) grows and shrinks ~dt~ with FIRE's factors and projects the whole band at once, ~::eon()~ keeps eOn's fixed ~dt~, and ~::per_atom()~ projects each atom on its own force. ~rgsaddle_band_set_quickmin_variant~ sets the same from C. ~BandConfig::time_step~ is the initial time step, 1 by default; the eOn variant keeps it, and converges on the Al and Pt bands at 0.1 or 0.25 but not at 0.5 or 1. ~rgsaddle_band_set_time_step~ sets it from C.
 
+~BandConfig::fire_variant~ chooses the FIRE schedule of a FIRE band.
+~FireVariant::Rgmin~, the default, is the schedule a new solver already uses.
+The stepper is ~FireKind::V2~: semi-implicit Euler, and a half-step reads the
+force at the corrected point.
+Bitzek, Koskinen, Gähler, Moseler, and Gumbsch, Phys. Rev. Lett. 97, 170201
+(2006), doi:10.1103/PhysRevLett.97.170201, give ~n_min~ 5, ~f_inc~ 1.1,
+~f_dec~ 0.5, ~alpha~ 0.1, and ~f_alpha~ 0.99.
+That paper leaves the ceiling adjustable and estimates it near 10
+molecular-dynamics steps.
+This solver's ceiling is 2.5 times the opening step, the value a new solver
+installs, which is also the eOn session default.
+Leaving the field unset and setting ~FireVariant::Rgmin~ follow the same
+positions.
+~FireVariant::Guenole2020~ is FIRE 2.0 as Guénolé, Nöhring, Vaid, Houllé, Xie,
+Prakash, and Bitzek, Comput. Mater. Sci. 175, 109584 (2020), doi:10.1016/j.commatsci.2020.109584,
+Algorithm 2 and Table 1, installed so the kick uses the force at the corrected
+point.
+On a non-positive power that step evaluates the band again at the corrected
+point, so it adds one row for each interior image, which is ~n_images - 2~ rows
+on a warm step whose endpoint energies are already cached.
+A step that starts from zero velocity takes no half-step and adds no evaluation.
+The velocity mix takes both ~(1 - alpha)~ and the norm from the kicked velocity.
+Algorithm 4 as printed in arXiv:1908.02038v4 writes both from the velocity
+before the kick.
+LAMMPS ~src/min_fire.cpp~ reads the norm before the kick and applies
+~(1 - alpha)~ to the kicked velocity.
+That split is ~Solver::set_fire_mix_pre_kick~ in rgmin 2.2.1.
+This crate leaves that option off.
+It needs ~Method::Fire~ with ~FireKind::V2~.
+Table 1 sets ~N_delay~ to 20.
+The paper's test ~i < N_delay~, with ~i~ starting at 1, holds the opening step
+for 19 steps.
+The rgmin 2.2.1 solver holds it for the first 20 steps.
+Holding it for 19 would also move the delay before the step grows, so this
+solver keeps 20.
+Any other stepper returns ~SaddleError::Invalid~, and the session is never
+built.
+The same value again, including the default on a band that already uses it, does
+not rebuild the solver.
+A different value rebuilds both steppers the way ~set_time_step~ does, which
+clears an armed climbing image.
+The trust-region stepper refuses any schedule other than ~FireVariant::Rgmin~
+and leaves the band unchanged.
+A per-step refine stepper other than FIRE 2.0 is refused the same way when the
+schedule is not ~FireVariant::Rgmin~.
+The string, the growing string, the free-end band, reset, and the per-step
+refine stepper read the same field.
+A growing-string or simplified-string rebuild of ~FireVariant::Guenole2020~
+keeps Table 1 on ~BandConfig::time_step~ and then sets the current step.
+That rebuild builds a new solver, and rgmin 2.2.1 ~FireState::apply_config~ sets
+~steps~ to 0, so the 20-step hold starts again.
+~FireVariant::Rgmin~ keeps the historical rebuild, which opens at the adapted
+step.
+From C, ~rgsaddle_band_set_fire_variant~ and
+~rgsaddle_band_fire_variant~ use ~RGSADDLE_FIRE_RGMIN~ (0) and ~RGSADDLE_FIRE_GUENOLE2020~
+(1).
+An unknown code returns ~RGSADDLE_INVALID_PARAMETER~.
+On the double-well band in ~tests/fire_variant.rs~ (9 images, force tolerance
+1e-3, maximum move 0.1, climbing always on, saddle check off, min-mode
+refinement off), the default schedule took 43 steps and 352 image rows and
+~Guenole2020~ took 32 steps and 380 rows.
+The same band with the default min-mode refinement left on, the saddle check
+off, and climbing left at ~CiConfig::after(0.5)~, took 8 steps and 34 rows on
+both schedules, and the images still differed.
+The same band with that min-mode refinement left on, the saddle check off, and
+climbing set to ~CiConfig::always()~, took 5 steps and 25 rows on both
+schedules, and the images still differed.
+On the 11-image Müller-Brown climbing band in that test (climbing
+~CiConfig::always()~, force tolerance 1e-3, maximum move 0.05, saddle check off,
+min-mode refinement off, 5000-step cap), the default schedule converged in 1732
+steps and 17084 rows, and ~Guenole2020~ converged in 4265 steps and 53480 rows.
+~tests/fire_variant.rs~ records those counts on rgmin 2.2.1.
+
 ~SpringKind::OnsagerMachlup { k, l_vecs }~ is the Onsager-Machlup spring of Mandelli and Parrinello (2021), Eq. 13.
 It is ~k (R[i+1] + R[i-1] - 2 R[i] + L[i+1] - L[i])~ along the tangent, with the displacements ~l_vecs~ held as the host gave them.
 ~SpringKind::OnsagerMachlupLive { k }~ rebuilds them before each force assembly from the forces of that evaluation.
@@ -197,8 +270,10 @@ eOn fails a process search when the Hessian it builds at the saddle for the pref
 ~BandConfig::saddle_check~ holds a ~SaddleIndexCheck~, on by default, and certifies the climbing image of a converged band.
 The check estimates the lowest curvatures there by block Lanczos on forward-difference Hessian actions of displacement ~dr~ (1e-3), one image evaluation each, on the free coordinates: fixed atoms, the rigid translations the band drops and, without a cell, the rotations are left out.
 One action costs one gradient, as a dimer rotation with an extrapolated gradient does (Heyden, Bell, and Keil, J. Chem. Phys. 123, 224101 (2005), doi:10.1063/1.2104507; Kästner and Sherwood, J. Chem. Phys. 128, 014106 (2008), doi:10.1063/1.2815812) and as a step of the Lanczos estimate of Olsen, Kroes, Henkelman, Arnaldsson, and Jónsson, J. Chem. Phys. 121, 9776 (2004), doi:10.1063/1.1809574.
-The Krylov space starts from ~block~ (2) vectors, the band tangent or the refinement's mode and pseudo-random ones from ~seed~, so a mode that a symmetric band never sees still enters it.
-Each expansion adds the residuals of the lowest Ritz pairs, reorthogonalized in full, until the ~lowest~ (4) lowest curvatures and the first non-negative one past every negative one meet the Ritz residual ~residual_tol~ (1e-2), the space fills the free coordinates, or ~max_actions~ (100) run out.
+The Krylov space starts from the band tangent or the refinement's mode and from pseudo-random vectors from ~seed~, ~block~ (2) in all and one of them pseudo-random at least, so a mode that a symmetric band never sees still enters it.
+Each expansion adds the residuals of the lowest Ritz pairs, reorthogonalized in full, until the ~lowest~ (4) lowest curvatures and the first non-negative one past every negative one meet the Ritz residual ~residual_tol~ (1e-2) and the count is certain, the space fills the free coordinates, or ~max_actions~ (100) run out.
+The count is certain when no residual reaches from a curvature that decides it to the threshold and a further negative mode would have to be all but orthogonal to the start vectors (=explanation=).
+When ~max_actions~ runs out first, ~converged~ is false and ~index~ is a lower bound: raise ~max_actions~ to settle it.
 The Ritz values are those of the symmetrized finite-difference Hessian on the space, so by Cauchy interlacing the count of those under ~-negative_tol~ (1e-3) never exceeds that operator's index.
 A curvature that decides the count, every negative one and the first that is not, is measured again with a central difference where the error of the forward one could change its side of the threshold, two evaluations each (=explanation=).
 
@@ -221,11 +296,11 @@ On the slab of =tests/band_fixed_atoms.rs= the band and its start map onto thems
 At ~force_tol~ 1e-4 FIRE with and without the refinement, L-BFGS, and FIRE and ODE12r with the exponential metric stop at -50.6503755.
 A central-difference Hessian on the 84 free coordinates there has the eigenvalues -1.3788, -0.1643 and -0.0592, then 0.0379.
 The lowest is even under the mirror and carries the hop; the other two are odd, so the symmetric band never feels them, and 82% and 62% of their weight sits on the top substrate layer.
-At ~force_tol~ 1e-3 the check reports index 3 for FIRE, L-BFGS, quick-min, ODE12r and the trust-region band in 64 to 68 image evaluations, with the curvatures -1.3766, -0.1644, -0.0596 and 0.0376 for FIRE, which takes 145 force rows with the check and 77 without it.
-With the escape, FIRE at ~force_tol~ 1e-4 pushes once and converges at -50.6761677108, index 1, curvature -0.9133, the image 0.559 Å off the mirror.
-It takes 273 force rows: the 158 of the run without the escape, 5 for the push, 36 for the climb and 74 for the second certificate.
-ODE12r with the exponential metric reaches -50.6761677123 the same way in 223 rows.
-At ~force_tol~ 1e-3 the escape reaches the first-order saddle from FIRE, L-BFGS, quick-min, ODE12r, the trust-region band, FIRE with the metric and plain CI-NEB, in 210 to 517 force rows.
+At ~force_tol~ 1e-3 the check reports index 3 for FIRE, L-BFGS, quick-min, ODE12r and the trust-region band in 76 to 80 image evaluations, with the curvatures -1.3766, -0.1644, -0.0596 and 0.0376 for FIRE, which takes 157 force rows with the check and 77 without it.
+With the escape, FIRE at ~force_tol~ 1e-4 pushes once and converges at -50.6761677246, index 1, curvature -0.9133, the image 0.559 Å off the mirror.
+It takes 288 force rows: the 172 of the run without the escape, 5 for the push, 37 for the climb and 74 for the second certificate.
+ODE12r with the exponential metric reaches -50.6761677255 the same way in 244 rows.
+At ~force_tol~ 1e-3 the escape reaches the first-order saddle from FIRE, L-BFGS, quick-min, ODE12r, the trust-region band, FIRE with the metric and plain CI-NEB, in 221 to 534 force rows.
 
 * Image threads and repeated evaluations
 ~BandSession::set_image_threads(threads)~ evaluates the band on a pool

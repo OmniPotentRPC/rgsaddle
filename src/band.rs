@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering}
 use ndarray::{
     Array1, Array2, ArrayBase, ArrayView1, ArrayView2, ArrayViewMut1, DataMut, Ix1, Zip, s,
 };
-use rgmin::{Accept, Control, Exp, ExpParams, Method, Neighbours, Solver};
+use rgmin::{
+    Accept, Control, Exp, ExpParams, FireConfig, FireKind, FirePreset, FireVariant, Method,
+    Neighbours, Solver,
+};
 
 use crate::cell_log::{M3, m3_det};
 use crate::error::SaddleError;
@@ -505,6 +508,48 @@ pub struct BandConfig {
     /// the EAM Al vacancy hop and the Pt heptamer bands the eOn variant
     /// converges at 0.1 and 0.25 and not at 0.5 or 1.
     pub time_step: f64,
+    /// FIRE schedule of a FIRE band.
+    ///
+    /// [`FireVariant::Rgmin`], the default, is the schedule a new solver
+    /// already uses. The stepper is [`FireKind::V2`]: semi-implicit Euler,
+    /// and a half-step reads the force at the corrected point. Bitzek,
+    /// Koskinen, Gähler, Moseler, and Gumbsch, Phys. Rev. Lett. 97, 170201
+    /// (2006), doi:10.1103/PhysRevLett.97.170201, give `n_min` 5, `f_inc`
+    /// 1.1, `f_dec` 0.5, `alpha` 0.1, and `f_alpha` 0.99. That paper leaves
+    /// the ceiling adjustable and estimates it near 10 molecular-dynamics
+    /// steps. This solver's ceiling is 2.5 times the opening step, the
+    /// value [`rgmin::fire::FireState::new`] installs, which is also the
+    /// eOn session default. [`FireVariant::Guenole2020`]
+    /// is FIRE 2.0 as Guénolé, Nöhring, Vaid, Houllé, Xie, Prakash, and
+    /// Bitzek, Comput. Mater. Sci. 175, 109584 (2020),
+    /// doi:10.1016/j.commatsci.2020.109584, Algorithm 2 and Table 1,
+    /// installed with [`Solver::set_fire_preset`] so the kick uses the
+    /// force at the corrected point. Table 1 sets `N_delay` to 20. The
+    /// paper's test `i < N_delay` with `i` starting at 1 holds the opening
+    /// step for 19 steps. The rgmin 2.2.1 solver holds it for the first
+    /// 20 steps.
+    /// Holding it for 19 would also move the delay before the step grows,
+    /// so this solver keeps 20. The velocity mix takes both `(1 - alpha)`
+    /// and the norm from the kicked velocity. Algorithm 4 as printed in
+    /// arXiv:1908.02038v4 writes both from the velocity before the kick.
+    /// LAMMPS `src/min_fire.cpp` reads the norm before the kick and
+    /// applies `(1 - alpha)` to the kicked velocity. That split is
+    /// `Solver::set_fire_mix_pre_kick` in rgmin 2.2.1. This crate
+    /// leaves that option off. A non-positive power evaluates the force
+    /// again at the corrected point, so that step adds one surface row for
+    /// each interior image. That is `n_images - 2` rows on a warm step
+    /// whose endpoint energies are cached. A step that starts from zero
+    /// velocity takes no half-step and adds none. Construction leaves
+    /// [`FireVariant::Rgmin`] unapplied, so a default band stays on the
+    /// trajectory a new solver builds. Every solver this session builds
+    /// reads the field: the first one, a time-step change, reset, the
+    /// per-step refine stepper, and a string, growing-string, or free-end
+    /// rebuild. A growing-string rebuild of [`FireVariant::Guenole2020`]
+    /// keeps Table 1 on [`BandConfig::time_step`] and then sets the current
+    /// step. A schedule other than the default needs FIRE 2.0, including
+    /// the per-step refine stepper. The trust-region stepper does not run
+    /// any other schedule.
+    pub fire_variant: FireVariant,
     /// `Some` selects AutoNEB on this configuration. `None` is a fixed band.
     pub autoneb: Option<crate::autoneb::AutoNebTuning>,
     /// OCI-NEB min-mode refinement of the armed climbing image
@@ -586,6 +631,7 @@ with_setters!(BandConfig {
     with_quickmin => quickmin: val bool,
     with_quickmin_options => quickmin_options: val rgmin::QuickMinOptions,
     with_time_step => time_step: val f64,
+    with_fire_variant => fire_variant: val FireVariant,
     with_autoneb => autoneb: opt crate::autoneb::AutoNebTuning,
     with_min_mode => min_mode: opt MinModeRefine,
     with_exp_precon => exp_precon: opt ExpBandPrecon,
@@ -718,6 +764,7 @@ impl Default for BandConfig {
             quickmin: false,
             quickmin_options: rgmin::QuickMinOptions::rgmin(),
             time_step: 1.0,
+            fire_variant: FireVariant::Rgmin,
             autoneb: None,
             min_mode: Some(MinModeRefine::default()),
             exp_precon: None,
@@ -3195,6 +3242,144 @@ pub(crate) fn check_force_driven(method: &Method) -> Result<(), SaddleError> {
     }
 }
 
+/// A FIRE schedule other than the default needs FIRE 2.0 under it.
+///
+/// [`FireVariant::Rgmin`] is the schedule a new solver already uses, so
+/// it is accepted on every stepper. Any other variant is the published
+/// FIRE 2.0 integrator, which quick-min, L-BFGS, and FIRE 1.0 do not
+/// run. Asking for it there is [`SaddleError::Invalid`] rather than a
+/// stored value the stepper never reads.
+pub(crate) fn check_fire_variant(method: &Method, variant: FireVariant) -> Result<(), SaddleError> {
+    if variant == FireVariant::Rgmin {
+        return Ok(());
+    }
+    match method {
+        Method::Fire { kind, .. } if *kind == FireKind::V2 => Ok(()),
+        other => Err(SaddleError::Invalid(format!(
+            "FIRE schedule {variant:?} needs the FIRE 2.0 stepper; this one is {other:?}"
+        ))),
+    }
+}
+
+/// Apply `variant` to a solver that was just built.
+///
+/// [`FireVariant::Rgmin`] is what [`Solver::new`] already installed, so
+/// the call is skipped and a default session stays on that trajectory.
+/// [`FireVariant::Guenole2020`] is installed with
+/// [`Solver::set_fire_preset`], after the per-atom cap. That preset keeps
+/// `fire_prepare_v2`: a non-positive power steps back half a step, the
+/// force is evaluated at the corrected point, and the Euler kick uses
+/// that force. [`Solver::set_fire_variant`] keeps `fire2_displacement`,
+/// which kicks with the force from before the correction, so this
+/// schedule does not use it. The preset installs a default cap only when
+/// none is set. A stepper that is not FIRE 2.0 ignores the schedule.
+pub(crate) fn install_fresh_fire(solver: &mut Solver, method: &Method, variant: FireVariant) {
+    if variant == FireVariant::Rgmin
+        || !matches!(method, Method::Fire { kind, .. } if *kind == FireKind::V2)
+    {
+        return;
+    }
+    match variant {
+        FireVariant::Guenole2020 => {
+            solver
+                .set_fire_preset(FirePreset::Guenole2020)
+                .expect("invariant: a FIRE 2.0 solver accepts the Guenole preset");
+        }
+        other => solver.set_fire_variant(other),
+    }
+}
+
+/// Move the current Guénolé step to `dt` after Table 1 is anchored at
+/// `opening`.
+///
+/// [`Solver::set_fire_config`] stores `dt` as `dt_start` and as
+/// [`Control::istep`]. There is no public setter for the live step
+/// alone. The ceiling is passed as `10 * opening`. The floor stays
+/// `0.02 * opening`, because this write does not set `dt_min`. The
+/// coefficients the write would replace (`n_min`, `alpha`, `f_inc`,
+/// `f_dec`, `f_alpha`) are restated so Table 1 survives it.
+pub(crate) fn move_guenole_current_step(
+    solver: &mut Solver,
+    opening: f64,
+    dt: f64,
+) -> Result<(), SaddleError> {
+    if dt.to_bits() == opening.to_bits() {
+        return Ok(());
+    }
+    solver
+        .set_fire_config(
+            FireConfig::ase()
+                .with_dt(dt)
+                .with_dt_max(10.0 * opening)
+                .with_n_min(20)
+                .with_f_inc(1.1)
+                .with_f_dec(0.5)
+                .with_alpha(0.25)
+                .with_f_alpha(0.99),
+        )
+        .map_err(|err| SaddleError::Solver(err.to_string()))
+}
+
+/// Reinstall Guénolé 2020 from `opening`, then set the current step.
+///
+/// The first write exists to put `dt_start` back on `opening`. A later
+/// retreat stores the short step there, and [`Solver::set_fire_preset`]
+/// measures Table 1 from `dt_start`. The preset then replaces the
+/// coefficients and clears the published-displacement integrator, so
+/// the kick reads the force at the corrected point.
+pub(crate) fn reinstall_guenole(
+    solver: &mut Solver,
+    opening: f64,
+    dt: f64,
+) -> Result<(), SaddleError> {
+    solver
+        .set_fire_config(FireConfig::ase().with_dt(opening))
+        .map_err(|err| SaddleError::Solver(err.to_string()))?;
+    solver
+        .set_fire_preset(FirePreset::Guenole2020)
+        .map_err(|err| SaddleError::Solver(err.to_string()))?;
+    move_guenole_current_step(solver, opening, dt)
+}
+
+/// Rebuild a non-LBFGS stepper at an adapted step.
+///
+/// [`FireVariant::Rgmin`] keeps the historical construction: `dt_cur`
+/// is the opening step, so a default growing string stays on the
+/// trajectory it had before a schedule could be chosen.
+/// [`FireVariant::Guenole2020`] builds at [`BandConfig::time_step`], so
+/// Table 1 stays on that opening step, and then moves the current step.
+pub(crate) fn solver_at_adapted_step(
+    config: &BandConfig,
+    method: &Method,
+    interior_dof: usize,
+    dt_cur: f64,
+) -> Solver {
+    if config.fire_variant == FireVariant::Guenole2020
+        && matches!(method, Method::Fire { kind, .. } if *kind == FireKind::V2)
+    {
+        let mut solver = build_solver(config, method, interior_dof);
+        move_guenole_current_step(&mut solver, config.time_step, dt_cur)
+            .expect("invariant: a FIRE 2.0 solver accepts the Guenole current step");
+        solver
+    } else {
+        let mut stepped = config.clone();
+        stepped.time_step = dt_cur;
+        build_solver(&stepped, method, interior_dof)
+    }
+}
+
+fn check_refine_schedule(refine: &StepRefine, variant: FireVariant) -> Result<(), SaddleError> {
+    if variant == FireVariant::Rgmin {
+        return Ok(());
+    }
+    match &refine.method {
+        Method::Fire { kind, .. } if *kind == FireKind::V2 => Ok(()),
+        other => Err(SaddleError::Invalid(format!(
+            "FIRE schedule {variant:?} needs a FIRE 2.0 per-step refine stepper; this one is {other:?}"
+        ))),
+    }
+}
+
 /// What the band holds at its current positions after a step: the
 /// surface's energies (whole band) and gradients (whole band; the
 /// endpoint rows are those of the last whole-band evaluation), and the
@@ -3271,6 +3456,7 @@ fn build_solver(config: &BandConfig, method: &Method, interior_dof: usize) -> So
     if config.quickmin {
         solver.set_quickmin_options(config.quickmin_options.clone());
     }
+    install_fresh_fire(&mut solver, method, config.fire_variant);
     // The projected band force is not the gradient of the summed
     // image energy the oracle reports, so an energy-decrease test
     // says nothing about a band step: L-BFGS takes its two-loop
@@ -3466,8 +3652,10 @@ impl BandSession {
             config.method.clone()
         };
         check_force_driven(&method)?;
+        check_fire_variant(&method, config.fire_variant)?;
         if let Some(refine) = &config.refine {
             refine.validate()?;
+            check_refine_schedule(refine, config.fire_variant)?;
         }
         if let Some(refine) = &config.min_mode {
             refine.validate()?;
@@ -3969,6 +4157,11 @@ impl BandSession {
         if let Some(config) = config {
             config.validate()?;
         }
+        if config.is_some() && self.config.fire_variant != FireVariant::Rgmin {
+            return Err(SaddleError::Invalid(
+                "the trust-region stepper does not run a FIRE schedule other than Rgmin".into(),
+            ));
+        }
         self.rtr = config.map(|config| crate::rtr::BandRtr::new(config, false));
         self.restart();
         Ok(())
@@ -4124,6 +4317,52 @@ impl BandSession {
         self.state.restart();
         self.refine = min_mode::RefineState::default();
         Ok(())
+    }
+
+    /// FIRE schedule stored on this band ([`BandConfig::fire_variant`]).
+    #[must_use]
+    pub fn fire_variant(&self) -> FireVariant {
+        self.config.fire_variant
+    }
+
+    /// Replace the FIRE schedule.
+    ///
+    /// The same value again changes nothing, including
+    /// [`FireVariant::Rgmin`] on a band built with the default, so that
+    /// band keeps the solver it was given. A different value rebuilds
+    /// both steppers the way [`BandSession::set_time_step`] does:
+    /// optimizer history and the HiGHS selection go, the armed climbing
+    /// image is cleared, and cached surface values stay.
+    ///
+    /// # Errors
+    ///
+    /// [`FireVariant::Rgmin`] is always accepted. Any other variant needs
+    /// FIRE 2.0, including a per-step refine stepper, and is
+    /// [`SaddleError::Invalid`] otherwise, with the band unchanged. The
+    /// trust-region stepper is not that stepper: a schedule other than
+    /// [`FireVariant::Rgmin`] is refused before any write. An error from
+    /// the rebuild is returned as [`BandSession::set_time_step`] returns
+    /// it.
+    pub fn set_fire_variant(&mut self, variant: FireVariant) -> Result<(), SaddleError> {
+        if self.rtr.is_some() && variant != FireVariant::Rgmin {
+            return Err(SaddleError::Invalid(
+                "a FIRE schedule other than Rgmin does not run on the trust-region stepper".into(),
+            ));
+        }
+        let method = if self.config.quickmin {
+            Method::QuickMin
+        } else {
+            self.config.method.clone()
+        };
+        check_fire_variant(&method, variant)?;
+        if let Some(refine) = &self.config.refine {
+            check_refine_schedule(refine, variant)?;
+        }
+        if variant == self.config.fire_variant {
+            return Ok(());
+        }
+        self.config.fire_variant = variant;
+        self.set_time_step(self.config.time_step)
     }
 
     /// The band steps with quick-min (`BandConfig::quickmin`).
@@ -4579,6 +4818,7 @@ impl BandSession {
     pub fn set_refine(&mut self, refine: Option<StepRefine>) -> Result<(), SaddleError> {
         if let Some(spec) = &refine {
             spec.validate()?;
+            check_refine_schedule(spec, self.config.fire_variant)?;
         }
         self.config.refine = refine;
         let method = if self.config.quickmin {
@@ -6656,5 +6896,81 @@ mod tests {
         session.set_positions(positions).expect("fit");
         assert!((session.positions[(2, 0)] - (before + 0.5)).abs() > 0.1);
         assert_eq!(session.solver.pair_count(), 1);
+    }
+
+    fn bowl_step(solver: &mut Solver, x: &mut ndarray::Array1<f64>) -> usize {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let oracle = rgmin::Oracle::unbounded(1, |point: ndarray::ArrayView1<f64>| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let value = point[0];
+            let energy = (value - 0.4) * (value - 0.4);
+            (energy, ndarray::array![2.0 * (value - 0.4)])
+        });
+        solver.step(&oracle, x).expect("bowl step");
+        calls.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn fresh_fire(dt: f64) -> Solver {
+        let mut solver = Solver::new(
+            Method::fire(FireKind::V2),
+            Control::default()
+                .with_istep(dt)
+                .with_gtol(0.0)
+                .with_maxiter(usize::MAX),
+            1,
+        );
+        solver.set_atom_maxmove(10.0);
+        solver
+    }
+
+    #[test]
+    fn guenole_preset_refreshes_the_force_and_the_variant_does_not() {
+        let method = Method::fire(FireKind::V2);
+        let mut preset = fresh_fire(0.2);
+        preset
+            .set_fire_preset(FirePreset::Guenole2020)
+            .expect("preset");
+        let mut published = fresh_fire(0.2);
+        published.set_fire_variant(FireVariant::Guenole2020);
+        let mut installed = fresh_fire(0.2);
+        install_fresh_fire(&mut installed, &method, FireVariant::Guenole2020);
+        let mut x_preset = ndarray::array![1.0];
+        let mut x_published = ndarray::array![1.0];
+        let mut x_installed = ndarray::array![1.0];
+        let mut split = None;
+        for step in 1..=30 {
+            let preset_calls = bowl_step(&mut preset, &mut x_preset);
+            let published_calls = bowl_step(&mut published, &mut x_published);
+            let installed_calls = bowl_step(&mut installed, &mut x_installed);
+            if x_preset[0].to_bits() != x_published[0].to_bits() {
+                assert!(
+                    preset_calls >= 2,
+                    "preset step {step} used {preset_calls} force evaluations"
+                );
+                assert_eq!(published_calls, 1, "published step {step}");
+                assert_eq!(installed_calls, preset_calls);
+                assert_eq!(x_installed[0].to_bits(), x_preset[0].to_bits());
+                split = Some(step);
+                break;
+            }
+            assert_eq!(x_installed[0].to_bits(), x_preset[0].to_bits());
+        }
+        assert!(split.is_some(), "preset and published steps never split");
+
+        let mut retreated = fresh_fire(0.2);
+        install_fresh_fire(&mut retreated, &method, FireVariant::Guenole2020);
+        reinstall_guenole(&mut retreated, 0.2, 0.1).expect("retreat");
+        let mut x = ndarray::array![1.0];
+        let mut refreshed = false;
+        for _ in 0..80 {
+            if bowl_step(&mut retreated, &mut x) >= 2 {
+                refreshed = true;
+                break;
+            }
+        }
+        assert!(
+            refreshed,
+            "a retreated Guenole step never refreshed the force"
+        );
     }
 }

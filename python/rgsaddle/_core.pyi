@@ -219,7 +219,9 @@ class SaddleIndex:
 
     @property
     def converged(self) -> bool:
-        """Every resolved pair met residual_tol, or the space filled."""
+        """
+        The index is settled; false when max_actions ran out first and it is a lower bound.
+        """
 
     @property
     def curvatures(self) -> NDArray[numpy.float64]:
@@ -280,9 +282,9 @@ def trust_update(radius: float, predicted: float, actual: float, step_norm: floa
     """
 
 class MinMode:
-    def __init__(self, x: Annotated[NDArray[numpy.float64], dict(shape=(None,), order='C', device='cpu', writable=False)], mode: Annotated[NDArray[numpy.float64], dict(shape=(None,), order='C', device='cpu', writable=False)], kind: str = 'dimer', dr: float = 0.001, force_tol: float = 0.001, max_move: float = 0.2, rotation_tol: float = 0.0001, max_rotations: int = 20, krylov_dim: int = 12, rotation_stop_length: float = 0.0) -> None:
+    def __init__(self, x: Annotated[NDArray[numpy.float64], dict(shape=(None,), order='C', device='cpu', writable=False)], mode: Annotated[NDArray[numpy.float64], dict(shape=(None,), order='C', device='cpu', writable=False)], kind: str = 'dimer', dr: float = 0.001, force_tol: float = 0.001, max_move: float = 0.2, rotation_tol: float = 0.0001, max_rotations: int = 20, krylov_dim: int = 12, rotation_stop_length: float = 0.0, method: str = 'lbfgs', fire_variant: str = 'rgmin') -> None:
         """
-        Dimer or Lanczos minimum-mode session translated by L-BFGS. Lengths are the caller's. A positive rotation_stop_length stops a rotation once |C| * rotation_stop_length * |sin w| is at most force_tol (Kastner and Sherwood 2008); 0 turns that stop off.
+        Dimer or Lanczos minimum-mode session. method is lbfgs (default) or fire. fire_variant is rgmin (default) or guenole2020, and guenole2020 needs method='fire'. Lengths are the caller's. A positive rotation_stop_length stops a rotation once |C| * rotation_stop_length * |sin w| is at most force_tol (Kastner and Sherwood 2008); 0 turns that stop off.
         """
 
     def estimate(self, surface: Callable[..., tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]]) -> SessionReport:
@@ -315,9 +317,9 @@ class MinMode:
         """
 
 class Band:
-    def __init__(self, positions: Annotated[NDArray[numpy.float64], dict(shape=(None, None), order='C', device='cpu', writable=False)], k: float = 5.0, climb: bool = True, ci_after: float = 0.5, ci_after_rel: float = 0.0, projection: str = 'neb', tangent: str = 'improved', method: str = 'fire', memory: int = 20, force_tol: float = 0.001, max_move: float = 0.2, time_step: float = 1.0, remove_translation: bool = True, min_mode: bool = False, string: bool = False, reparametrization: str = 'not-a-knot', cell: object | None = None, fixed: object | None = None) -> None:
+    def __init__(self, positions: Annotated[NDArray[numpy.float64], dict(shape=(None, None), order='C', device='cpu', writable=False)], k: float = 5.0, climb: bool = True, ci_after: float = 0.5, ci_after_rel: float = 0.0, projection: str = 'neb', tangent: str = 'improved', method: str = 'fire', memory: int = 20, force_tol: float = 0.001, max_move: float = 0.2, time_step: float = 1.0, remove_translation: bool = True, min_mode: bool = False, string: bool = False, reparametrization: str = 'not-a-knot', cell: object | None = None, fixed: object | None = None, fire_variant: str = 'rgmin') -> None:
         """
-        Stepping band session for NEB and the simplified string method (E, Ren and Vanden-Eijnden 2007). positions is (n_images >= 3, 3N). string=True evolves interior images under the full potential force and reparametrizes to equal arc length on 'not-a-knot' (or 'spline') or 'linear', anchoring an armed climbing image.
+        Stepping band session for NEB and the simplified string method (E, Ren and Vanden-Eijnden 2007). positions is (n_images >= 3, 3N). string=True evolves interior images under the full potential force and reparametrizes to equal arc length on 'not-a-knot' (or 'spline') or 'linear', anchoring an armed climbing image. fire_variant is rgmin (default) or guenole2020, and guenole2020 needs method='fire'.
         """
 
     def step(self, surface: Callable[..., tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]]) -> SessionReport:
