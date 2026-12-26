@@ -332,7 +332,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_refine_method_t=. Purpose: Refine stepper of rgsaddle_band_set_refine, ABI minor 60.
 - =rgsaddle_geodesic_config_t=. Purpose: Geodesic interpolation controls.
 - =rgsaddle_dimer_lbfgs_pair_t=. Purpose: One L-BFGS pair for rgsaddle_dimer_modified_newton_step.
-- =rgsaddle_vineyard_config_t=. Purpose: Destroy a descriptor-space NEB handle (`NULL` is a safe no-op).
+- =rgsaddle_vineyard_config_t=. Purpose: Mass-weighted finite-difference Vineyard prefactor controls.
 - =rgsaddle_vineyard_report_t=. Purpose: Mass-weighted Vineyard prefactor summary report.
 - =rgsaddle_hyperplane_emit_fn=. Purpose: Callback typedef in include/rgsaddle.h.
 - =rgsaddle_sample_hyperplane_fn=. Purpose: Callback typedef in include/rgsaddle.h.

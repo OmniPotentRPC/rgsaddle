@@ -3144,6 +3144,7 @@ rgsaddle_status_t rgsaddle_descriptor_band_energies(
 
 /** Destroy a descriptor-space NEB handle (`NULL` is a safe no-op). */
 void rgsaddle_descriptor_band_free(rgsaddle_descriptor_band_t *band);
+/**
  * Mass-weighted finite-difference Vineyard prefactor controls. ABI minor 80.
  * `flags` and `reserved` must be 0. `difference` is `rgsaddle_difference_t`.
  */
