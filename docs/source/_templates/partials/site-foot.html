@@ -5,7 +5,7 @@
         <img src="{{ pathto('_static/badges/antics-badge.svg', 1) }}" width="172" height="36" alt="Stats by Antics"
              style="max-width:100%;height:auto" loading="lazy" referrerpolicy="no-referrer">
       </a>
-      <a href="{{ pathto('stats') }}" style="display:inline-flex;align-items:center;min-height:44px;max-width:100%">
+      <a href="{{ 'https://scimap.rgoswami.me/reports/rgsaddle#adoption' if pagename == 'stats' else pathto('stats') }}" style="display:inline-flex;align-items:center;min-height:44px;max-width:100%">
         <img src="{{ pathto('_static/badges/meerkat-badge.svg', 1) }}" width="188" height="36" alt="Tracked with Meerkat"
              style="max-width:100%;height:auto" loading="lazy" referrerpolicy="no-referrer">
       </a>
@@ -13,7 +13,7 @@
         <img src="{{ pathto('_static/badges/snapper-badge.svg', 1) }}" width="172" height="36" alt="Read with Snapper"
              style="max-width:100%;height:auto" loading="lazy" referrerpolicy="no-referrer">
       </a>
-      <a href="{{ pathto('citation') }}" style="display:inline-flex;align-items:center;min-height:44px;max-width:100%">
+      <a href="{{ 'https://scimap.rgoswami.me/reports/rgsaddle#citation' if pagename == 'citation' else pathto('citation') }}" style="display:inline-flex;align-items:center;min-height:44px;max-width:100%">
         <img src="{{ pathto('_static/badges/ookcite-badge.svg', 1) }}" width="172" height="36" alt="Cite with OokCite"
              style="max-width:100%;height:auto" loading="lazy" referrerpolicy="no-referrer">
       </a>
