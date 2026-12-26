@@ -26,7 +26,7 @@ Instructions for contributors working in `rgsaddle`.
 - `include/`: hand-written C header (`include/rgsaddle.h`) and C++ RAII wrappers (`include/rgsaddle/session.hpp`, `include/rgsaddle/stencil.hpp`).
 - `third_party/rgflux/`: the C header of rgflux that `src/capi/rgflux.rs` mirrors, its licence, and `PIN`, the commit it was copied from.
 - `bind/` and `python/rgsaddle/`: nanobind C++ extension (`bind/ext.cpp`), pure-Python package (`__init__.py`, `ase.py`), and generated stub (`_core.pyi`).
-- `docs/`: Org-mode narrative and reference sources (`docs/orgmode/`), Emacs Org-to-rST exporter (`docs/export.el`), Sphinx configuration (`docs/source/conf.py`, `docs/source/references.bib`), C symbol renderer (`docs/render_c_symbols.py`), renderer of `llms.txt` and `llms-full.txt` (`docs/render_llms.py`), and coverage/hygiene checks (`docs/check_c_symbols.py`, `docs/check_paths.py`).
+- `docs/`: Org-mode narrative and reference sources (`docs/orgmode/`), Sphinx configuration (`docs/source/conf.py`, `docs/source/references.bib`) backed by `meerkat.sphinx_site`, C symbol renderer (`docs/render_c_symbols.py`), and coverage/hygiene checks (`docs/check_c_symbols.py`, `docs/check_paths.py`, `docs/check_dois.py`).
 - `tests/`, `examples/`, `validation/`, `formal/`, `ci/`: Rust, C, C++, and Python tests, runnable examples, symbolic/Sollya validations, Lean 4 formal proofs, and CI scripts.
 
 ## Build and test
@@ -71,15 +71,14 @@ python3 -m pytest tests/python
 
 ## Documentation build and checks
 
-Narrative and reference pages live in `docs/orgmode/*.org`. Do not hand-edit exported `.rst` files under `docs/source/`, `docs/orgmode/reference/c-symbols.org`, `llms.txt`, or `llms-full.txt`; regenerate them from the sources:
+Narrative and reference pages live in `docs/orgmode/*.org`. Do not hand-edit exported `.rst` files under `docs/source/` or `docs/orgmode/reference/c-symbols.org`; regenerate them from the sources (`meerkat.sphinx_site` exports Org pages, `changelog.md`, `llms.txt`, and `llms-full.txt` during `docbld`):
 
 ```sh
 python3 docs/render_c_symbols.py
-python3 docs/render_llms.py
 python3 docs/check_c_symbols.py
 python3 docs/check_paths.py
-emacs --batch -l docs/export.el
-sphinx-build -b html -n -W --keep-going docs/source docs/build
+python3 docs/check_dois.py
+pixi run --locked -e docs docbld
 ```
 
 Verify Rust API documentation across all CI feature sets with `-D warnings` and `-D missing_docs`:

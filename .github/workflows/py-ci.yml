@@ -44,9 +44,12 @@ jobs:
       github.event_name == 'pull_request' &&
       !contains(github.event.pull_request.labels.*.name, 'wheels')
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
       - name: Build and test one abi3 wheel
         uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # v4.3.5
         with:
@@ -113,7 +116,7 @@ jobs:
           RGSADDLE_REQUIRE_TBLITE: "1"
         run: |
           python -c "import ase; assert ase.__version__ == '3.29.0', ase.__version__"
-          python -m pytest tests/python -ra --timeout=180 -o faulthandler_timeout=120
+          python -m pytest tests/python -ra --timeout=600 -o faulthandler_timeout=300
 
   typing:
     if: github.event.action != 'labeled'

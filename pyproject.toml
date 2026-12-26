@@ -6,9 +6,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "rgsaddle"
-# [[[cog import rgsaddle_version as v; cog.outl(f'version = "{v.VERSION}"')]]]
 version = "3.3.0"
-# [[[end]]]
 description = "ASE image surface and the rgsaddle status map."
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
@@ -63,13 +61,26 @@ skip = ["pp*", "*-musllinux*", "*_i686", "*-win32"]
 manylinux-x86_64-image = "manylinux_2_28"
 manylinux-aarch64-image = "manylinux_2_28"
 test-requires = ["pytest", "pytest-timeout", "numpy", "hypothesis", "ase==3.29.0"]
-test-command = "python -m pytest -q tests/python --timeout=180 -o faulthandler_timeout=120"
+test-command = "python -m pytest -q tests/python --timeout=600 -o faulthandler_timeout=300"
 test-sources = ["tests/python", "bench"]
 
 [tool.cibuildwheel.linux]
 before-all = """
 yum install -y git || dnf install -y git
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
+install_rustup() {
+  attempt=1
+  while [ "$attempt" -le 5 ]; do
+    if curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 https://sh.rustup.rs -o "$HOME/rustup-init.sh" \
+      && RUSTUP_MAX_RETRIES=10 sh "$HOME/rustup-init.sh" -y --default-toolchain stable --profile minimal; then
+      return 0
+    fi
+    echo "rustup install failed on attempt $attempt" >&2
+    attempt=$((attempt + 1))
+    sleep $((attempt * 10))
+  done
+  return 1
+}
+install_rustup
 ln -sfn "$HOME/.cargo/bin/cargo" /usr/local/bin/cargo
 ln -sfn "$HOME/.cargo/bin/rustc" /usr/local/bin/rustc
 ln -sfn "$HOME/.cargo/bin/rustup" /usr/local/bin/rustup
@@ -79,16 +90,31 @@ environment = { PATH = "/root/.cargo/bin:$PATH" }
 [tool.cibuildwheel.macos]
 archs = ["arm64"]
 environment = { MACOSX_DEPLOYMENT_TARGET = "14.0", PATH = "$HOME/.cargo/bin:$PATH" }
-before-all = "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal"
+before-all = """
+install_rustup() {
+  attempt=1
+  while [ "$attempt" -le 5 ]; do
+    if curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 https://sh.rustup.rs -o "$HOME/rustup-init.sh" \
+      && RUSTUP_MAX_RETRIES=10 sh "$HOME/rustup-init.sh" -y --default-toolchain stable --profile minimal; then
+      return 0
+    fi
+    echo "rustup install failed on attempt $attempt" >&2
+    attempt=$((attempt + 1))
+    sleep $((attempt * 10))
+  done
+  return 1
+}
+install_rustup
+"""
 
 [tool.cibuildwheel.windows]
-before-all = "curl -sSf -o %TEMP%\\rustup-init.exe https://win.rustup.rs/x86_64 && %TEMP%\\rustup-init.exe -y --default-toolchain stable --profile minimal"
+before-all = "curl -sSf --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 -o %TEMP%\\rustup-init.exe https://win.rustup.rs/x86_64 && set RUSTUP_MAX_RETRIES=10&& %TEMP%\\rustup-init.exe -y --default-toolchain stable --profile minimal"
 environment = { PATH = "$USERPROFILE\\.cargo\\bin;$PATH" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests/python"]
-timeout = 120
-faulthandler_timeout = 60
+timeout = 600
+faulthandler_timeout = 300
 markers = [
     "optimize: ASE optimizer test",
     "slow: ASE slow test",

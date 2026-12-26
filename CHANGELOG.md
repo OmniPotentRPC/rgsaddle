@@ -5,6 +5,8 @@ All notable changes to rgsaddle since 0.3.2 are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+<!-- towncrier release notes start -->
+
 ## [3.3.0] - 2026-12-25
 
 ### Added
@@ -15,6 +17,14 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 - `index_at` stopped after at most 64 Hessian actions and could miss a soft negative mode of a large system without a word. It now goes on until the sign of every eigenvalue that decides the count is certain, with the engine of `saddle_index`. On a quadratic surface of 480 coordinates with the eigenvalues -3 and -0.05 and the rest from 0.1 to 60, it gave index 1 and now gives 2. `IndexCheck::max_actions` (`with_max_actions`, 400) limits the search. `IndexReport::unresolved` counts the modes that it leaves on neither side of the cutoff, `IndexReport::residuals` has the residual of each eigenvalue, and `is_first_order` needs `unresolved` to be zero. `certify_vineyard_pair` refuses such a point with `VineyardIndexError::MinimumUnresolved` or `SaddleUnresolved`, and `SolidDimer` sets `rejected` and `SolidDimerReport::unresolved_modes`. Coordinates of fixed atoms whose gradient a surface zeroes no longer add negative modes that do not exist. For that the check reads the gradient at the point, one more evaluation. A clear saddle takes 64 to 76 actions in up to 480 coordinates, in place of 64.
 - `saddle_index` and the saddle check of the bands and the minimum-mode sessions could set `converged` on an index that missed a soft or a repeated negative mode. They now go on until the count is certain, up to a chance of 1 in 100. A curvature that decides the count is refined until its residual cannot carry it across `-negative_tol`. The search also bounds, from the residuals it has, how little a mode it has not seen can overlap the start vectors, and goes on until fewer than 1 in 100 draws of them would hide one. A negative curvature found as often as the start vectors can show it gets one more start vector. `converged` is false when `max_actions` runs out before that, and the index is then a lower bound. Of 100 seeds on 111 coordinates with the eigenvalue -1 three times and no mode given, all gave index 2 with `converged` set, and 1 does now. On a 36 by 36 Hessian with the eigenvalues -3 and -0.005, six zeros and 28 positive ones, 5 of 100 seeds gave index 1 with `converged` set, and none does now, for 32 products as before. A clear first-order saddle takes as many products as before. On the slab of `tests/band_fixed_atoms.rs`, which has soft modes, the check of the index-3 point takes 76 to 83 gradients in place of 62 to 71, and that of the index-1 saddle 72 to 80 in place of 71 to 76. `edge` drops the small turns of a nearly straight structure from the count when a bend of it is a turn as well.
+- The wheel tests include the benchmark harness in their test sources.
+- The SIGINT tests install Python's default interrupt handler while they run. A background shell leaves SIGINT ignored, and those tests then missed the interrupt.
+
+### Developer
+
+- The Linux wheel smoke job sets up a host Python before it audits the stable ABI, so `python -m pip install abi3audit` finds an interpreter.
+- The wheel builds retry the rustup install when a download from the Rust distribution server times out.
+- The ASE and wheel test runs allow 600 seconds for each test.
 
 ## [3.2.0] - 2026-12-24
 

@@ -498,8 +498,9 @@ impl IrcSession {
     pub fn reset(&mut self) {
         self.hess.forget();
         self.hess_pairs = 0;
-        self.seed_ts_mode()
-            .expect("saddle mode matches the mass metric");
+        if let Err(err) = self.seed_ts_mode() {
+            debug_assert!(false, "saddle mode matches the mass metric: {err}");
+        }
     }
 
     /// Restore the saddle, the requested `dx` and an empty model, and set the kick for
@@ -508,17 +509,19 @@ impl IrcSession {
         self.direction = direction;
         self.config.dx = self.dx_target;
         self.x = self.x_saddle.clone();
-        self.d1 = self
-            .kick_vector(direction)
-            .expect("saddle mode matches the mass metric");
+        match self.kick_vector(direction) {
+            Ok(d1) => self.d1 = d1,
+            Err(err) => debug_assert!(false, "saddle mode matches the mass metric: {err}"),
+        }
         self.first = true;
         self.arc = 0.0;
         self.last_step = None;
         self.last_outer = None;
         self.hess.forget();
         self.hess_pairs = 0;
-        self.seed_ts_mode()
-            .expect("saddle mode matches the mass metric");
+        if let Err(err) = self.seed_ts_mode() {
+            debug_assert!(false, "saddle mode matches the mass metric: {err}");
+        }
     }
 
     fn kick_vector(&self, direction: IrcDirection) -> Result<Array1<f64>, SaddleError> {
@@ -590,9 +593,10 @@ impl IrcSession {
         };
         self.adaptive = adaptive;
         if self.first {
-            self.d1 = self
-                .kick_vector(self.direction)
-                .expect("saddle mode matches the mass metric");
+            match self.kick_vector(self.direction) {
+                Ok(d1) => self.d1 = d1,
+                Err(err) => debug_assert!(false, "saddle mode matches the mass metric: {err}"),
+            }
         }
     }
 

@@ -1004,7 +1004,9 @@ impl DirectionCover {
         self.force_calls += trial.force_calls;
         self.discovery.push(self.saddles.len());
         self.records.push(record);
-        Ok(self.records.last().expect("just pushed"))
+        self.records
+            .last()
+            .ok_or_else(|| SaddleError::Invalid("direction cover record missing".into()))
     }
 
     fn product_id(&mut self, product: Array1<f64>, energy: f64) -> usize {
@@ -1110,7 +1112,11 @@ impl DirectionCover {
             let Some((pick, _)) = best else {
                 break;
             };
-            let slot = self.slot[pick.arm.atom].expect("centre");
+            let Some(slot) = self.slot[pick.arm.atom] else {
+                return Err(SaddleError::Invalid(
+                    "direction cover centre slot missing".into(),
+                ));
+            };
             done[slot][pick.arm.point] = true;
             tried[slot].push((pick.arm.point, State::Unlabelled));
             picks.push(pick);
@@ -1147,7 +1153,11 @@ impl DirectionCover {
         let mut values = Vec::new();
         for record in &self.records {
             if let Some(barrier) = record.barrier {
-                let slot = self.slot[record.arm.atom].expect("centre");
+                let Some(slot) = self.slot[record.arm.atom] else {
+                    return Err(SaddleError::Invalid(
+                        "direction cover centre slot missing".into(),
+                    ));
+                };
                 points[slot].push((record.direction, barrier));
                 values.push(barrier);
             }

@@ -242,7 +242,9 @@ impl ModelClimb {
         if self.spectrum.is_none() {
             self.spectrum = Some(faer_eigh(&self.model())?);
         }
-        Ok(self.spectrum.as_ref().expect("spectrum"))
+        self.spectrum
+            .as_ref()
+            .ok_or_else(|| SaddleError::Invalid("climb model spectrum missing".into()))
     }
 
     /// Index of the model eigenvector closest to the followed mode.

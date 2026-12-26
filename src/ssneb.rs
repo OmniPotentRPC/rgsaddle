@@ -670,9 +670,7 @@ fn load_eval<S: PointSurface>(
     let mut stress = vec![[[0.0; 3]; 3]; n_images];
     let mut cartesian = Array2::zeros((n_images, n_cart));
     let mut cells = vec![[[0.0; 3]; 3]; n_images];
-    let have_ends = slot.as_ref().is_some_and(|prev| prev.endpoints);
-    if have_ends {
-        let prev = slot.as_ref().expect("endpoint cache");
+    let have_ends = if let Some(prev) = slot.as_ref().filter(|prev| prev.endpoints) {
         for end in [0, n_images - 1] {
             energy[end] = prev.energy[end];
             enthalpy[end] = prev.enthalpy[end];
@@ -681,7 +679,10 @@ fn load_eval<S: PointSurface>(
             cartesian.row_mut(end).assign(&prev.cartesian.row(end));
             cells[end] = prev.cells[end];
         }
-    }
+        true
+    } else {
+        false
+    };
     let indices: Vec<usize> = if have_ends {
         (1..n_images - 1).collect()
     } else {

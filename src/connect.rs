@@ -1148,10 +1148,9 @@ fn search_pair(
         if segments[isegment].kind == 's' || segments[isegment].kind == 'f' {
             break;
         }
-        if !inodes.is_empty() {
+        if let Some(&end) = inodes.last() {
             // Drop high nodes and keep the highest barrier of the merged span.
             let start = inodes[0] - 1;
-            let end = *inodes.last().unwrap();
             let mut best = start;
             for i in start..=end {
                 if segments[i].energy > segments[best].energy {
@@ -1702,16 +1701,24 @@ fn record_extrema(
         return;
     }
     let mean = 0.5 * (images[0].energy + images[1].energy);
-    let last = extrema.last().unwrap();
-    let last_mean = 0.5 * (last[0].energy + last[1].energy);
+    let last_mean = {
+        let Some(last) = extrema.last() else {
+            return;
+        };
+        0.5 * (last[0].energy + last[1].energy)
+    };
     if extrema.len() % 2 == 1 {
         if mean > last_mean {
-            *extrema.last_mut().unwrap() = images.clone();
+            if let Some(last) = extrema.last_mut() {
+                *last = images.clone();
+            }
         } else if mean < last_mean - settings.energy_difference_threshold {
             extrema.push(images.clone());
         }
     } else if mean < last_mean {
-        *extrema.last_mut().unwrap() = images.clone();
+        if let Some(last) = extrema.last_mut() {
+            *last = images.clone();
+        }
     } else if mean > last_mean + settings.energy_difference_threshold {
         extrema.push(images.clone());
     }

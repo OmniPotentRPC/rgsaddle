@@ -344,11 +344,9 @@ impl Run {
     /// Impose the estimate's block on the climb model and follow its mode.
     fn refresh(&mut self, estimate: &ModeEstimate) {
         let block = self.block(estimate);
-        self.climb.as_mut().expect("climb model").refresh(
-            &block,
-            &estimate.mode,
-            estimate.curvature,
-        );
+        if let Some(climb) = self.climb.as_mut() {
+            climb.refresh(&block, &estimate.mode, estimate.curvature);
+        }
         self.since_refresh = 0;
     }
 }
@@ -528,7 +526,9 @@ impl BandSession {
         let force_gate = self.state.force_gate;
         let cell = self.config.cell;
         let remove_translation = self.config.drops_translation();
-        let run = self.refine.run.as_mut().expect("refinement run");
+        let Some(run) = self.refine.run.as_mut() else {
+            return Ok(None);
+        };
         let fixed = self.state.fixed.as_slice();
         let image_surface = ImageSurface {
             surface,
@@ -540,7 +540,10 @@ impl BandSession {
         let mut measured: Option<(Array1<f64>, f64)> = None;
         let mut rotations = 0;
         if let Some((x, g)) = run.previous.take() {
-            let climb = run.climb.as_mut().expect("climb model");
+            let climb = run
+                .climb
+                .as_mut()
+                .ok_or_else(|| SaddleError::Invalid("refinement climb model missing".into()))?;
             climb.update(
                 &(&run.current.x - &x),
                 &(&run.current.gradient - &g),
@@ -567,7 +570,11 @@ impl BandSession {
                 }
             }
         }
-        let (mut mode, mut curvature) = run.climb.as_mut().expect("climb model").lowest()?;
+        let (mut mode, mut curvature) = run
+            .climb
+            .as_mut()
+            .ok_or_else(|| SaddleError::Invalid("refinement climb model missing".into()))?
+            .lowest()?;
         if let Some((est_mode, est_c)) = measured {
             if !est_c.is_finite() || est_mode.is_empty() {
                 curvature = f64::NAN;
@@ -587,7 +594,12 @@ impl BandSession {
             rotations = estimate.rotations;
             if estimate.curvature.is_finite() && estimate.mode.iter().all(|v| v.is_finite()) {
                 run.refresh(&estimate);
-                let followed = run.climb.as_mut().expect("climb model").lowest()?.0;
+                let followed = run
+                    .climb
+                    .as_mut()
+                    .ok_or_else(|| SaddleError::Invalid("refinement climb model missing".into()))?
+                    .lowest()?
+                    .0;
                 let overlap = mode_alignment(followed.view(), estimate.mode.view());
                 if overlap.is_finite() && overlap >= std::f64::consts::FRAC_1_SQRT_2 {
                     mode = followed;
@@ -599,7 +611,10 @@ impl BandSession {
                 curvature = f64::NAN;
             }
         }
-        let climb = run.climb.as_mut().expect("climb model");
+        let climb = run
+            .climb
+            .as_mut()
+            .ok_or_else(|| SaddleError::Invalid("refinement climb model missing".into()))?;
         run.alignment = mode_alignment(mode.view(), run.tangent.view());
         let alignment = run.alignment;
         let step = RefineStep {
@@ -702,7 +717,11 @@ impl BandSession {
         let gate_of = self.state.force_gate;
         let cell = self.config.cell;
         let remove_translation = self.config.drops_translation();
-        let run = self.refine.run.as_mut().expect("refinement run");
+        let run = self
+            .refine
+            .run
+            .as_mut()
+            .ok_or_else(|| SaddleError::Invalid("refinement run missing".into()))?;
         let fixed = self.state.fixed.as_slice();
         let image_surface = ImageSurface {
             surface,

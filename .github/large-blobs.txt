@@ -1,0 +1,4 @@
+# Large files that stay in the history, one blob on a line. A new one is refused.
+3de4951d0ab53f40788d085c0834081b382a72ae bench/results.json
+59ec82913a3bb9e7ab1194a3ab75dbbf76bf3512 bench/results.json
+60a8d55a63291dd7026854a67bd32be958e76b29 bench/results.json

@@ -10,7 +10,10 @@ use std::slice;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, ShapeBuilder};
 
-use super::{RGSADDLE_INVALID_PARAMETER, RGSADDLE_OK, RGSADDLE_SURFACE_FAILED, f64_len, status_of};
+use super::{
+    RGSADDLE_INVALID_PARAMETER, RGSADDLE_OK, RGSADDLE_SHAPE, RGSADDLE_SURFACE_FAILED, f64_len,
+    status_of,
+};
 use crate::dimer::{
     DimerLbfgsPair, dimer_modified_newton_step, dimer_rotational_force, dimer_trial_angle,
 };
@@ -107,9 +110,11 @@ pub unsafe extern "C" fn rgsaddle_dimer_rotational_force(
         basis.as_ref().map(|columns| columns.view()),
     ) {
         Ok(force) => {
+            let Some(src) = force.as_slice() else {
+                return RGSADDLE_SHAPE;
+            };
             unsafe {
-                slice::from_raw_parts_mut(force_out, n_us)
-                    .copy_from_slice(force.as_slice().unwrap());
+                slice::from_raw_parts_mut(force_out, n_us).copy_from_slice(src);
             }
             RGSADDLE_OK
         }
@@ -280,21 +285,40 @@ pub unsafe extern "C" fn rgsaddle_dimer_modified_newton_step(
         },
     );
     match step {
-        Ok(step) => unsafe {
-            slice::from_raw_parts_mut(orient_out, n_us)
-                .copy_from_slice(step.orient.as_slice().unwrap());
-            *curvature_out = step.curvature;
-            *converged = i32::from(step.converged);
-            *evaluated = i32::from(step.evaluated);
+        Ok(step) => {
+            let Some(orient_slice) = step.orient.as_slice() else {
+                return RGSADDLE_SHAPE;
+            };
             if step.evaluated {
-                slice::from_raw_parts_mut(image_position_out, n_us)
-                    .copy_from_slice(step.image_position.unwrap().as_slice().unwrap());
-                *image_energy_out = step.image_energy.unwrap();
-                slice::from_raw_parts_mut(image_gradient_out, n_us)
-                    .copy_from_slice(step.image_gradient.unwrap().as_slice().unwrap());
+                let (Some(pos), Some(energy), Some(grad)) = (
+                    step.image_position.as_ref(),
+                    step.image_energy,
+                    step.image_gradient.as_ref(),
+                ) else {
+                    return RGSADDLE_SHAPE;
+                };
+                let (Some(pos_slice), Some(grad_slice)) = (pos.as_slice(), grad.as_slice()) else {
+                    return RGSADDLE_SHAPE;
+                };
+                unsafe {
+                    slice::from_raw_parts_mut(orient_out, n_us).copy_from_slice(orient_slice);
+                    *curvature_out = step.curvature;
+                    *converged = i32::from(step.converged);
+                    *evaluated = i32::from(step.evaluated);
+                    slice::from_raw_parts_mut(image_position_out, n_us).copy_from_slice(pos_slice);
+                    *image_energy_out = energy;
+                    slice::from_raw_parts_mut(image_gradient_out, n_us).copy_from_slice(grad_slice);
+                }
+            } else {
+                unsafe {
+                    slice::from_raw_parts_mut(orient_out, n_us).copy_from_slice(orient_slice);
+                    *curvature_out = step.curvature;
+                    *converged = i32::from(step.converged);
+                    *evaluated = i32::from(step.evaluated);
+                }
             }
             RGSADDLE_OK
-        },
+        }
         Err(SaddleError::Surface(_)) => unsafe {
             std::ptr::copy(orient, orient_out, n_us);
             *curvature_out = 0.0;

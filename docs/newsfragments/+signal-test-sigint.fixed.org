@@ -1,2 +1,0 @@
-The SIGINT tests install Python's default interrupt handler while they run.
-A background shell leaves SIGINT ignored, and those tests then missed the interrupt.
