@@ -44,6 +44,14 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Fixed
 
+- The LAMMPS lambda path reads the live session potential when
+  `lammpc_session_md_potential_energy` is absent, and a lambda of one does
+  not require the mixing hook.
+  `LammpsHyperplaneSampler` reports `excluded_modes` as constrained
+  directions. The crystal identity check rejects a lattice translation.
+  Python maps `NOT_EQUILIBRATED` and `INSUFFICIENT_EFFECTIVE_SAMPLES` to
+  the C values.
+
 - A periodic atomic band keeps each neighbour-link image shift continuous
   between steps, using minimage's Euclidean displacement. The simplified
   string, the spline tangent, and the trust-region stepper use the same
