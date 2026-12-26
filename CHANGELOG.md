@@ -63,6 +63,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
   while the sampler starts.
 - The wheel tests include the benchmark harness in their test sources.
 - The SIGINT tests install Python's default interrupt handler while they run. A background shell leaves SIGINT ignored, and those tests then missed the interrupt.
+- On the statistics and citation pages, the matching badge opens the project report in SciMap.
+  It returned to the top of the page.
 
 ### Developer
 
