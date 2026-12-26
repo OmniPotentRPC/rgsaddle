@@ -1309,33 +1309,35 @@ fn fill_truncation_panel(
     let last_tail = (j0 + cols - 1 + v + kd).min(n - 1);
     for i in j0..=last_tail {
         if i <= last_keep {
-            let mut built = false;
             #[cfg(target_arch = "x86_64")]
-            if avx && i >= j0 + TRUNC_PANEL && i <= j0 + v {
-                // Safety: `trunc_panel_avx` promised AVX-512F, and the row kernel
-                // uses only those operations.
-                unsafe { trunc_panel_build_avx512(lower, &mut panel, i, kd, w) }
-                built = true;
+            {
+                if avx && i >= j0 + TRUNC_PANEL && i <= j0 + v {
+                    // Safety: `trunc_panel_avx` promised AVX-512F, and the row kernel
+                    // uses only those operations.
+                    unsafe { trunc_panel_build_avx512(lower, &mut panel, i, kd, w) }
+                } else {
+                    trunc_panel_build_scalar(lower, &mut panel, i, kd, w, v)?;
+                }
             }
-            if !built {
-                trunc_panel_build_scalar(lower, &mut panel, i, kd, w, v)?;
-            }
+            #[cfg(not(target_arch = "x86_64"))]
+            trunc_panel_build_scalar(lower, &mut panel, i, kd, w, v)?;
         }
         // Earlier columns of the panel finish their kept band while later
         // columns are still inside it, so the tail of this row is measured
         // after the kept entries have been stored.
         if kd > 0 && i > j0 + v {
-            let mut tailed = false;
             #[cfg(target_arch = "x86_64")]
-            if avx {
-                // Safety: `trunc_panel_avx` promised AVX-512F, and the row kernel
-                // uses only those operations.
-                unsafe { trunc_panel_tail_avx512(lower, &mut panel, i, n, kd, w, v) }
-                tailed = true;
+            {
+                if avx {
+                    // Safety: `trunc_panel_avx` promised AVX-512F, and the row kernel
+                    // uses only those operations.
+                    unsafe { trunc_panel_tail_avx512(lower, &mut panel, i, n, kd, w, v) }
+                } else {
+                    trunc_panel_tail_scalar(lower, &mut panel, i, n, kd, w, v)?;
+                }
             }
-            if !tailed {
-                trunc_panel_tail_scalar(lower, &mut panel, i, n, kd, w, v)?;
-            }
+            #[cfg(not(target_arch = "x86_64"))]
+            trunc_panel_tail_scalar(lower, &mut panel, i, n, kd, w, v)?;
         }
     }
     Some(panel)
