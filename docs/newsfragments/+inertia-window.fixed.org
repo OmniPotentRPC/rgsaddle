@@ -1,0 +1,2 @@
+The reference for =pencil_window_limit= gives the growth factor directly so
+readers can see how the search widens without a link to a private constant.
