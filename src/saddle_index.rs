@@ -133,7 +133,7 @@ const MISSED_MODE: f64 = 1.0e-2;
 /// Amer. Math. Soc. 97, 465 (1986), doi:10.1090/S0002-9939-1986-0840631-0.
 /// The volume of the ball of that radius in `count` dimensions does the rest.
 fn chance_of_overlap(overlap: f64, count: usize) -> f64 {
-    let mut ball = if count % 2 == 0 { 1.0 } else { 2.0 };
+    let mut ball = if count.is_multiple_of(2) { 1.0 } else { 2.0 };
     for k in (2 + count % 2..=count).step_by(2) {
         ball *= std::f64::consts::TAU / k as f64;
     }
