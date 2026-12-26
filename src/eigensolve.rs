@@ -14,13 +14,17 @@
 //! empty subspace, and [`SaddleError::Singular`] for a singular expansion
 //! system or factorization.
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, s};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, s};
 use rgmin::vecops::{axpy, dot, nrm2};
 use rgmin::{ApplyHessian, EigenParams, EigensolverKind, lowest_mode};
 use rgsafemath_core::{SpdFactor, StorageOrder};
 
 use crate::error::SaddleError;
 use crate::linalg::{modified_gram_schmidt, symmetrize_vt_av};
+
+mod contour_band;
+mod inertia;
+pub use inertia::{Inertia, pencil_inertia, pencil_inertia_gap, pencil_window_limit};
 
 /// Where the dense eigen runs. dlpk CUDA is the only device waist.
 ///
@@ -1556,6 +1560,620 @@ fn cholesky_diagonal(n: usize, a: impl Fn(usize, usize) -> f64) -> Option<Vec<f6
     let factor = SpdFactor::factor(rows, n, StorageOrder::RowMajor).ok()?;
     let lower = factor.lower(StorageOrder::RowMajor);
     Some(lower.into_iter().step_by(n + 1).collect())
+}
+
+/// Gauss-Legendre nodes on the upper half of the FEAST contour, as in Polizzi's FEAST.
+const FEAST_NODES: usize = 8;
+/// Most FEAST subspace iterations, as in Polizzi's FEAST.
+const FEAST_MAX_LOOPS: usize = 20;
+/// Relative residual `||A x - lambda B x||_2 / ((||A||_F + |lambda| ||B||_F) ||x||_2)`
+/// at which the FEAST iteration stops.
+const FEAST_TOL: f64 = 1e-12;
+/// First FEAST subspace dimension. It doubles while the interval fills it.
+const FEAST_SUBSPACE: usize = 16;
+
+/// Eigenpairs of a symmetric pencil in a closed real interval, from [`feast_symmetric`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct FeastSpectrum {
+    /// Eigenvalues in the interval, ascending. Each is the exact Rayleigh
+    /// quotient of its vector, rounded once.
+    pub values: Array1<f64>,
+    /// `B`-orthonormal eigenvectors, one column per value.
+    pub vectors: Array2<f64>,
+    /// `||A x - lambda B x||_2` of each pair, from the residual rounded once.
+    pub residuals: Array1<f64>,
+    /// Weyl radius `||r||_{B^{-1}} / sqrt(x^T B x)` of each pair: an
+    /// eigenvalue of the pencil lies within this distance of the value.
+    pub radii: Array1<f64>,
+    /// `[value - radius, value + radius]`, rounded outward.
+    pub enclosures: Vec<rgsafemath_core::Interval>,
+    /// Subspace iterations of the last subspace size.
+    pub loops: usize,
+    /// The relative residual of every pair met `1e-12`.
+    pub converged: bool,
+}
+
+/// FEAST eigenpairs of `A x = lambda B x` with `lambda` in the closed
+/// interval `[interval.0, interval.1]` (E. Polizzi, Phys. Rev. B 79, 115112
+/// (2009)).
+///
+/// `b = None` is the standard problem `B = I`; `Some(b)` is a symmetric
+/// positive definite `B`. Both matrices are symmetrised as `(m + m^T) / 2`.
+/// Each iteration applies the spectral projector of the interval to `B Y` by
+/// eight-node Gauss-Legendre quadrature of the resolvent on the upper half of
+/// the circle through the interval ends. Each node factors its shift once and
+/// reuses that factor on every loop. When the band at `1e-12` of the matrix
+/// scale is cheaper than a dense factor, that band is the factor and the
+/// entries outside it stay in the remainder. Otherwise the factor is a dense
+/// LU of the full shift. The published residual is the full pencil. A
+/// Rayleigh-Ritz step on the filtered block gives the next `Y`; directions
+/// whose `B`-Gram eigenvalue is below `sqrt(eps)` of the largest are dropped.
+/// The subspace starts at 16 columns
+/// and doubles, up to `n`, while every kept column lands in the interval, since
+/// such a subspace cannot show that it holds every eigenvalue there.
+///
+/// The returned pairs carry the single-rounding residual and the Weyl radius
+/// of `rgsafemath-core`. The radius bounds the distance to the nearest
+/// eigenvalue of the pencil as stored. An iteration that ends after 20 loops
+/// above the relative residual `1e-12` still returns its pairs, with
+/// [`FeastSpectrum::converged`] false.
+///
+/// # Errors
+///
+/// [`SaddleError::Shape`] when `a` or `b` is not square or they differ in
+/// size; [`SaddleError::NonFinite`] for a non-finite entry;
+/// [`SaddleError::Invalid`] for an interval that is not finite with
+/// `interval.0 < interval.1`, a `b` that is not symmetric, or a `b` that
+/// [`rgsafemath_core::proves_positive_definite`] does not prove positive
+/// definite; [`SaddleError::Solver`] or [`SaddleError::Singular`] when a
+/// shifted solve fails or the certificate fails.
+///
+/// # Examples
+///
+/// ```
+/// use ndarray::array;
+/// use rgsaddle::eigensolve::feast_symmetric;
+///
+/// let a = array![[2.0, 1.0, 0.0], [1.0, 2.0, 0.0], [0.0, 0.0, 7.0]];
+/// let found = feast_symmetric(a.view(), None, (2.5, 4.0))?;
+/// assert_eq!(found.values.len(), 1);
+/// assert!((found.values[0] - 3.0).abs() < 1e-12);
+/// assert!(found.enclosures[0].lo <= 3.0 && 3.0 <= found.enclosures[0].hi);
+/// # Ok::<(), rgsaddle::SaddleError>(())
+/// ```
+pub fn feast_symmetric(
+    a: ArrayView2<f64>,
+    b: Option<ArrayView2<f64>>,
+    interval: (f64, f64),
+) -> Result<FeastSpectrum, SaddleError> {
+    let n = a.nrows();
+    if a.ncols() != n {
+        return Err(SaddleError::Shape(
+            "feast_symmetric needs a square A".into(),
+        ));
+    }
+    let (emin, emax) = interval;
+    if !(emin.is_finite() && emax.is_finite() && emin < emax) {
+        return Err(SaddleError::Invalid(format!(
+            "FEAST interval [{emin}, {emax}] must be finite with lower end below upper end"
+        )));
+    }
+    if !a.iter().all(|v| v.is_finite()) {
+        return Err(SaddleError::NonFinite("feast_symmetric A"));
+    }
+    let sym =
+        |m: ArrayView2<f64>| Array2::from_shape_fn((n, n), |(i, j)| 0.5 * (m[(i, j)] + m[(j, i)]));
+    let b = match b {
+        Some(b) if b.nrows() != n || b.ncols() != n => {
+            return Err(SaddleError::Shape(
+                "feast_symmetric needs B of the size of A".into(),
+            ));
+        }
+        Some(b) => {
+            prove_overlap(b)?;
+            sym(b)
+        }
+        None => Array2::eye(n),
+    };
+    let a = sym(a);
+    let mut m0 = FEAST_SUBSPACE.min(n);
+    loop {
+        match feast_subspace(a.view(), b.view(), emin, emax, m0)? {
+            Some(spectrum) => return Ok(spectrum),
+            None => m0 = (2 * m0).min(n),
+        }
+    }
+}
+
+/// FEAST with an `m0`-column subspace, or `None` when the interval fills it
+/// and `m0 < n`.
+fn feast_subspace(
+    a: ArrayView2<f64>,
+    b: ArrayView2<f64>,
+    emin: f64,
+    emax: f64,
+    m0: usize,
+) -> Result<Option<FeastSpectrum>, SaddleError> {
+    let n = a.nrows();
+    let rule = rgmin::quadrature::gauss_legendre(FEAST_NODES)
+        .map_err(|e| SaddleError::Invalid(e.to_string()))?;
+    let centre = 0.5 * (emin + emax);
+    let radius = 0.5 * (emax - emin);
+    let norm_a = frobenius(a);
+    let norm_b = frobenius(b);
+    let mut rng = crate::stats::Rng::new(0);
+    let mut y = Array2::from_shape_fn((n, m0), |_| rng.normal());
+    let mut inside = Vec::new();
+    let mut loops = 0;
+    let mut converged = n == 0;
+    let factors = if n == 0 {
+        Vec::new()
+    } else {
+        contour_factors(a, b, centre, radius, &rule)?
+    };
+    while !converged && loops < FEAST_MAX_LOOPS {
+        loops += 1;
+        let filtered = feast_filter(matmul(b, y.view()).view(), &factors)?;
+        let (theta, ritz) = feast_ritz(a, b, filtered.view())?;
+        inside = (0..theta.len())
+            .filter(|&k| emin <= theta[k] && theta[k] <= emax)
+            .collect();
+        if inside.len() >= m0 && m0 < n {
+            return Ok(None);
+        }
+        let mut worst = 0.0_f64;
+        for &k in &inside {
+            let xk = ritz.column(k);
+            let mut r = matmul(a, xk.insert_axis(Axis(1)));
+            let bx = matmul(b, xk.insert_axis(Axis(1)));
+            r.scaled_add(-theta[k], &bx);
+            let scale = (norm_a + theta[k].abs() * norm_b) * nrm2(xk);
+            worst = worst.max(nrm2(r.column(0)) / scale);
+        }
+        converged = worst <= FEAST_TOL;
+        y = ritz;
+    }
+    feast_certify(
+        a,
+        b,
+        y.select(Axis(1), &inside),
+        emin,
+        emax,
+        loops,
+        converged,
+    )
+    .map(Some)
+}
+
+/// One complex LU of a contour shift, factored once for every FEAST loop.
+///
+/// A narrow band, relative to the matrix scale, is factored on its own.
+/// Entries outside that band stay in the remainder and are enclosed. The
+/// published residual is the full pencil, which already contains them.
+struct ContourFactor {
+    cos_scale: f64,
+    sin_scale: f64,
+    lu: ContourLu,
+}
+
+enum ContourLu {
+    #[cfg(feature = "faer")]
+    Dense(faer::linalg::solvers::PartialPivLu<faer::c64>),
+    Band(contour_band::ComplexBandLu),
+    #[cfg(not(feature = "faer"))]
+    Native(NativeComplexLu),
+}
+
+/// `B` is symmetric within the tolerance of [`spd_logdet`], and
+/// [`rgsafemath_core::proves_positive_definite`] accepts a matrix below the
+/// enclosure of its symmetrization. Anything else is refused.
+fn prove_overlap(b: ArrayView2<f64>) -> Result<(), SaddleError> {
+    let n = b.nrows();
+    if n == 0 {
+        return Ok(());
+    }
+    let mut max_abs = 0.0_f64;
+    for &value in b.iter() {
+        if !value.is_finite() {
+            return Err(SaddleError::NonFinite("feast_symmetric B"));
+        }
+        max_abs = max_abs.max(value.abs());
+    }
+    if max_abs == 0.0 {
+        return Err(SaddleError::Invalid(
+            "feast_symmetric B is not proved positive definite".into(),
+        ));
+    }
+    let sym_tol = 16.0 * relative_zero_tolerance(max_abs, n);
+    for i in 0..n {
+        for j in 0..i {
+            if (b[(i, j)] - b[(j, i)]).abs() > sym_tol {
+                return Err(SaddleError::Invalid(
+                    "feast_symmetric B is not symmetric".into(),
+                ));
+            }
+        }
+    }
+    let lower = overlap_lower(b);
+    if !lower.iter().all(|value| value.is_finite()) {
+        return Err(SaddleError::NonFinite("feast_symmetric B"));
+    }
+    let proved = rgsafemath_core::proves_positive_definite(lower, n, StorageOrder::RowMajor, 0.0)
+        .map_err(|err| SaddleError::Solver(format!("feast_symmetric B: {err}")))?;
+    if !proved {
+        return Err(SaddleError::Invalid(
+            "feast_symmetric B is not proved positive definite".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// A matrix below every matrix in the enclosure of the symmetrized overlap.
+fn overlap_lower(b: ArrayView2<f64>) -> Vec<f64> {
+    use rgsafemath_core::Interval;
+    let n = b.nrows();
+    let mut lower = vec![0.0; n * n];
+    for i in 0..n {
+        let mut radius = Interval::point(0.0);
+        for j in 0..n {
+            let enclosed = Interval::point(b[(i, j)])
+                .add_interval(Interval::point(b[(j, i)]))
+                .div_scalar(2.0);
+            let mid = enclosed.midpoint();
+            lower[i * n + j] = mid;
+            let off = enclosed.sub_interval(Interval::point(mid));
+            radius = radius.add_interval(Interval::point(off.lo.abs().max(off.hi.abs())));
+        }
+        let diagonal = Interval::point(b[(i, i)])
+            .add_interval(Interval::point(b[(i, i)]))
+            .div_scalar(2.0);
+        lower[i * n + i] = Interval::point(diagonal.lo).sub_interval(radius).lo;
+    }
+    lower
+}
+
+fn contour_factors(
+    a: ArrayView2<f64>,
+    b: ArrayView2<f64>,
+    centre: f64,
+    radius: f64,
+    rule: &rgmin::quadrature::GaussLegendre,
+) -> Result<Vec<ContourFactor>, SaddleError> {
+    let split = contour_band::split_band(a, b)?;
+    if !split.a_norm.is_finite() || !split.b_norm.is_finite() {
+        return Err(SaddleError::NonFinite("FEAST off-band remainder"));
+    }
+    rule.nodes
+        .iter()
+        .zip(&rule.weights)
+        .map(|(&node, &weight)| contour_factor(a, b, centre, radius, node, weight, &split))
+        .collect()
+}
+
+fn contour_factor(
+    a: ArrayView2<f64>,
+    b: ArrayView2<f64>,
+    centre: f64,
+    radius: f64,
+    node: f64,
+    weight: f64,
+    split: &contour_band::BandSplit,
+) -> Result<ContourFactor, SaddleError> {
+    let n = a.nrows();
+    let (sin, cos) = (0.5 * std::f64::consts::PI * (1.0 + node)).sin_cos();
+    let (shift, height) = (centre + radius * cos, radius * sin);
+    let half = 0.5 * weight * radius;
+    let mut max_abs = 0.0_f64;
+    for i in 0..n {
+        for j in 0..n {
+            let real = shift * b[(i, j)] - a[(i, j)];
+            let imag = height * b[(i, j)];
+            if !real.is_finite() || !imag.is_finite() {
+                return Err(SaddleError::NonFinite("FEAST complex shift"));
+            }
+            max_abs = max_abs.max(real.abs()).max(imag.abs());
+        }
+    }
+    if max_abs == 0.0 {
+        return Err(SaddleError::Singular(0));
+    }
+    let tol = relative_zero_tolerance(max_abs, n);
+    let lu = if contour_band::band_is_cheaper(n, split.kd) {
+        ContourLu::Band(contour_band::ComplexBandLu::factor(
+            a, b, shift, height, split.kd, tol,
+        )?)
+    } else {
+        #[cfg(feature = "faer")]
+        {
+            let matrix = faer::Mat::<faer::c64>::from_fn(n, n, |i, j| {
+                faer::c64::new(shift * b[(i, j)] - a[(i, j)], height * b[(i, j)])
+            });
+            let previous = faer::get_global_parallelism();
+            faer::set_global_parallelism(faer::Par::Seq);
+            let lu = matrix.partial_piv_lu();
+            faer::set_global_parallelism(previous);
+            let upper = lu.U();
+            for k in 0..n {
+                let entry = upper[(k, k)];
+                let pivot = entry.re.hypot(entry.im);
+                if !pivot.is_finite() || pivot <= tol {
+                    return Err(SaddleError::Singular(k));
+                }
+            }
+            ContourLu::Dense(lu)
+        }
+        #[cfg(not(feature = "faer"))]
+        {
+            ContourLu::Native(NativeComplexLu::factor(a, b, shift, height, tol)?)
+        }
+    };
+    Ok(ContourFactor {
+        cos_scale: half * cos,
+        sin_scale: half * sin,
+        lu,
+    })
+}
+
+/// `Q = (1/2) sum_j w_j Re[r e^{i theta_j} (z_j B - A)^{-1}] B Y` on the upper half circle.
+fn feast_filter(
+    by: ArrayView2<f64>,
+    factors: &[ContourFactor],
+) -> Result<Array2<f64>, SaddleError> {
+    let (n, m) = by.dim();
+    let mut q = Array2::zeros((n, m));
+    for factor in factors {
+        apply_contour(factor, by, q.view_mut())?;
+    }
+    Ok(q)
+}
+
+fn apply_contour(
+    factor: &ContourFactor,
+    by: ArrayView2<f64>,
+    mut q: ndarray::ArrayViewMut2<f64>,
+) -> Result<(), SaddleError> {
+    let (n, m) = by.dim();
+    match &factor.lu {
+        #[cfg(feature = "faer")]
+        ContourLu::Dense(lu) => {
+            use faer::prelude::Solve;
+            let rhs = faer::Mat::<faer::c64>::from_fn(n, m, |i, k| faer::c64::new(by[(i, k)], 0.0));
+            let solved = lu.solve(&rhs);
+            for i in 0..n {
+                for k in 0..m {
+                    let value = solved[(i, k)];
+                    if !value.re.is_finite() || !value.im.is_finite() {
+                        return Err(SaddleError::NonFinite("FEAST complex solve"));
+                    }
+                    q[(i, k)] += factor.cos_scale * value.re - factor.sin_scale * value.im;
+                }
+            }
+        }
+        ContourLu::Band(lu) => {
+            let solved = lu.solve_corrected(by)?;
+            for i in 0..n {
+                for k in 0..m {
+                    q[(i, k)] += factor.cos_scale * solved[k * n + i].0
+                        - factor.sin_scale * solved[k * n + i].1;
+                }
+            }
+        }
+        #[cfg(not(feature = "faer"))]
+        ContourLu::Native(lu) => {
+            let solved = lu.solve(by)?;
+            for i in 0..n {
+                for k in 0..m {
+                    q[(i, k)] += factor.cos_scale * solved[k * n + i].0
+                        - factor.sin_scale * solved[k * n + i].1;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Partial-pivoting LU of one complex shift, used when faer is off.
+#[cfg(not(feature = "faer"))]
+struct NativeComplexLu {
+    n: usize,
+    re: Vec<f64>,
+    im: Vec<f64>,
+    piv: Vec<usize>,
+}
+
+#[cfg(not(feature = "faer"))]
+impl NativeComplexLu {
+    fn factor(
+        a: ArrayView2<f64>,
+        b: ArrayView2<f64>,
+        shift: f64,
+        height: f64,
+        tol: f64,
+    ) -> Result<Self, SaddleError> {
+        let n = a.nrows();
+        let mut re = vec![0.0; n * n];
+        let mut im = vec![0.0; n * n];
+        for i in 0..n {
+            for j in 0..n {
+                re[i * n + j] = shift * b[(i, j)] - a[(i, j)];
+                im[i * n + j] = height * b[(i, j)];
+            }
+        }
+        let mut piv = (0..n).collect::<Vec<_>>();
+        for k in 0..n {
+            let mut pivot = k;
+            let mut best = hypot(re[k * n + k], im[k * n + k]);
+            for i in (k + 1)..n {
+                let mag = hypot(re[i * n + k], im[i * n + k]);
+                if mag > best {
+                    best = mag;
+                    pivot = i;
+                }
+            }
+            if !best.is_finite() || best <= tol {
+                return Err(SaddleError::Singular(k));
+            }
+            if pivot != k {
+                piv.swap(k, pivot);
+                for j in 0..n {
+                    re.swap(k * n + j, pivot * n + j);
+                    im.swap(k * n + j, pivot * n + j);
+                }
+            }
+            let (pr, pi) = (re[k * n + k], im[k * n + k]);
+            for i in (k + 1)..n {
+                let (fr, fi) = cdiv(re[i * n + k], im[i * n + k], pr, pi);
+                re[i * n + k] = fr;
+                im[i * n + k] = fi;
+                for j in (k + 1)..n {
+                    let (ur, ui) = cmul(fr, fi, re[k * n + j], im[k * n + j]);
+                    re[i * n + j] -= ur;
+                    im[i * n + j] -= ui;
+                }
+            }
+        }
+        Ok(Self { n, re, im, piv })
+    }
+
+    fn solve(&self, by: ArrayView2<f64>) -> Result<Vec<(f64, f64)>, SaddleError> {
+        let (n, m) = by.dim();
+        let mut out = vec![(0.0_f64, 0.0_f64); n * m];
+        for k in 0..m {
+            let mut re = vec![0.0; n];
+            let mut im = vec![0.0; n];
+            for i in 0..n {
+                re[i] = by[(self.piv[i], k)];
+            }
+            for i in 0..n {
+                for j in 0..i {
+                    let (ur, ui) = cmul(self.re[i * n + j], self.im[i * n + j], re[j], im[j]);
+                    re[i] -= ur;
+                    im[i] -= ui;
+                }
+            }
+            for i in (0..n).rev() {
+                let mut acc_re = re[i];
+                let mut acc_im = im[i];
+                for j in (i + 1)..n {
+                    let (ur, ui) = cmul(self.re[i * n + j], self.im[i * n + j], re[j], im[j]);
+                    acc_re -= ur;
+                    acc_im -= ui;
+                }
+                let (xr, xi) = cdiv(acc_re, acc_im, self.re[i * n + i], self.im[i * n + i]);
+                if !xr.is_finite() || !xi.is_finite() {
+                    return Err(SaddleError::NonFinite("FEAST complex solve"));
+                }
+                re[i] = xr;
+                im[i] = xi;
+                out[k * n + i] = (xr, xi);
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(not(feature = "faer"))]
+fn hypot(re: f64, im: f64) -> f64 {
+    re.abs().max(im.abs())
+}
+
+#[cfg(not(feature = "faer"))]
+fn cmul(ar: f64, ai: f64, br: f64, bi: f64) -> (f64, f64) {
+    (ar * br - ai * bi, ar * bi + ai * br)
+}
+
+#[cfg(not(feature = "faer"))]
+fn cdiv(ar: f64, ai: f64, br: f64, bi: f64) -> (f64, f64) {
+    let den = br * br + bi * bi;
+    ((ar * br + ai * bi) / den, (ai * br - ar * bi) / den)
+}
+
+/// Rayleigh-Ritz of the pencil on the columns of `q`, ascending, `B`-orthonormal.
+fn feast_ritz(
+    a: ArrayView2<f64>,
+    b: ArrayView2<f64>,
+    q: ArrayView2<f64>,
+) -> Result<(Array1<f64>, Array2<f64>), SaddleError> {
+    let gram_b = symmetrize_vt_av(q, matmul(b, q).view());
+    let (d, v) = exact_eigh(gram_b.view())?;
+    let top = d.iter().fold(0.0_f64, |acc, &v| acc.max(v));
+    let cut = f64::EPSILON.sqrt() * top;
+    let keep: Vec<usize> = (0..d.len()).filter(|&k| d[k] > cut).collect();
+    if keep.is_empty() {
+        return Err(SaddleError::Solver(
+            "FEAST filtered subspace is empty".into(),
+        ));
+    }
+    let mut whiten = v.select(Axis(1), &keep);
+    for (c, &k) in keep.iter().enumerate() {
+        whiten.column_mut(c).mapv_inplace(|e| e / d[k].sqrt());
+    }
+    let basis = matmul(q, whiten.view());
+    let reduced = symmetrize_vt_av(basis.view(), matmul(a, basis.view()).view());
+    let (theta, rot) = exact_eigh(reduced.view())?;
+    Ok((theta, matmul(basis.view(), rot.view())))
+}
+
+fn feast_certify(
+    a: ArrayView2<f64>,
+    b: ArrayView2<f64>,
+    x: Array2<f64>,
+    emin: f64,
+    emax: f64,
+    loops: usize,
+    converged: bool,
+) -> Result<FeastSpectrum, SaddleError> {
+    let (n, m) = x.dim();
+    let flat = |mat: ArrayView2<f64>| mat.iter().copied().collect::<Vec<_>>();
+    let (a_flat, b_flat) = (flat(a), flat(b));
+    let mut x_cm = flat(x.t());
+    let mut values = vec![0.0; m];
+    let cert_err =
+        |e: rgsafemath_core::ExactGevError| SaddleError::Solver(format!("FEAST certificate: {e}"));
+    let report = rgsafemath_core::sym_gev_subset_refine_colmajor(
+        &a_flat,
+        &b_flat,
+        &mut x_cm,
+        &mut values,
+        n,
+        m,
+        0,
+        0.0,
+    )
+    .map_err(cert_err)?;
+    let mut r_cm = vec![0.0; n * m];
+    rgsafemath_core::sym_gev_exact_residual_colmajor(
+        &a_flat, &b_flat, &x_cm, &values, n, m, &mut r_cm,
+    )
+    .map_err(cert_err)?;
+    let mut order: Vec<usize> = (0..m)
+        .filter(|&k| emin <= values[k] && values[k] <= emax)
+        .collect();
+    order.sort_by(|&i, &j| values[i].total_cmp(&values[j]));
+    let radius = |k: usize| report.weyl_eig_bounds[k];
+    Ok(FeastSpectrum {
+        values: order.iter().map(|&k| values[k]).collect(),
+        vectors: Array2::from_shape_fn((n, order.len()), |(i, c)| x_cm[order[c] * n + i]),
+        residuals: order
+            .iter()
+            .map(|&k| rgsafemath_core::blue_norm2(&r_cm[k * n..(k + 1) * n]))
+            .collect(),
+        radii: order.iter().map(|&k| radius(k)).collect(),
+        enclosures: order
+            .iter()
+            .map(|&k| rgsafemath_core::Interval::point(values[k]).inflate(radius(k)))
+            .collect(),
+        loops,
+        converged,
+    })
+}
+
+fn frobenius(m: ArrayView2<f64>) -> f64 {
+    match m.as_slice() {
+        Some(s) => rgsafemath_core::blue_norm2(s),
+        None => rgsafemath_core::blue_norm2(&m.iter().copied().collect::<Vec<_>>()),
+    }
 }
 
 fn matmul(a: ArrayView2<f64>, b: ArrayView2<f64>) -> Array2<f64> {
