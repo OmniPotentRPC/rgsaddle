@@ -213,8 +213,12 @@ thread_local! {
 }
 
 /// Certified inertia of `A - shift I` from a banded `L D L^T`, or `None`
-/// when the band is not cheaper or the off-band remainder does not clear
-/// the pivot gap. The dense factor is then the caller’s fallback.
+/// when the band is not cheaper or every gap certificate refuses. The dense
+/// factor is then the caller’s fallback.
+///
+/// The first certificate is a 2-norm bound on `L^{-1}`. A miss tries
+/// enclosed banded elimination of the shifted band. If that refuses, a
+/// pivot-weighted inverse supplies the gap.
 pub(super) fn banded_certified_inertia(
     a: ArrayView2<f64>,
     shift: f64,
@@ -518,7 +522,10 @@ fn gap_from_weighted_norm(bound: f64, perturb: f64) -> Option<f64> {
     (cleared > 0.0).then_some(cleared)
 }
 
-/// Upward square roots of `|D|` and upward reciprocals of those roots.
+/// Upward square roots of `|D|`, and upward reciprocals of the downward roots.
+///
+/// Each reciprocal divides by `sqrt_down`. The reciprocal of the upward
+/// root is not an upper bound on `|D|^{-1/2}`.
 fn weighted_pivot_scales(diag: &[f64]) -> Option<(Vec<f64>, Vec<f64>)> {
     let mut root_up = Vec::with_capacity(diag.len());
     let mut scale_up = Vec::with_capacity(diag.len());
@@ -686,11 +693,12 @@ fn weighted_comparison_gap(
 ///
 /// The comparison matrix of `L |D|^{1/2}` is tried first. When that bound
 /// does not clear `perturb`, a truncated signed inverse is scaled by the
-/// pivot roots. The dense signed columns run only when both of those refuse.
-/// Each of those columns keeps the signs of `L`. The residual encloses the
-/// rounding. A Collatz-Wielandt scaling then bounds the 2-norm. The distance
-/// from zero is at least the reciprocal of the square of that bound, less
-/// `perturb`.
+/// pivot roots. Dense signed columns run only when both of those refuse.
+/// Those columns keep the signs of `L` and enclose each residual entry.
+/// A Collatz-Wielandt scaling bounds their 2-norm. The truncated panel
+/// encloses its residual once per column and once per row instead. The
+/// distance from zero is at least the reciprocal of the square of that
+/// bound, less `perturb`.
 fn weighted_inverse_gap(
     lower: &[f64],
     diag: &[f64],
@@ -1005,10 +1013,13 @@ fn certified_gap(min_abs: f64, inv: f64, perturb: f64) -> Option<f64> {
 /// Upper bound on `||L^{-1}||_2` for the unit lower-triangular band `L`.
 ///
 /// The first bound is the square root of the comparison-matrix one-norm
-/// times the comparison-matrix infinity norm. When that does not clear the
-/// pivot gap, a truncated inverse that keeps the signs of `L` is tried, and
-/// then a computed one-norm. An infinity norm or a one-norm alone is not a
-/// 2-norm bound.
+/// times the comparison-matrix infinity norm. When that clears the pivot
+/// gap, it is returned. When `perturb` is positive and the bound exceeds
+/// 32 times the square root of `min_abs / perturb`, it is returned without
+/// a tighter try. The caller then tries enclosed elimination before a
+/// weighted bound. A narrower miss tries a truncated inverse that keeps
+/// the signs of `L`, then a computed one-norm. An infinity norm or a
+/// one-norm alone is not a 2-norm bound.
 fn inverse_two_norm_bound(
     lower: &[f64],
     n: usize,
@@ -1292,16 +1303,21 @@ fn fill_truncation_panel(
         tail_mag: vec![0.0_f64; cols * tail],
         tail_abs: vec![0.0_f64; cols * tail],
     };
+    #[cfg(target_arch = "x86_64")]
     let avx = trunc_panel_avx(cols, v);
     let last_keep = (j0 + cols - 1 + v).min(n - 1);
     let last_tail = (j0 + cols - 1 + v + kd).min(n - 1);
     for i in j0..=last_tail {
         if i <= last_keep {
+            let mut built = false;
+            #[cfg(target_arch = "x86_64")]
             if avx && i >= j0 + TRUNC_PANEL && i <= j0 + v {
                 // Safety: `trunc_panel_avx` promised AVX-512F, and the row kernel
                 // uses only those operations.
                 unsafe { trunc_panel_build_avx512(lower, &mut panel, i, kd, w) }
-            } else {
+                built = true;
+            }
+            if !built {
                 trunc_panel_build_scalar(lower, &mut panel, i, kd, w, v)?;
             }
         }
@@ -1309,11 +1325,15 @@ fn fill_truncation_panel(
         // columns are still inside it, so the tail of this row is measured
         // after the kept entries have been stored.
         if kd > 0 && i > j0 + v {
+            let mut tailed = false;
+            #[cfg(target_arch = "x86_64")]
             if avx {
                 // Safety: `trunc_panel_avx` promised AVX-512F, and the row kernel
                 // uses only those operations.
                 unsafe { trunc_panel_tail_avx512(lower, &mut panel, i, n, kd, w, v) }
-            } else {
+                tailed = true;
+            }
+            if !tailed {
                 trunc_panel_tail_scalar(lower, &mut panel, i, n, kd, w, v)?;
             }
         }
@@ -1322,16 +1342,9 @@ fn fill_truncation_panel(
 }
 
 /// True when this panel can take the AVX-512 row kernels.
+#[cfg(target_arch = "x86_64")]
 fn trunc_panel_avx(cols: usize, v: usize) -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        cols == TRUNC_PANEL && v >= TRUNC_PANEL && std::is_x86_feature_detected!("avx512f")
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let _ = (cols, v);
-        false
-    }
+    cols == TRUNC_PANEL && v >= TRUNC_PANEL && std::is_x86_feature_detected!("avx512f")
 }
 
 /// One kept row of a panel, one column at a time.
@@ -2850,6 +2863,51 @@ mod tests {
         let values = super::super::exact_eigvalsh(gram.view()).expect("gram eigenvalues");
         let spectral = values.iter().copied().fold(0.0_f64, f64::max).sqrt();
         let bound = super::truncated_inverse_two_norm(&lower, n, kd, w, 12, Some(&scale))
+            .expect("the truncated pivot-weighted inverse refused a contractive band");
+        assert!(
+            bound + 1.0e-8 >= spectral,
+            "the truncated pivot-weighted inverse dropped the truncation tail, bound {bound:e} spectrum {spectral:e}"
+        );
+        // Width 8 is one eight-column panel, so this call takes the panel
+        // tail. The kept window of this bidiagonal lies below the spectrum,
+        // and an empty panel tail fails the assertion.
+        let n = 32usize;
+        let kd = 1usize;
+        let w = kd + 1;
+        let mut lower = vec![0.0_f64; n * w];
+        let scale = vec![1.0_f64; n];
+        for i in 1..n {
+            lower[i * w + 1] = -0.85;
+        }
+        let mut weighted = vec![0.0_f64; n * n];
+        for j in 0..n {
+            let mut y = vec![0.0_f64; n];
+            y[j] = 1.0;
+            for i in (j + 1)..n {
+                let mut acc = 0.0_f64;
+                for k in i.saturating_sub(kd).max(j)..i {
+                    acc += lower[i * w + (i - k)] * y[k];
+                }
+                y[i] = -acc;
+            }
+            for (i, value) in y.iter().enumerate().skip(j) {
+                weighted[i * n + j] = scale[i] * value;
+            }
+        }
+        let mut gram = Array2::<f64>::zeros((n, n));
+        for a in 0..n {
+            for b in 0..=a {
+                let mut dot = 0.0_f64;
+                for k in 0..n {
+                    dot += weighted[k * n + a] * weighted[k * n + b];
+                }
+                gram[(a, b)] = dot;
+                gram[(b, a)] = dot;
+            }
+        }
+        let values = super::super::exact_eigvalsh(gram.view()).expect("gram eigenvalues");
+        let spectral = values.iter().copied().fold(0.0_f64, f64::max).sqrt();
+        let bound = super::truncated_inverse_two_norm(&lower, n, kd, w, 8, Some(&scale))
             .expect("the truncated pivot-weighted inverse refused a contractive band");
         assert!(
             bound + 1.0e-8 >= spectral,
