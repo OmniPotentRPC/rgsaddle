@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 _Static_assert(RGSADDLE_ABI_MAJOR == 2u, "main ABI major");
-#define RGSADDLE_EXPECTED_ABI_MINOR 80u
+#define RGSADDLE_EXPECTED_ABI_MINOR 81u
 _Static_assert(RGSADDLE_ABI_MINOR == RGSADDLE_EXPECTED_ABI_MINOR, "ABI minor");
 _Static_assert(RGSADDLE_BAND_NO_MIN_MODE == (1ull << 3), "band flag bit 3");
 _Static_assert(RGSADDLE_BAND_SPLINE_REPARAM == (1ull << 4), "band flag bit 4");
@@ -1031,5 +1031,13 @@ typedef rgsaddle_status_t (*abi80_signature_rgsaddle_vineyard_fd)(
 _Static_assert(_Generic(&rgsaddle_vineyard_fd, abi80_signature_rgsaddle_vineyard_fd: 1,
                         default: 0),
                "rgsaddle_vineyard_fd signature");
+
+typedef rgsaddle_status_t (*abi81_signature_rgsaddle_band_set_hvp)(
+    RgsaddleBand *band, rgsaddle_band_hvp_fn hvp, void *user, int64_t n_dof);
+_Static_assert(_Generic(&rgsaddle_band_set_hvp, abi81_signature_rgsaddle_band_set_hvp: 1, default: 0), "rgsaddle_band_set_hvp signature");
+
+typedef rgsaddle_status_t (*abi81_signature_rgsaddle_minmode_set_hvp)(
+    RgsaddleMinMode *session, rgsaddle_minmode_hvp_fn hvp, void *user, int64_t n_dof);
+_Static_assert(_Generic(&rgsaddle_minmode_set_hvp, abi81_signature_rgsaddle_minmode_set_hvp: 1, default: 0), "rgsaddle_minmode_set_hvp signature");
 
 #endif

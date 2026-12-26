@@ -245,6 +245,8 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_atomic_mass_by_symbol=. Purpose: Look up standard atomic mass in amu by IUPAC element symbol. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_vineyard_config_default=. Purpose: Fill `out` with default Vineyard finite-difference controls (step 1e-2, central differences, positive_tol 1e-8, negative_tol 1e-4). Parameters: the declaration. Units: the caller's.
 - =rgsaddle_vineyard_fd=. Purpose: Evaluate the harmonic Vineyard prefactor from dense finite-difference Hessians on `surface` at `x_min` and `x_saddle`. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_band_set_hvp=. Purpose: Register an optional analytic Hessian vector product on a band, ABI minor 81. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_minmode_set_hvp=. Purpose: Register an optional analytic Hessian vector product on a minimum mode session, ABI minor 81. Parameters: the declaration. Units: the caller's.
 
 * Types and callbacks
 
@@ -343,6 +345,8 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_geodesic_chart_fn=. Purpose: Redundant coordinate chart for geodesic interpolation.
 - =rgsaddle_dimer_image_fn=. Purpose: Energy and gradient at one dimer image.
 - =rgsaddle_descriptor_surface_fn=. Purpose: Surface callback for Riemannian descriptor-space NEB.
+- =rgsaddle_band_hvp_fn=. Purpose: Analytic Cartesian Hessian action for one band image, ABI minor 81.
+- =rgsaddle_minmode_hvp_fn=. Purpose: Analytic Cartesian Hessian action for one minimum mode point, ABI minor 81.
 
 * Macros and enum constants
 

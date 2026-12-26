@@ -11,6 +11,12 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Added
 
+- C ABI minor 81 adds optional analytic Hessian vector products.
+  `BandSurface::hessian_vector` supplies Cartesian Hessian actions for
+  `BandRtr`. `rgsaddle_band_set_hvp` and `rgsaddle_minmode_set_hvp`
+  register those actions from C, and `Band::set_hvp` and `MinMode::set_hvp`
+  wrap them in C++.
+
 - C ABI minor 80 adds standard atomic mass lookup by atomic number or symbol
   and mass weighted finite difference Vineyard prefactors through
   `rgsaddle_atomic_mass`, `rgsaddle_atomic_mass_by_symbol`,

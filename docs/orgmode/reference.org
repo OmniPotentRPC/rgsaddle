@@ -309,11 +309,17 @@ For config minors 5 through 62 this field is read as given, so 0 disables the an
 From minor 63, 0 keeps the Rust default unless flag bit 0, =RGSADDLE_MINMODE_EXPLICIT_ROTATION_ANGLE_TOL=, is set; then 0 disables it.
 The Rust default is five degrees. With an explicit 0 (legacy minors, or minor 63 with the explicit flag) the stop is off.
 Both fields are read only from a config whose version minor is 5 or newer.
-=RGSADDLE_ABI_MINOR= is 80.
+=RGSADDLE_ABI_MINOR= is 81.
 From minor 75, =dimer_rotational_force= is the two-gradient rotational force, =dimer_trial_angle= is =0.5*atan2(0.5*norm, abs(C))=, and =dimer_modified_newton_step= is one force-Fourier angle in the caller's L-BFGS plane. A zero norm returns zero for every finite curvature, including a zero curvature. A zero in-plane force has trial angle zero for every finite curvature and is stationary when the angle tolerance is above zero. A tolerance of zero or a finite negative tolerance leaves that step non-finite. NaN and negative infinity are invalid. =DimerLbfgsPair= holds one pair and =DimerNewtonStep= holds the axis, the curvature, and the image the step evaluated. On a converged step the curvature is 0 and no image is evaluated. The C entries are =rgsaddle_dimer_rotational_force=, =rgsaddle_dimer_trial_angle=, =rgsaddle_dimer_modified_newton_step=, =rgsaddle_dimer_lbfgs_pair_t=, and =rgsaddle_dimer_image_fn=. =rgsaddle_minmode_estimate= stays the looped curvature-Fourier dimer.
 =rgsaddle_band_set_dynamic= (minor 65) sets or clears =DynamicNeb= on a band.
 =rgsaddle_dyneb_mask= (minor 65) applies that mask to a projected band.
 From minor 70, =rgsaddle_atomic_mass=, =rgsaddle_atomic_mass_by_symbol=, =rgsaddle_vineyard_config_default=, and =rgsaddle_vineyard_fd= (with =rgsaddle_vineyard_config_t= and =rgsaddle_vineyard_report_t=) expose standard atomic-mass lookup and mass-weighted finite-difference Vineyard prefactors.
+From minor 81, =rgsaddle_band_set_hvp= and =rgsaddle_minmode_set_hvp= register an analytic Hessian vector product.
+=n_dof= is =3 * n_atoms=.
+A null function clears the callback.
+Any other length returns =RGSADDLE_SHAPE= and leaves the stored callback unchanged.
+A band product is one interior image at a time.
+An ordinary image keeps the part perpendicular to the tangent, and the climbing image uses the reflected Hessian.
 From minor 24, =rgsaddle_sella_saddle_set_symmetrized_ritz= sets =SellaSaddleConfig::symmetrized_ritz= from 0 or 1.
 It returns =RGSADDLE_INVALID_PARAMETER= for any other value.
 =rgsaddle_sella_saddle_set_small_system_atom_ceiling= (minor 25) sets =SellaSaddleConfig::small_system_atom_ceiling= from 0 or 1.

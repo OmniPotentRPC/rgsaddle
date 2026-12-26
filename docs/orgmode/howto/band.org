@@ -339,6 +339,10 @@ products around its current base until the base, the climbing image or
 the force gate changes, so the step after a rejection reuses them.
 It also keeps the rejected trial, which comes back when the increment
 lies inside the smaller sphere too.
+~BandSurface::hessian_vector~ supplies those products.
+An ordinary image keeps the part perpendicular to the tangent.
+The climbing image uses the reflected Hessian, ~Hv - (t · Hv) t - (t · v) Ht~.
+Net translation is removed with rgmin's rigid translation projector when the band drops it.
 None of this changes a step of the band methods of Goswami, Gunde and
 Jonsson, Front. Chem. 14 (2026), doi:10.3389/fchem.2026.1807063, and
 Henkelman, Uberuaga and Jonsson, J. Chem. Phys. 113, 9901 (2000),

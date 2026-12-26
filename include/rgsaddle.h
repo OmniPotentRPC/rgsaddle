@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 #define RGSADDLE_ABI_MAJOR 2u
-#define RGSADDLE_ABI_MINOR 80u
+#define RGSADDLE_ABI_MINOR 81u
 
 /**
  * Band config flags bit 0. When set, each evaluation calls the surface
@@ -3197,6 +3197,37 @@ rgsaddle_status_t rgsaddle_vineyard_fd(
     const double *x_min, const double *x_saddle, const double *atom_masses,
     rgsaddle_surface_fn surface, void *user,
     rgsaddle_vineyard_report_t *report);
+
+/** Analytic Cartesian Hessian action for one band image, ABI minor 81. */
+typedef int (*rgsaddle_band_hvp_fn)(void *user, int64_t image, int64_t n_dof,
+                                    const double *position,
+                                    const double *vector, double *action);
+
+/** Analytic Cartesian Hessian action for one minimum mode point, ABI minor 81. */
+typedef int (*rgsaddle_minmode_hvp_fn)(void *user, int64_t n_dof,
+                                       const double *position,
+                                       const double *vector, double *action);
+
+/**
+ * Register an optional analytic Hessian vector product on a band, ABI minor 81.
+ * n_dof is 3 * n_atoms. NULL hvp clears the callback and restores finite
+ * differences. A NULL band returns RGSADDLE_NULL_BAND. Any other length
+ * returns RGSADDLE_SHAPE and leaves the stored callback unchanged.
+ */
+rgsaddle_status_t rgsaddle_band_set_hvp(RgsaddleBand *band,
+                                        rgsaddle_band_hvp_fn hvp, void *user,
+                                        int64_t n_dof);
+
+/**
+ * Register an optional analytic Hessian vector product on a minimum mode
+ * session, ABI minor 81. n_dof is 3 * n_atoms. NULL hvp clears the callback
+ * and restores gradient finite differences. A NULL session returns
+ * RGSADDLE_NULL_SESSION. Any other length returns RGSADDLE_SHAPE and leaves
+ * the stored callback unchanged.
+ */
+rgsaddle_status_t rgsaddle_minmode_set_hvp(RgsaddleMinMode *session,
+                                           rgsaddle_minmode_hvp_fn hvp,
+                                           void *user, int64_t n_dof);
 
 #ifdef __cplusplus
 }
