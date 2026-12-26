@@ -219,9 +219,10 @@ pub use saddle_index::{
     NEGATIVE_CURVATURE_TOL, SaddleEscape, SaddleIndex, SaddleIndexCheck, saddle_index,
 };
 pub use solid_dimer::{
-    CellMask, IndexCheck, IndexReport, JointChart, STRAIN_VOIGT, SolidDimer, SolidDimerConfig,
-    SolidDimerReport, StressCheck, VineyardIndexError, VineyardIndexReport, certify_vineyard_pair,
-    check_cauchy_stress, finite_difference_cauchy_stress, index_at, virial,
+    BerendsenIsotropic, CellMask, IndexCheck, IndexReport, JointChart, STRAIN_VOIGT, SolidDimer,
+    SolidDimerConfig, SolidDimerReport, StressCheck, VineyardIndexError, VineyardIndexReport,
+    berendsen_isotropic_scale, certify_vineyard_pair, check_cauchy_stress,
+    finite_difference_cauchy_stress, index_at, virial,
 };
 pub use solid_prefactor::{
     JointHessian, JointHessianConfig, JointVineyard, JointVineyardConfig, joint_hessian,

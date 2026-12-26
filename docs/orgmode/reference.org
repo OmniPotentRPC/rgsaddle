@@ -41,6 +41,7 @@ The table below lists the main types.
 | =VineyardIndexReport=          | The =IndexReport= of a certified =minimum= and =saddle=, returned by =certify_vineyard_pair=. The function needs each point stationary to a force tolerance, a minimum with no projected negative mode, a saddle with exactly one, none unresolved at either, and =IndexCheck::lowest= of at least two. Non-exhaustive |
 | =VineyardIndexError=           | Why a pair is not Vineyard-ready: =Evaluation=, =MinimumForce=, =SaddleForce=, =Minimum=, =Saddle=, =MinimumUnresolved= or =SaddleUnresolved=, the last four with the lowest projected spectrum. Non-exhaustive |
 | =StrainResponse=               | One hop. =barrier(ε)= is the lowest symmetry image of =ΔE0 - (P_saddle - P_minimum):ε=, or =NeedsSearch= past the validity bound. =ElasticDipole::from_stress= is =-V (σ_defect - σ_bulk)=. =refine= caches an index-1 solid dimer. =with_prefactor=, =with_variants=, =with_point_group=, =with_policy=, and =with_multipoles= attach options. =to_json= and =from_json= are the event record |
+| =berendsen_isotropic_scale=    | One isotropic Berendsen step on the hydrostatic part of the Cauchy stress. =BerendsenIsotropic= is non-exhaustive: =Default= and =with_max_strain_per_step=. The scale multiplies every cell vector and every position |
 | =npt_lattice=                  | Isotropic Langevin dynamics with a Berendsen barostat on a crystal, with the kinetic pressure in the drive. =NptConfig= is non-exhaustive: start from =Default= and chain the =with_*= setters, including =with_repeats=, =with_maximum_steps=, =with_extension_steps= and =with_block_steps=. =NptReport= carries the mean lattice parameter and pressure with blocking standard errors. =pressure_converged= is an indicative screen, not a proof. See @@rst::doc:`NPT lattice sampling <howto/npt-lattice>`@@ |
 | =ArcPath=                      | Path through ordered frames, a cubic spline over chord length, with its curvature and jerk. The PAFI estimators of rgflux sample planes along it |
 | =Hyperplane=                   | Dividing plane: a point and a unit normal toward the product in mass-weighted coordinates. =from_min_mode= seeds it from a converged dimer or Lanczos session, preferring the vector of a converged saddle-index certificate over the session mode; =packed= and =from_packed= are its =[p; ν]= layout, =from_cartesian= and =to_cartesian= convert; =orthogonal_to_mass_weighted_translations= drops rigid translations from the normal. The OH-TST estimators that move and climb it are in rgflux |
@@ -76,6 +77,18 @@ The table below lists the main types.
 | =PathInitializer=              | Initial path selector (=Linear=, =Idpp=, =Sidpp=, =SidppAlternating=, =Trics=) for =initialize_path= and =ConnectConfig::path_initializer= (=None= is =Idpp= with =IdppWeight::Interpolated=; =Some= forwards the chosen initializer to =initialize_path=). =Sidpp= calls =sidpp_path=. =SidppAlternating= calls =sidpp_alternating_inverse_distance_path= when =inverse_distance= is set and =sidpp_alternating_path= otherwise, both with an empty frozen-atom mask. =TricsStartConfig= pairs a =TricsSeed= (=Linear= or =Idpp=) with =TricsConfig= |
 | =trics_path=                   | Translation-rotation internal coordinates with splicing (TRICS). Builds per-image =TricSystem= charts (=tric_systems=) over =TricPrimitive= coordinates with =TricConfig=, scores the stability =diagnostic_matrix= (re-exported at the crate root as =tric_diagnostic_matrix=), selects overlapping =TricsSegment= intervals (=tric_segments=), inverts each segment (=interpolate_tric_segment= with =TricInversionConfig=), and splices to =TricsConfig::splice_tolerance= (=TRICS_SPLICE_TOLERANCE_ANGSTROM=), returning a =TricsReport= |
 | =connect=                      | Double-ended search. The callback returns energy and the Cartesian gradient. =evaluations= counts finite differences that decide a step or an index. The Lanczos acceptance does not build a dense Hessian |
+
+=finite_difference_cauchy_stress= is the central difference of the Cauchy stress, positive in tension.
+=berendsen_isotropic_scale= is one isotropic Berendsen step on the mean of its diagonal.
+=BerendsenIsotropic= is non-exhaustive.
+Start from =Default= and chain =with_max_strain_per_step= to cap the absolute change of the volume factor.
+The caller supplies the hydrostatic tension.
+The function does not add the kinetic pressure.
+The returned scale multiplies every cell vector and every Cartesian position.
+On a triclinic cell that includes the entries off the diagonal, and the fractional coordinates stay fixed.
+Berendsen, Postma, van Gunsteren, DiNola, and Haak, J. Chem. Phys. 81, 3684 (1984), doi:10.1063/1.448118, couple the volume to a pressure bath through the isothermal compressibility.
+The modulus is the reciprocal of that compressibility.
+It sets the rate, not the volume at which the tension vanishes.
 
 =SellaSaddleConfig= has options that follow Sella.
 Each finite-difference diagonalization runs =symm=2= products in its residual test.

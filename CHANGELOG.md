@@ -9,6 +9,18 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Added
+
+- `berendsen_isotropic_scale` is one isotropic Berendsen step on the hydrostatic
+  tension from `finite_difference_cauchy_stress`.
+  `BerendsenIsotropic` is non-exhaustive.
+  Start from `Default` and use `with_max_strain_per_step` to cap the absolute
+  change of the volume factor.
+  The caller supplies that tension, and the function does not add the kinetic
+  pressure.
+  The scale multiplies every cell vector and every Cartesian position, including
+  the entries off the diagonal of a triclinic cell.
+
 ### Changed
 
 - The C and Python stencil defaults for ART now come from `ArtNConfig`.
