@@ -39,6 +39,24 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
   On one Müller-Brown dimer in that test the default schedule took 47 steps and 123 force calls and `Guenole2020` took 35 steps and 127.
   `tests/fire_variant.rs` records those counts on rgmin 2.2.1.
 
+- `feast_symmetric` returns the eigenpairs of a real symmetric matrix, or of a symmetric pencil with positive definite `B`, whose eigenvalues lie in a closed interval.
+  It follows Polizzi's FEAST: Gauss-Legendre quadrature of the resolvent on a circle through the interval ends, one complex LU of `(z B - A)` per node reused on every loop, and a Rayleigh-Ritz step on the filtered subspace, which grows until the interval no longer fills it.
+  A shift whose band, at `1e-12` of the matrix scale, is narrow is factored as a complex band.
+  Entries outside that band stay in the remainder `E` and are enclosed with `rgsafemath_core::Interval`.
+  Two corrections put those pairs back into the banded solve.
+  They are not dropped.
+  Each returned pair in `FeastSpectrum` carries the residual of the full pencil, a Weyl radius, and an outward-rounded enclosure of its eigenvalue from `rgsafemath-core`.
+- `pencil_inertia` returns the inertia of a shifted symmetric matrix or pencil.
+  Each entry of the shift is an interval enclosure, and a pivot sign is used only when that enclosure excludes zero.
+  From order 48 the count is faer's `LBL^T` of the full midpoint.
+  The residual is the certified Ozaki product, and `gemm_exact_residual` runs when that bound does not clear the pivot gap.
+  The once-rounded residual is enclosed with `Interval::widen` and an absolute subnormal bound.
+  Each pivot sign is read from the pivot enclosure inflated by that perturbation.
+  `pencil_window_limit` grows a half width with numeric factors.
+  When the relative band of an identity shift is cheaper than a dense factor, the published count is the banded `L D L^T` once an enclosed spectral gap clears the off-band remainder.
+  Otherwise the count stays on the dense factor.
+  Published counts stay on `pencil_inertia`.
+
 ### Fixed
 
 - `index_at` stopped after at most 64 Hessian actions and could miss a soft negative mode of a large system without a word. It now goes on until the sign of every eigenvalue that decides the count is certain, with the engine of `saddle_index`.
