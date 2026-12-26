@@ -1151,13 +1151,48 @@ fn upper_nearest_sum(value: f64, gamma: f64, tiny: f64) -> Option<f64> {
     upper.is_finite().then_some(upper)
 }
 
+/// Columns solved together so one row of `L` feeds the whole panel.
+const TRUNC_PANEL: usize = 8;
+
+/// One panel of the truncated signed inverse, stored by rows.
+///
+/// Row `i` of column `j0 + c` lives at `(i - j0) * cols + c` while that
+/// entry is inside the kept band. The tail arrays are column-major and
+/// start at the first row past `j + v`.
+struct TruncPanel {
+    j0: usize,
+    cols: usize,
+    x: Vec<f64>,
+    /// Absolute products of each kept row, without the unit diagonal.
+    abs: Vec<f64>,
+    tail_mag: Vec<f64>,
+    tail_abs: Vec<f64>,
+}
+
+/// Nearest sums that the panel fold encloses once per column and per row.
+struct TruncJob<'a> {
+    n: usize,
+    kd: usize,
+    v: usize,
+    scale: Option<&'a [f64]>,
+    gamma_dot: f64,
+    gamma_col: f64,
+    tiny_col: f64,
+    x_one: &'a mut f64,
+    x_rows: &'a mut [f64],
+    r_one: &'a mut f64,
+    r_rows: &'a mut [f64],
+    a_rows: &'a mut [f64],
+}
+
 /// Upper bound on `||S L^{-1}||_2` from a truncated signed inverse `X`.
 ///
 /// `S` is the pivot scale when `scale` is given and the identity otherwise.
-/// Each column of `X` is stored contiguously. The residual `R = I - L X`
-/// keeps the truncation tail past width `v`. Its magnitudes and the
-/// absolute dots are summed in nearest rounding and enclosed once per
-/// column and once per row.
+/// Several columns are filled together, so each row of `L` is applied to
+/// the whole panel while it sits in register. Inside the kept band the
+/// residual is rounding only, and its magnitudes are enclosed from the
+/// absolute products. The truncation tail stays in the residual. Both are
+/// summed in nearest rounding and enclosed once per column and once per row.
 fn truncated_inverse_two_norm(
     lower: &[f64],
     n: usize,
@@ -1166,29 +1201,6 @@ fn truncated_inverse_two_norm(
     v: usize,
     scale: Option<&[f64]>,
 ) -> Option<f64> {
-    let xs = v + 1;
-    let mut x = vec![0.0_f64; n * xs];
-    for j in 0..n {
-        let col = &mut x[j * xs..(j + 1) * xs];
-        col[0] = 1.0;
-        let span = v.min(n - 1 - j);
-        for offset in 1..=span {
-            let i = j + offset;
-            let reach = kd.min(offset);
-            let mut sum = 0.0_f64;
-            if reach > 0 {
-                let row = &lower[i * w + 1..=i * w + reach];
-                for (ell, xk) in row.iter().zip(col[..offset].iter().rev()) {
-                    sum += ell * xk;
-                }
-            }
-            if !sum.is_finite() {
-                return None;
-            }
-            col[offset] = -sum;
-        }
-    }
-
     let gamma_dot = rgsafemath_core::gamma(2 * (kd + 2));
     let gamma_col = rgsafemath_core::gamma(2 * (v + kd + 3));
     let gamma_row = rgsafemath_core::gamma(2 * (n + 2));
@@ -1211,21 +1223,314 @@ fn truncated_inverse_two_norm(
     let mut r_one = 0.0_f64;
     let mut r_rows = vec![0.0_f64; n];
     let mut a_rows = vec![0.0_f64; n];
-    for j in 0..n {
-        let col = &x[j * xs..(j + 1) * xs];
+    let mut job = TruncJob {
+        n,
+        kd,
+        v,
+        scale,
+        gamma_dot,
+        gamma_col,
+        tiny_col,
+        x_one: &mut x_one,
+        x_rows: &mut x_rows,
+        r_one: &mut r_one,
+        r_rows: &mut r_rows,
+        a_rows: &mut a_rows,
+    };
+    let mut j0 = 0usize;
+    while j0 < n {
+        let cols = (n - j0).min(TRUNC_PANEL);
+        let panel = fill_truncation_panel(lower, n, kd, w, v, j0, cols)?;
+        fold_truncation_panel(&panel, &mut job)?;
+        j0 += cols;
+    }
+    let mut x_inf = 0.0_f64;
+    let mut r_inf = 0.0_f64;
+    for ((xrow, rrow), arow) in job
+        .x_rows
+        .iter()
+        .zip(job.r_rows.iter())
+        .zip(job.a_rows.iter())
+    {
+        x_inf = x_inf.max(upper_nearest_sum(*xrow, gamma_row, tiny_row)?);
+        r_inf = r_inf.max(residual_sum_upper(
+            *rrow, *arow, gamma_dot, gamma_row, tiny_row,
+        )?);
+    }
+    let one_gap = Interval::point(1.0)
+        .sub_interval(Interval::point(*job.r_one))
+        .lo;
+    let inf_gap = Interval::point(1.0).sub_interval(Interval::point(r_inf)).lo;
+    if one_gap.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
+        || inf_gap.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
+    {
+        return None;
+    }
+    let one = Interval::point(*job.x_one).div_scalar(one_gap).hi;
+    let inf = Interval::point(x_inf).div_scalar(inf_gap).hi;
+    let bound = sqrt_up(Interval::point(one).mul_interval(Interval::point(inf)).hi);
+    bound.is_finite().then_some(bound)
+}
+
+/// Panel of truncated columns starting at `j0`.
+fn fill_truncation_panel(
+    lower: &[f64],
+    n: usize,
+    kd: usize,
+    w: usize,
+    v: usize,
+    j0: usize,
+    cols: usize,
+) -> Option<TruncPanel> {
+    let height = (cols + v).min(n - j0);
+    let tail = kd.max(1);
+    let mut panel = TruncPanel {
+        j0,
+        cols,
+        x: vec![0.0_f64; height * cols],
+        abs: vec![0.0_f64; height * cols],
+        tail_mag: vec![0.0_f64; cols * tail],
+        tail_abs: vec![0.0_f64; cols * tail],
+    };
+    let avx = trunc_panel_avx(cols, v);
+    let last_keep = (j0 + cols - 1 + v).min(n - 1);
+    let last_tail = (j0 + cols - 1 + v + kd).min(n - 1);
+    for i in j0..=last_tail {
+        if i <= last_keep {
+            if avx && i >= j0 + TRUNC_PANEL && i <= j0 + v {
+                // Safety: `trunc_panel_avx` promised AVX-512F, and the row kernel
+                // uses only those operations.
+                unsafe { trunc_panel_build_avx512(lower, &mut panel, i, kd, w) }
+            } else {
+                trunc_panel_build_scalar(lower, &mut panel, i, kd, w, v)?;
+            }
+        }
+        // Earlier columns of the panel finish their kept band while later
+        // columns are still inside it, so the tail of this row is measured
+        // after the kept entries have been stored.
+        if kd > 0 && i > j0 + v {
+            if avx {
+                // Safety: `trunc_panel_avx` promised AVX-512F, and the row kernel
+                // uses only those operations.
+                unsafe { trunc_panel_tail_avx512(lower, &mut panel, i, n, kd, w, v) }
+            } else {
+                trunc_panel_tail_scalar(lower, &mut panel, i, n, kd, w, v)?;
+            }
+        }
+    }
+    Some(panel)
+}
+
+/// True when this panel can take the AVX-512 row kernels.
+fn trunc_panel_avx(cols: usize, v: usize) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        cols == TRUNC_PANEL && v >= TRUNC_PANEL && std::is_x86_feature_detected!("avx512f")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = (cols, v);
+        false
+    }
+}
+
+/// One kept row of a panel, one column at a time.
+fn trunc_panel_build_scalar(
+    lower: &[f64],
+    panel: &mut TruncPanel,
+    i: usize,
+    kd: usize,
+    w: usize,
+    v: usize,
+) -> Option<()> {
+    let j0 = panel.j0;
+    let cols = panel.cols;
+    for c in 0..cols {
+        let j = j0 + c;
+        if i < j || i > j + v {
+            continue;
+        }
+        let slot = (i - j0) * cols + c;
+        if i == j {
+            panel.x[slot] = 1.0;
+            panel.abs[slot] = 0.0;
+            continue;
+        }
+        let from = i.saturating_sub(kd).max(j);
+        let mut sum = 0.0_f64;
+        let mut abs_sum = 0.0_f64;
+        for k in from..i {
+            let prod = lower[i * w + (i - k)] * panel.x[(k - j0) * cols + c];
+            sum += prod;
+            abs_sum += prod.abs();
+        }
+        if !sum.is_finite() || !abs_sum.is_finite() {
+            return None;
+        }
+        panel.x[slot] = -sum;
+        panel.abs[slot] = abs_sum;
+    }
+    Some(())
+}
+
+/// One tail row of a panel, one column at a time.
+fn trunc_panel_tail_scalar(
+    lower: &[f64],
+    panel: &mut TruncPanel,
+    i: usize,
+    n: usize,
+    kd: usize,
+    w: usize,
+    v: usize,
+) -> Option<()> {
+    let j0 = panel.j0;
+    for c in 0..panel.cols {
+        let j = j0 + c;
+        let end = (j + v + kd).min(n - 1);
+        if i <= j + v || i > end {
+            continue;
+        }
+        let from = i.saturating_sub(kd).max(j);
+        let mut sum = 0.0_f64;
+        let mut abs_sum = 0.0_f64;
+        for k in from..=j + v {
+            let prod = lower[i * w + (i - k)] * panel.x[(k - j0) * panel.cols + c];
+            sum += prod;
+            abs_sum += prod.abs();
+        }
+        if !sum.is_finite() || !abs_sum.is_finite() {
+            return None;
+        }
+        let slot = c * kd + (i - (j + v) - 1);
+        panel.tail_mag[slot] = sum.abs();
+        panel.tail_abs[slot] = abs_sum;
+    }
+    Some(())
+}
+
+/// Kept row of an eight-column panel.
+///
+/// # Safety
+///
+/// The caller has detected AVX-512F, and `panel.cols` is 8.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+unsafe fn trunc_panel_build_avx512(
+    lower: &[f64],
+    panel: &mut TruncPanel,
+    i: usize,
+    kd: usize,
+    w: usize,
+) {
+    use std::arch::x86_64::{
+        _mm512_and_si512, _mm512_castpd_si512, _mm512_castsi512_pd, _mm512_fmadd_pd,
+        _mm512_loadu_pd, _mm512_set1_epi64, _mm512_set1_pd, _mm512_setzero_pd, _mm512_storeu_pd,
+        _mm512_sub_pd,
+    };
+    let cols = TRUNC_PANEL;
+    let j0 = panel.j0;
+    let mut acc = _mm512_setzero_pd();
+    let mut aacc = _mm512_setzero_pd();
+    let sign = _mm512_set1_epi64(0x7fff_ffff_ffff_ffffu64 as i64);
+    let k0 = i.saturating_sub(kd).max(j0);
+    for k in k0..i {
+        let ell = lower[i * w + (i - k)];
+        let coef = _mm512_set1_pd(ell);
+        let abs_coef = _mm512_set1_pd(ell.abs());
+        let xk = unsafe { _mm512_loadu_pd(panel.x.as_ptr().add((k - j0) * cols)) };
+        let abs_x = _mm512_castsi512_pd(_mm512_and_si512(_mm512_castpd_si512(xk), sign));
+        acc = _mm512_fmadd_pd(coef, xk, acc);
+        aacc = _mm512_fmadd_pd(abs_coef, abs_x, aacc);
+    }
+    let y = _mm512_sub_pd(_mm512_setzero_pd(), acc);
+    let r = (i - j0) * cols;
+    unsafe {
+        _mm512_storeu_pd(panel.x.as_mut_ptr().add(r), y);
+        _mm512_storeu_pd(panel.abs.as_mut_ptr().add(r), aacc);
+    }
+}
+
+/// Tail row of an eight-column panel.
+///
+/// # Safety
+///
+/// The caller has detected AVX-512F, and `panel.cols` is 8.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+unsafe fn trunc_panel_tail_avx512(
+    lower: &[f64],
+    panel: &mut TruncPanel,
+    i: usize,
+    n: usize,
+    kd: usize,
+    w: usize,
+    v: usize,
+) {
+    use std::arch::x86_64::{
+        _mm512_and_si512, _mm512_castpd_si512, _mm512_castsi512_pd, _mm512_fmadd_pd,
+        _mm512_loadu_pd, _mm512_set1_epi64, _mm512_set1_pd, _mm512_setzero_pd, _mm512_storeu_pd,
+    };
+    let cols = TRUNC_PANEL;
+    let j0 = panel.j0;
+    let mut acc = _mm512_setzero_pd();
+    let mut aacc = _mm512_setzero_pd();
+    let sign = _mm512_set1_epi64(0x7fff_ffff_ffff_ffffu64 as i64);
+    let k0 = i.saturating_sub(kd).max(j0);
+    let k1 = (j0 + cols - 1 + v).min(i - 1);
+    if k0 <= k1 {
+        for k in k0..=k1 {
+            let ell = lower[i * w + (i - k)];
+            let coef = _mm512_set1_pd(ell);
+            let abs_coef = _mm512_set1_pd(ell.abs());
+            let xk = unsafe { _mm512_loadu_pd(panel.x.as_ptr().add((k - j0) * cols)) };
+            let abs_x = _mm512_castsi512_pd(_mm512_and_si512(_mm512_castpd_si512(xk), sign));
+            acc = _mm512_fmadd_pd(coef, xk, acc);
+            aacc = _mm512_fmadd_pd(abs_coef, abs_x, aacc);
+        }
+    }
+    let mut mag = [0.0_f64; TRUNC_PANEL];
+    let mut absolute = [0.0_f64; TRUNC_PANEL];
+    let acc_abs = _mm512_castsi512_pd(_mm512_and_si512(_mm512_castpd_si512(acc), sign));
+    unsafe {
+        _mm512_storeu_pd(mag.as_mut_ptr(), acc_abs);
+        _mm512_storeu_pd(absolute.as_mut_ptr(), aacc);
+    }
+    for c in 0..cols {
+        let j = j0 + c;
+        let end = (j + v + kd).min(n - 1);
+        if i <= j + v || i > end {
+            continue;
+        }
+        let slot = c * kd + (i - (j + v) - 1);
+        panel.tail_mag[slot] = mag[c];
+        panel.tail_abs[slot] = absolute[c];
+    }
+}
+
+/// Column and row sums for one panel.
+///
+/// The kept band contributes only its absolute products. The rows past
+/// `j + v` contribute the measured truncation tail.
+fn fold_truncation_panel(panel: &TruncPanel, job: &mut TruncJob<'_>) -> Option<()> {
+    let n = job.n;
+    let kd = job.kd;
+    let v = job.v;
+    let j0 = panel.j0;
+    for j in j0..j0 + panel.cols {
+        let c = j - j0;
         let span = v.min(n - 1 - j);
         let mut c_x = 0.0_f64;
-        for (offset, value) in col[..=span].iter().enumerate() {
+        for offset in 0..=span {
             let i = j + offset;
-            let mut magnitude = value.abs();
-            if let Some(scale) = scale {
+            let mut magnitude = panel.x[(i - j0) * panel.cols + c].abs();
+            if let Some(scale) = job.scale {
                 magnitude *= scale[i];
             }
             c_x += magnitude;
-            x_rows[i] += magnitude;
+            job.x_rows[i] += magnitude;
         }
-        let c_x = upper_nearest_sum(c_x, gamma_col, tiny_col)?;
-        x_one = x_one.max(c_x);
+        let c_x = upper_nearest_sum(c_x, job.gamma_col, job.tiny_col)?;
+        *job.x_one = job.x_one.max(c_x);
 
         let mut c_r = 0.0_f64;
         let mut c_a = 0.0_f64;
@@ -1233,57 +1538,24 @@ fn truncated_inverse_two_norm(
         for i in j..=last {
             let offset = i - j;
             let from = j.max(i.saturating_sub(kd));
-            let to = i.min(j + v);
-            let lag0 = i - to;
-            let lag1 = i - from;
-            let row = &lower[i * w + lag0..=i * w + lag1];
-            let mut sum = 0.0_f64;
-            let mut abs_sum = 0.0_f64;
-            let first = if lag0 == 0 {
-                let xk = col[offset];
-                sum = xk;
-                abs_sum = xk.abs();
-                1
+            let (magnitude, absolute) = if offset <= v {
+                let kept = (i - j0) * panel.cols + c;
+                (0.0, panel.abs[kept])
+            } else if from > j + v {
+                (0.0, 0.0)
             } else {
-                0
+                let slot = c * kd.max(1) + (offset - v - 1);
+                (panel.tail_mag[slot], panel.tail_abs[slot])
             };
-            for (step, ell) in row.iter().enumerate().skip(first) {
-                let lag = lag0 + step;
-                let prod = ell * col[offset - lag];
-                sum += prod;
-                abs_sum += prod.abs();
-            }
-            if !sum.is_finite() || !abs_sum.is_finite() {
-                return None;
-            }
-            let residual = if i == j { (1.0 - sum).abs() } else { sum.abs() };
-            c_r += residual;
-            c_a += abs_sum;
-            r_rows[i] += residual;
-            a_rows[i] += abs_sum;
+            c_r += magnitude;
+            c_a += absolute;
+            job.r_rows[i] += magnitude;
+            job.a_rows[i] += absolute;
         }
-        let resid = residual_sum_upper(c_r, c_a, gamma_dot, gamma_col, tiny_col)?;
-        r_one = r_one.max(resid);
+        let resid = residual_sum_upper(c_r, c_a, job.gamma_dot, job.gamma_col, job.tiny_col)?;
+        *job.r_one = job.r_one.max(resid);
     }
-    let mut x_inf = 0.0_f64;
-    let mut r_inf = 0.0_f64;
-    for ((xrow, rrow), arow) in x_rows.iter().zip(r_rows.iter()).zip(a_rows.iter()) {
-        x_inf = x_inf.max(upper_nearest_sum(*xrow, gamma_row, tiny_row)?);
-        r_inf = r_inf.max(residual_sum_upper(
-            *rrow, *arow, gamma_dot, gamma_row, tiny_row,
-        )?);
-    }
-    let one_gap = Interval::point(1.0).sub_interval(Interval::point(r_one)).lo;
-    let inf_gap = Interval::point(1.0).sub_interval(Interval::point(r_inf)).lo;
-    if one_gap.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
-        || inf_gap.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
-    {
-        return None;
-    }
-    let one = Interval::point(x_one).div_scalar(one_gap).hi;
-    let inf = Interval::point(x_inf).div_scalar(inf_gap).hi;
-    let bound = sqrt_up(Interval::point(one).mul_interval(Interval::point(inf)).hi);
-    bound.is_finite().then_some(bound)
+    Some(())
 }
 
 /// Upper bound on a sum of residual magnitudes from nearest sums.
@@ -2531,6 +2803,53 @@ mod tests {
         let values = super::super::exact_eigvalsh(gram.view()).expect("gram eigenvalues");
         let spectral = values.iter().copied().fold(0.0_f64, f64::max).sqrt();
         let bound = super::truncated_inverse_two_norm(&lower, n, kd, w, 1, Some(&scale))
+            .expect("the truncated pivot-weighted inverse refused a contractive band");
+        assert!(
+            bound + 1.0e-8 >= spectral,
+            "the truncated pivot-weighted inverse dropped the truncation tail, bound {bound:e} spectrum {spectral:e}"
+        );
+        // A wider window crosses several eight-column panels, including the
+        // blocked interior rows.
+        let n = 40usize;
+        let kd = 5usize;
+        let w = kd + 1;
+        let mut lower = vec![0.0_f64; n * w];
+        let mut scale = vec![0.0_f64; n];
+        for i in 0..n {
+            scale[i] = 1.0 / (1.0 + 0.03 * i as f64).sqrt();
+            for lag in 1..=kd.min(i) {
+                lower[i * w + lag] = 0.15 * ((i + 2 * lag) % 5) as f64 - 0.28;
+            }
+        }
+        let mut weighted = vec![0.0_f64; n * n];
+        for j in 0..n {
+            let mut y = vec![0.0_f64; n];
+            y[j] = 1.0;
+            for i in (j + 1)..n {
+                let mut acc = 0.0_f64;
+                for k in i.saturating_sub(kd).max(j)..i {
+                    acc += lower[i * w + (i - k)] * y[k];
+                }
+                y[i] = -acc;
+            }
+            for (i, value) in y.iter().enumerate().skip(j) {
+                weighted[i * n + j] = scale[i] * value;
+            }
+        }
+        let mut gram = Array2::<f64>::zeros((n, n));
+        for a in 0..n {
+            for b in 0..=a {
+                let mut dot = 0.0_f64;
+                for k in 0..n {
+                    dot += weighted[k * n + a] * weighted[k * n + b];
+                }
+                gram[(a, b)] = dot;
+                gram[(b, a)] = dot;
+            }
+        }
+        let values = super::super::exact_eigvalsh(gram.view()).expect("gram eigenvalues");
+        let spectral = values.iter().copied().fold(0.0_f64, f64::max).sqrt();
+        let bound = super::truncated_inverse_two_norm(&lower, n, kd, w, 12, Some(&scale))
             .expect("the truncated pivot-weighted inverse refused a contractive band");
         assert!(
             bound + 1.0e-8 >= spectral,
