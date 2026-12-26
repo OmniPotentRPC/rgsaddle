@@ -134,7 +134,9 @@ pub unsafe extern "C" fn rgsaddle_kappa_dimer_force(
     } else {
         unsafe { slice::from_raw_parts(excluded, count) }
     };
-    let excluded = ArrayView2::from_shape((n_excluded as usize, n), excluded_slice).unwrap();
+    let Ok(excluded) = ArrayView2::from_shape((n_excluded as usize, n), excluded_slice) else {
+        return RGSADDLE_SHAPE;
+    };
     let cfg = KappaDimerConfig::default().with_beta(cfg.beta).with_eigen(
         EigenParams::default()
             .with_kind(kind)
@@ -161,8 +163,10 @@ pub unsafe extern "C" fn rgsaddle_kappa_dimer_force(
     );
     match result {
         Ok(out) => {
-            unsafe { slice::from_raw_parts_mut(force, n) }
-                .copy_from_slice(out.force.as_slice().unwrap());
+            let Some(src) = out.force.as_slice() else {
+                return RGSADDLE_SHAPE;
+            };
+            unsafe { slice::from_raw_parts_mut(force, n) }.copy_from_slice(src);
             unsafe {
                 *report = RgsaddleKappaReport {
                     version: RgsaddleVersion {

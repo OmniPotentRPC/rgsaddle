@@ -280,10 +280,13 @@ impl HessUpdate {
 /// 0, 1 or 2, a shape mismatch, or a singular solve returns `y` unchanged.
 pub fn symmetrize_y(s: ArrayView2<f64>, y: ArrayView2<f64>, symm: Option<i32>) -> Array2<f64> {
     let k = s.ncols();
-    if symm.is_none() || k <= 1 || s.nrows() != y.nrows() || y.ncols() != k {
+    let Some(symm) = symm else {
+        return y.to_owned();
+    };
+    if k <= 1 || s.nrows() != y.nrows() || y.ncols() != k {
         return y.to_owned();
     }
-    match symm.unwrap() {
+    match symm {
         0 => {
             let sts = s.t().dot(&s);
             let rhs = tril_skew_t(s.t().dot(&y), y.t().dot(&s));

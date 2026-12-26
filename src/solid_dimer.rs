@@ -1143,7 +1143,9 @@ impl SolidDimer {
                 stress_check: None,
             });
         }
-        let mode_slice = mode.as_slice_mut().expect("mode buffer");
+        let mode_slice = mode
+            .as_slice_mut()
+            .ok_or_else(|| SaddleError::Shape("mode buffer is not contiguous".into()))?;
         orient_frame(&mut cell, &mut positions, mode_slice)?;
         let chart = JointChart::new(
             cell,
@@ -1250,14 +1252,13 @@ impl SolidDimer {
 
     /// One minimum-mode step.
     pub fn step<S: PointSurface>(&mut self, surface: &S) -> Result<SolidDimerReport, SaddleError> {
-        if self.chart.is_none() {
+        let Some(chart) = self.chart.clone() else {
             let report = self.inner.step(surface)?;
             self.positions = self.inner.position().to_owned();
             self.stress = None;
             self.energy = None;
             return self.adjudicate(surface, report);
-        }
-        let chart = self.chart.clone().expect("joint chart");
+        };
         if let Some(check) = self.stress_check {
             let (r, h) = chart.geometry(self.inner.position())?;
             check_cauchy_stress(surface, r.view(), h, check)?;
@@ -1425,7 +1426,11 @@ impl SolidDimer {
         surface: &S,
         report: MinModeReport,
     ) -> Result<SolidDimerReport, SaddleError> {
-        let chart = self.chart.clone().expect("joint chart");
+        let Some(chart) = self.chart.clone() else {
+            return Err(SaddleError::Invalid(
+                "solid-state joint chart missing".into(),
+            ));
+        };
         let snapshot = Mutex::new(Snapshot::default());
         let adapter = JointSurface {
             surface,

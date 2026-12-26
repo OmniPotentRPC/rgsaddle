@@ -331,9 +331,11 @@ where
         }
         return Err(SaddleError::NonFinite("dimer rotation plane"));
     }
-    let direction = plane_direction(f_rot.as_slice().expect("owned force"), pairs)?;
-    let (oriented, plane) =
-        oriented_force(f_rot.as_slice().expect("owned force"), &direction, &axis)?;
+    let f_rot_slice = f_rot
+        .as_slice()
+        .ok_or_else(|| SaddleError::Shape("dimer rotational force is not contiguous".into()))?;
+    let direction = plane_direction(f_rot_slice, pairs)?;
+    let (oriented, plane) = oriented_force(f_rot_slice, &direction, &axis)?;
     // `oriented_force` substitutes a zero only for an exactly zero
     // projection. A scaled length that is still not finite is rejected
     // here, before a trial angle of zero could be reported.
@@ -415,7 +417,10 @@ where
         variance,
         basis,
     )?;
-    let f_omega = dot_slice(f_est.as_slice().expect("owned force"), &theta_est);
+    let f_est_slice = f_est
+        .as_slice()
+        .ok_or_else(|| SaddleError::Shape("dimer trial force is not contiguous".into()))?;
+    let f_omega = dot_slice(f_est_slice, &theta_est);
     let two_est = 2.0 * omega_est;
     let a1 = (f_omega - f0 * two_est.cos()) / (2.0 * two_est.sin());
     let b1 = -0.5 * f0;

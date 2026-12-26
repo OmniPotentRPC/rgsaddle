@@ -2869,7 +2869,9 @@ fn assemble_band_with(
 ) -> Result<(f64, Array1<f64>, f64, Option<Array1<f64>>), SaddleError> {
     let mut work = state.work.lock().unwrap_or_else(|e| e.into_inner());
     let mut slot = evaluate_band(state, &mut work, surface, endpoint_first, endpoint_last, x)?;
-    let eval = slot.as_ref().expect("evaluate_band leaves an evaluation");
+    let Some(eval) = slot.as_ref() else {
+        return Err(SaddleError::Invalid("band evaluation missing".into()));
+    };
     let (energies, gradients) = (&eval.energies, &eval.gradients);
     let n_images = energies.len();
     let dof = endpoint_first.len();
@@ -2950,53 +2952,48 @@ fn assemble_band_with(
             gradients,
             ci_at,
         )?;
-    } else {
-        let assemble_all = || -> Vec<Result<(), SaddleError>> {
-            use rayon::prelude::*;
-            match driving.as_mut() {
-                Some(driving) => images
+    } else if let Some(pool) = &state.pool {
+        use rayon::prelude::*;
+        let projected_slice = projected
+            .as_slice_mut()
+            .ok_or_else(|| SaddleError::Shape("projected force buffer is not contiguous".into()))?;
+        let results: Vec<Result<(), SaddleError>> = match driving.as_mut() {
+            Some(driving) => {
+                let driving_slice = driving.as_slice_mut().ok_or_else(|| {
+                    SaddleError::Shape("driving force buffer is not contiguous".into())
+                })?;
+                pool.install(|| {
+                    images
+                        .par_iter_mut()
+                        .zip(projected_slice.par_chunks_mut(dof))
+                        .zip(driving_slice.par_chunks_mut(dof))
+                        .enumerate()
+                        .map(|(index, ((work, projected), driving))| {
+                            let i = index + 1;
+                            assemble_image_force(
+                                config,
+                                state,
+                                &springs,
+                                metric_of(i),
+                                i,
+                                ci_at == Some(i),
+                                endpoint_first,
+                                endpoint_last,
+                                x,
+                                energies,
+                                gradients,
+                                work,
+                                ArrayViewMut1::from(projected),
+                                Some(ArrayViewMut1::from(driving)),
+                            )
+                        })
+                        .collect()
+                })
+            }
+            None => pool.install(|| {
+                images
                     .par_iter_mut()
-                    .zip(
-                        projected
-                            .as_slice_mut()
-                            .expect("flat force")
-                            .par_chunks_mut(dof),
-                    )
-                    .zip(
-                        driving
-                            .as_slice_mut()
-                            .expect("flat driving force")
-                            .par_chunks_mut(dof),
-                    )
-                    .enumerate()
-                    .map(|(index, ((work, projected), driving))| {
-                        let i = index + 1;
-                        assemble_image_force(
-                            config,
-                            state,
-                            &springs,
-                            metric_of(i),
-                            i,
-                            ci_at == Some(i),
-                            endpoint_first,
-                            endpoint_last,
-                            x,
-                            energies,
-                            gradients,
-                            work,
-                            ArrayViewMut1::from(projected),
-                            Some(ArrayViewMut1::from(driving)),
-                        )
-                    })
-                    .collect(),
-                None => images
-                    .par_iter_mut()
-                    .zip(
-                        projected
-                            .as_slice_mut()
-                            .expect("flat force")
-                            .par_chunks_mut(dof),
-                    )
+                    .zip(projected_slice.par_chunks_mut(dof))
                     .enumerate()
                     .map(|(index, (work, projected))| {
                         let i = index + 1;
@@ -3017,34 +3014,32 @@ fn assemble_band_with(
                             None,
                         )
                     })
-                    .collect(),
-            }
+                    .collect()
+            }),
         };
-        if let Some(pool) = &state.pool {
-            for result in pool.install(assemble_all) {
-                result?;
-            }
-        } else {
-            for (index, work) in images.iter_mut().enumerate() {
-                let i = index + 1;
-                let rows = s![index * dof..(index + 1) * dof];
-                assemble_image_force(
-                    config,
-                    state,
-                    &springs,
-                    metric_of(i),
-                    i,
-                    ci_at == Some(i),
-                    endpoint_first,
-                    endpoint_last,
-                    x,
-                    energies,
-                    gradients,
-                    work,
-                    projected.slice_mut(rows),
-                    driving.as_mut().map(|force| force.slice_mut(rows)),
-                )?;
-            }
+        for result in results {
+            result?;
+        }
+    } else {
+        for (index, work) in images.iter_mut().enumerate() {
+            let i = index + 1;
+            let rows = s![index * dof..(index + 1) * dof];
+            assemble_image_force(
+                config,
+                state,
+                &springs,
+                metric_of(i),
+                i,
+                ci_at == Some(i),
+                endpoint_first,
+                endpoint_last,
+                x,
+                energies,
+                gradients,
+                work,
+                projected.slice_mut(rows),
+                driving.as_mut().map(|force| force.slice_mut(rows)),
+            )?;
         }
     }
     let mut max_component = state.convergence_force(&projected);
@@ -3281,9 +3276,12 @@ pub(crate) fn install_fresh_fire(solver: &mut Solver, method: &Method, variant: 
     }
     match variant {
         FireVariant::Guenole2020 => {
-            solver
-                .set_fire_preset(FirePreset::Guenole2020)
-                .expect("invariant: a FIRE 2.0 solver accepts the Guenole preset");
+            if let Err(err) = solver.set_fire_preset(FirePreset::Guenole2020) {
+                debug_assert!(
+                    false,
+                    "invariant: a FIRE 2.0 solver accepts the Guenole preset: {err}"
+                );
+            }
         }
         other => solver.set_fire_variant(other),
     }
@@ -3358,8 +3356,12 @@ pub(crate) fn solver_at_adapted_step(
         && matches!(method, Method::Fire { kind, .. } if *kind == FireKind::V2)
     {
         let mut solver = build_solver(config, method, interior_dof);
-        move_guenole_current_step(&mut solver, config.time_step, dt_cur)
-            .expect("invariant: a FIRE 2.0 solver accepts the Guenole current step");
+        if let Err(err) = move_guenole_current_step(&mut solver, config.time_step, dt_cur) {
+            debug_assert!(
+                false,
+                "invariant: a FIRE 2.0 solver accepts the Guenole current step: {err}"
+            );
+        }
         solver
     } else {
         let mut stepped = config.clone();
@@ -3432,7 +3434,9 @@ impl<S: BandSurface> BandSurface for CachedBandSurface<'_, S> {
             positions.row(last),
             x.view(),
         )?;
-        let eval = slot.as_ref().expect("evaluate_band leaves an evaluation");
+        let Some(eval) = slot.as_ref() else {
+            return Err(SaddleError::Invalid("band evaluation missing".into()));
+        };
         energies.assign(&eval.energies);
         gradients.assign(&eval.gradients);
         Ok(())
@@ -3885,14 +3889,10 @@ impl BandSession {
         let n_frames = n_images - 2;
         let mut points = Vec::with_capacity(n_frames * n_atoms);
         for row in self.positions.slice(s![1..n_images - 1, ..]).outer_iter() {
-            points.extend(
-                row.as_slice()
-                    .expect("a band row is contiguous")
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .copied(),
-            );
+            let row_slice = row
+                .as_slice()
+                .ok_or_else(|| SaddleError::Shape("band row is not contiguous".into()))?;
+            points.extend(row_slice.as_chunks::<3>().0.iter().copied());
         }
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
@@ -4043,9 +4043,15 @@ impl BandSession {
                             for (k, &c) in free.iter().enumerate() {
                                 full[c] = p[k];
                             }
-                            full.into_shape_with_order((1, dof)).expect("one image")
+                            match full.into_shape_with_order((1, dof)) {
+                                Ok(geometry) => geometry,
+                                Err(_) => return Array1::from_elem(p.len(), f64::NAN),
+                            }
                         }
-                        None => p.to_shape((1, dof)).expect("one image").to_owned(),
+                        None => match p.to_shape((1, dof)) {
+                            Ok(geometry) => geometry.to_owned(),
+                            Err(_) => return Array1::from_elem(p.len(), f64::NAN),
+                        },
                     };
                     let mut energies = Array1::zeros(1);
                     let mut gradients = Array2::zeros((1, dof));
@@ -4559,8 +4565,13 @@ impl BandSession {
     fn restore_constructed_exp(&mut self) {
         match self.config.exp_precon {
             Some(precon) => {
-                self.set_exp_precon(precon)
-                    .expect("reset restores an exponential metric the session already accepted");
+                if let Err(err) = self.set_exp_precon(precon) {
+                    debug_assert!(
+                        false,
+                        "reset restores an exponential metric the session already accepted: {err}"
+                    );
+                    self.exp = None;
+                }
             }
             None => self.exp = None,
         }
@@ -4668,10 +4679,9 @@ impl BandSession {
     /// interior force the step used. `None` before the first step and
     /// after a change that dropped it.
     pub fn evaluation(&self) -> Option<BandEvaluation> {
-        let x = if self.solid.is_some() {
-            self.pack_interior()
-        } else {
-            self.interior_flat()
+        let x = match self.solid.as_ref() {
+            Some(solid) => self.pack_interior_cells(&solid.cells),
+            None => self.interior_flat(),
         };
         let expected_metric = self.expected_metric_at(x.view())?;
         if self.solid.is_none() && self.refine.converged {
@@ -5152,11 +5162,10 @@ impl BandSession {
         })
     }
 
-    fn pack_interior(&self) -> Array1<f64> {
+    fn pack_interior_cells(&self, cells: &[Cell]) -> Array1<f64> {
         let n_images = self.positions.nrows();
         let dof = self.positions.ncols();
         let seg = dof + 9;
-        let solid = self.solid.as_ref().expect("solid-state pack");
         let n = n_images - 2;
         let mut packed = Array1::zeros(n * seg);
         for i in 0..n {
@@ -5164,17 +5173,21 @@ impl BandSession {
             packed
                 .slice_mut(s![start..start + dof])
                 .assign(&self.positions.row(i + 1));
-            let cell = pack_joint(ArrayView1::from(&[] as &[f64]), solid.cells[i + 1].0);
+            let cell = pack_joint(ArrayView1::from(&[] as &[f64]), cells[i + 1].0);
             packed.slice_mut(s![start + dof..start + seg]).assign(&cell);
         }
         packed
     }
 
-    fn scatter_packed(&mut self, flat: ArrayView1<f64>) {
+    fn scatter_packed(&mut self, flat: ArrayView1<f64>) -> Result<(), SaddleError> {
         let n_images = self.positions.nrows();
         let dof = self.positions.ncols();
         let seg = dof + 9;
-        let solid = self.solid.as_mut().expect("solid-state scatter");
+        let Some(solid) = self.solid.as_mut() else {
+            return Err(SaddleError::Invalid(
+                "solid-state band state missing".into(),
+            ));
+        };
         for i in 0..n_images - 2 {
             let start = i * seg;
             self.positions
@@ -5186,6 +5199,7 @@ impl BandSession {
             }
             solid.cells[i + 1] = Cell(unpack_cell(&raw));
         }
+        Ok(())
     }
 
     fn step_solid<S: BandSurface>(&mut self, surface: &S) -> Result<BandReport, SaddleError> {
@@ -5194,14 +5208,19 @@ impl BandSession {
         let interior_dof = (n_images - 2) * (dof + 9);
         let endpoint_first = self.positions.row(0).to_owned();
         let endpoint_last = self.positions.row(n_images - 1).to_owned();
-        let (cell_first, cell_last, reference, jacobian, pressure) = {
-            let solid = self.solid.as_ref().expect("solid-state step");
+        let (cell_first, cell_last, reference, jacobian, pressure, mut x) = {
+            let Some(solid) = self.solid.as_ref() else {
+                return Err(SaddleError::Invalid(
+                    "solid-state band state missing".into(),
+                ));
+            };
             (
                 solid.cells[0],
                 solid.cells[n_images - 1],
                 solid.reference,
                 solid.jacobian,
                 solid.pressure,
+                self.pack_interior_cells(&solid.cells),
             )
         };
         let config = &self.config;
@@ -5227,7 +5246,6 @@ impl BandSession {
                 (f64::INFINITY, Array1::zeros(interior_dof))
             }
         };
-        let mut x = self.pack_interior();
         let before = x.clone();
         let stepped = crate::solver_step_dyn(&mut self.solver, interior_dof, &mut x, &eval);
         if let Some(err) = self.state.take_error() {
@@ -5238,7 +5256,7 @@ impl BandSession {
         }
         stepped.map_err(|e| SaddleError::Solver(e.to_string()))?;
         check_moved(&self.state, &before, &x, self.config.force_tol)?;
-        self.scatter_packed(x.view());
+        self.scatter_packed(x.view())?;
         self.iteration += 1;
         let at_last = self
             .state
@@ -5306,7 +5324,9 @@ impl BandSession {
             state: &self.state,
             surface,
         };
-        let rtr = self.rtr.as_mut().expect("RTR configuration");
+        let Some(rtr) = self.rtr.as_mut() else {
+            return Err(SaddleError::Invalid("RTR configuration missing".into()));
+        };
         rtr.climb = self.state.ci().is_some();
         rtr.set_force_gate(self.state.force_gate);
         let stepped = rtr.step(&self.config, &cached, &mut trial);

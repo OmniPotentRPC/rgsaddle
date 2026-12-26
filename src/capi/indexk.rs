@@ -656,8 +656,11 @@ pub unsafe extern "C" fn rgsaddle_reflect_force(
     }
     match crate::indexk::reflect_force(ArrayView1::from(force_raw), block.view()) {
         Ok(reflected) => {
+            let Some(src) = reflected.as_slice() else {
+                return RGSADDLE_SHAPE;
+            };
             let dst = unsafe { slice::from_raw_parts_mut(out, n) };
-            dst.copy_from_slice(reflected.as_slice().expect("reflected force is contiguous"));
+            dst.copy_from_slice(src);
             RGSADDLE_OK
         }
         Err(err) => status_of(&err),

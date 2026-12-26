@@ -553,18 +553,19 @@ fn eval_checked<S: BandSurface + ?Sized>(
     if n == 0 {
         return Ok(());
     }
-    let threads = match pool {
-        Some(pool) => pool.threads,
-        None => 1,
+    let Some(pool) = pool else {
+        return match ids {
+            Some(ids) => surface.eval_with_ids(ids, positions, energies, gradients),
+            None => surface.eval(positions, energies, gradients),
+        };
     };
-    let ranks = threads.min(n);
-    if ranks == 1 || pool.is_none() {
+    let ranks = pool.threads.min(n);
+    if ranks <= 1 {
         return match ids {
             Some(ids) => surface.eval_with_ids(ids, positions, energies, gradients),
             None => surface.eval(positions, energies, gradients),
         };
     }
-    let pool = pool.expect("pool");
     let mut held = match pool.blocks.lock() {
         Ok(guard) => guard,
         Err(poison) => poison.into_inner(),
@@ -1646,13 +1647,11 @@ impl AutoNeb {
         if wants_path_ends(&self.carry) {
             self.ensure_endpoint_energies(surface)?;
         }
+        let Some(&last) = window.last() else {
+            return Err(SaddleError::Shape("AutoNEB window is empty".into()));
+        };
         let climbing = climb.then_some(self.ci_settings());
-        let reuse = self
-            .open
-            .as_ref()
-            .is_some_and(|open| open.indices == window);
-        if reuse {
-            let open = self.open.as_mut().expect("open window");
+        if let Some(open) = self.open.as_mut().filter(|open| open.indices == window) {
             open.session.set_force_tol(force_tol)?;
             open.session.set_climbing(climbing);
             if let CarriedSpring::Live(kind) = &self.carry
@@ -1697,7 +1696,6 @@ impl AutoNeb {
                 .with_saddle_check(None)
                 .with_spring(spring);
             let mut session = BandSession::new(band, sub)?;
-            let last = *window.last().expect("window");
             // The fit runs inside `BandSession::new` and can move the
             // right endpoint. An energy stored for the unfitted image
             // does not belong to that fitted geometry, so it is not
@@ -1733,7 +1731,9 @@ impl AutoNeb {
             window: &window,
         };
         let (report, rows, relaxed, evaluation, steps) = {
-            let open = self.open.as_mut().expect("open window");
+            let Some(open) = self.open.as_mut() else {
+                return Err(SaddleError::Invalid("AutoNEB open window missing".into()));
+            };
             let mut taken = 0usize;
             let mut steps = Vec::new();
             trace.step.store(1, Ordering::Relaxed);
@@ -1796,7 +1796,6 @@ impl AutoNeb {
                 self.energies[index] = None;
             }
             if store_fitted_end {
-                let last = *window.last().expect("window");
                 self.energies[last] = None;
             }
         }

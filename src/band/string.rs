@@ -321,7 +321,9 @@ fn assemble_string_with(
 ) -> Result<(f64, Array1<f64>, Array1<f64>, Option<usize>), SaddleError> {
     let mut work = lock_guard(&state.work);
     let slot = evaluate_band(state, &mut work, surface, endpoint_first, endpoint_last, x)?;
-    let eval = slot.as_ref().expect("evaluate_band leaves an evaluation");
+    let Some(eval) = slot.as_ref() else {
+        return Err(SaddleError::Invalid("band evaluation missing".into()));
+    };
     let (energies, gradients) = (&eval.energies, &eval.gradients);
     let n_images = energies.len();
     let dof = endpoint_first.len();
