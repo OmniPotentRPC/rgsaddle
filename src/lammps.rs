@@ -495,12 +495,15 @@ impl HyperplaneSampler for LammpsHyperplaneSampler {
             },
             _pad: 0,
         };
-        engine.initialize(
-            &force_input,
-            plane.point().as_slice().expect("hyperplane is contiguous"),
-            plane.normal().as_slice().expect("hyperplane is contiguous"),
-            &md_config,
-        )?;
+        let point = plane.point();
+        let point = point
+            .as_slice()
+            .ok_or_else(|| SaddleError::Shape("hyperplane point is not contiguous".into()))?;
+        let normal = plane.normal();
+        let normal = normal
+            .as_slice()
+            .ok_or_else(|| SaddleError::Shape("hyperplane normal is not contiguous".into()))?;
+        engine.initialize(&force_input, point, normal, &md_config)?;
         if let Some(region) = &budget.region {
             let boundaries = region.planar_boundaries().ok_or_else(|| {
                 SaddleError::Invalid(

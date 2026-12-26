@@ -321,7 +321,9 @@ pub unsafe extern "C" fn rgsaddle_saddle_index(
     let read = |p: *const f64| {
         (!p.is_null()).then(|| Array1::from(unsafe { slice::from_raw_parts(p, dof) }.to_vec()))
     };
-    let x = read(position).expect("non-null position");
+    let Some(x) = read(position) else {
+        return RGSADDLE_SHAPE;
+    };
     let g = read(gradient);
     let m = read(mode);
     let mask = if fixed.is_null() {

@@ -47,9 +47,12 @@ pub fn afir_force(
     fragment_b: &[usize],
     alpha: f64,
 ) -> Vec<[f64; 3]> {
-    try_afir_force(positions, fragment_a, fragment_b, alpha).expect(
-        "AFIR requires finite positions, distinct fragment centers and disjoint nonempty fragments",
-    )
+    match try_afir_force(positions, fragment_a, fragment_b, alpha) {
+        Ok(force) => force,
+        Err(err) => panic!(
+            "AFIR requires finite positions, distinct fragment centers and disjoint nonempty fragments: {err}"
+        ),
+    }
 }
 
 /// Checked artificial force with explicit shape and numerical errors.
