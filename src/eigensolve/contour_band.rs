@@ -1343,7 +1343,8 @@ fn fill_truncation_panel(
     Some(panel)
 }
 
-/// Test switch that sends every panel through the scalar kernels.
+// Test switch that sends every panel through the scalar kernels.
+// A doc comment here is unused: `thread_local!` does not pass it to rustdoc.
 #[cfg(test)]
 thread_local! {
     static FORCE_SCALAR_PANEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
