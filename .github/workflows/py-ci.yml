@@ -54,6 +54,7 @@ jobs:
         env:
           CIBW_ARCHS: x86_64
           CIBW_BUILD: cp312-manylinux_x86_64
+          CIBW_TEST_SOURCES: tests/python bench
       - name: Audit the stable ABI
         run: |
           set -euo pipefail
