@@ -241,6 +241,10 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_descriptor_band_positions=. Purpose: Copy current band positions (`n_images * 3 * n_atoms`) out of `band`. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_descriptor_band_energies=. Purpose: Copy most recent band energies (`n_images`) out of `band`. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_descriptor_band_free=. Purpose: Destroy a descriptor-space NEB handle (`NULL` is a safe no-op). Parameters: the declaration. Units: the caller's.
+- =rgsaddle_atomic_mass=. Purpose: Look up standard atomic mass in amu by atomic number `z` in [1, 118]. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_atomic_mass_by_symbol=. Purpose: Look up standard atomic mass in amu by IUPAC element symbol. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_vineyard_config_default=. Purpose: Fill `out` with default Vineyard finite-difference controls (step 1e-2, central differences, positive_tol 1e-8, negative_tol 1e-4). Parameters: the declaration. Units: the caller's.
+- =rgsaddle_vineyard_fd=. Purpose: Evaluate the harmonic Vineyard prefactor from dense finite-difference Hessians on `surface` at `x_min` and `x_saddle`. Parameters: the declaration. Units: the caller's.
 
 * Types and callbacks
 
@@ -326,6 +330,8 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_refine_method_t=. Purpose: Refine stepper of rgsaddle_band_set_refine, ABI minor 60.
 - =rgsaddle_geodesic_config_t=. Purpose: Geodesic interpolation controls.
 - =rgsaddle_dimer_lbfgs_pair_t=. Purpose: One L-BFGS pair for rgsaddle_dimer_modified_newton_step.
+- =rgsaddle_vineyard_config_t=. Purpose: Destroy a descriptor-space NEB handle (`NULL` is a safe no-op).
+- =rgsaddle_vineyard_report_t=. Purpose: Mass-weighted Vineyard prefactor summary report.
 - =rgsaddle_hyperplane_emit_fn=. Purpose: Callback typedef in include/rgsaddle.h.
 - =rgsaddle_sample_hyperplane_fn=. Purpose: Callback typedef in include/rgsaddle.h.
 - =rgsaddle_surface_fn=. Purpose: Callback typedef in include/rgsaddle.h.

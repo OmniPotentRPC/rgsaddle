@@ -11,6 +11,15 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Added
 
+- C ABI minor 80 adds standard atomic mass lookup by atomic number or symbol
+  and mass weighted finite difference Vineyard prefactors through
+  `rgsaddle_atomic_mass`, `rgsaddle_atomic_mass_by_symbol`,
+  `rgsaddle_vineyard_config_default`, and `rgsaddle_vineyard_fd`.
+  `hessian_free` supplies matrix-free Hessian actions, Lanczos lowest modes
+  and stochastic Lanczos log-determinant ratios.
+  `vineyard_prefactor_weighted` requires exactly one more positive mode at
+  the minimum than at the saddle.
+
 - `berendsen_isotropic_scale` is one isotropic Berendsen step on the hydrostatic
   tension from `finite_difference_cauchy_stress`.
   `BerendsenIsotropic` is non-exhaustive.

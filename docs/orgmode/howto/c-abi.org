@@ -2,7 +2,7 @@
 #+OPTIONS: toc:nil num:nil
 
 ~include/rgsaddle.h~ declares the C application binary interface (ABI), major 2,
-minor 79.
+minor 80.
 It preserves the main band, minimum-mode and index-1 layouts and adds intrinsic
 reaction coordinate (IRC), Sella, constraint and geometry controls.
 Include this header rather than duplicating its structures.
@@ -295,3 +295,9 @@ unwritten.
 A null band returns ~RGSADDLE_NULL_BAND~, a null minimum-mode session returns
 ~RGSADDLE_NULL_SESSION~, and a null output returns ~RGSADDLE_NULL_REPORT~.
 No structure gained a field.
+
+ABI minor 80 adds ~rgsaddle_atomic_mass~, ~rgsaddle_atomic_mass_by_symbol~,
+~rgsaddle_vineyard_config_default~ and ~rgsaddle_vineyard_fd~.
+The last call evaluates the mass-weighted Vineyard prefactor from dense
+finite-difference Hessians at a minimum and a saddle.
+
