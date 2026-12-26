@@ -67,10 +67,15 @@ test-sources = ["tests/python", "bench"]
 [tool.cibuildwheel.linux]
 before-all = """
 yum install -y git || dnf install -y git
+# manylinux_2_28 ships a curl that does not know --retry-all-errors.
+retry_all=
+if curl --retry-all-errors --version >/dev/null 2>&1; then
+  retry_all=--retry-all-errors
+fi
 install_rustup() {
   attempt=1
   while [ "$attempt" -le 5 ]; do
-    if curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 https://sh.rustup.rs -o "$HOME/rustup-init.sh" \
+    if curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-delay 5 ${retry_all} --connect-timeout 30 https://sh.rustup.rs -o "$HOME/rustup-init.sh" \
       && RUSTUP_MAX_RETRIES=10 sh "$HOME/rustup-init.sh" -y --default-toolchain stable --profile minimal; then
       return 0
     fi

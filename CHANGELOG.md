@@ -66,6 +66,10 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Developer
 
+- The Linux wheel builds install rustup on `manylinux_2_28`, whose curl does not
+  know `--retry-all-errors`.
+- The ThreadSanitizer runs leave pytest's faulthandler dump off, so that dump is
+  not reported as a data race in CPython.
 - The Linux wheel smoke job sets up a host Python before it audits the stable ABI, so `python -m pip install abi3audit` finds an interpreter.
 - The wheel builds retry the rustup install when a download from the Rust distribution server times out.
 - The ASE and wheel test runs allow 600 seconds for each test.
