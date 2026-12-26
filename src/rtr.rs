@@ -157,16 +157,26 @@ fn band_forces_with_gate<S: BandSurface + ?Sized>(
     let is_string = config.string.is_some();
     let springs = config.spring.at_band(energies.view(), gradients.view());
     if config.tangent == TangentKind::Spline {
-        return spline_makri_forces(
+        // Makri, Ortner, and Kermode spline force: perpendicular true force
+        // plus `0.5 (k_prev + k_next) / n_images^2 * (X'' · t) t`, with `t`
+        // the unit spline tangent. A climbing image reflects the true force
+        // and drops the spring, as ASE does.
+        let (tangents, force) = spline_interior_forces(
             config,
             positions,
-            energies,
-            gradients,
+            energies.view(),
+            gradients.view(),
             springs.as_ref(),
             ci,
-            force_gate,
             links,
-        );
+        )?;
+        let max_force = force_gate.value(force.view());
+        return Ok(BandForces {
+            energies,
+            tangents,
+            force,
+            max_force,
+        });
     }
     let mut tangents = Array2::zeros((n_images - 2, dof));
     let mut force = Array1::zeros((n_images - 2) * dof);
@@ -262,41 +272,9 @@ fn band_forces_with_gate<S: BandSurface + ?Sized>(
     })
 }
 
-/// Makri, Ortner, and Kermode spline force: perpendicular true force plus
-/// `0.5 (k_prev + k_next) / n_images^2 * (X'' · t) t`, with `t` the unit
-/// spline tangent. A climbing image reflects the true force and drops the
-/// spring, as ASE does. [`crate::BandSession`] calls
-/// [`spline_interior_forces`] for the same interior force.
-fn spline_makri_forces(
-    config: &BandConfig,
-    positions: ArrayView2<f64>,
-    energies: Array1<f64>,
-    gradients: Array2<f64>,
-    spring: &SpringKind,
-    ci: Option<usize>,
-    force_gate: ForceGate,
-    links: Option<&crate::band::LinkShifts>,
-) -> Result<BandForces, SaddleError> {
-    let (tangents, force) = spline_interior_forces(
-        config,
-        positions,
-        energies.view(),
-        gradients.view(),
-        spring,
-        ci,
-        links,
-    )?;
-    let max_force = force_gate.value(force.view());
-    Ok(BandForces {
-        energies,
-        tangents,
-        force,
-        max_force,
-    })
-}
-
-/// Interior rows of [`spline_makri_forces`]: unit tangents, then the
-/// Makri force, both for images `1..n-1`.
+/// Interior rows of the Makri, Ortner, and Kermode spline force: unit
+/// tangents, then the Makri force, both for images `1..n-1`.
+/// [`crate::BandSession`] calls this for the same interior force.
 pub(crate) fn spline_interior_forces(
     config: &BandConfig,
     positions: ArrayView2<f64>,
@@ -652,17 +630,20 @@ fn project_out_translation(
     workspace: &mut RigidWorkspace,
     position: &[f64],
     vector: &mut Array1<f64>,
-) {
+) -> Result<(), SaddleError> {
     let atoms = vector.len() / 3;
     if atoms < 2 || vector.len() != 3 * atoms || position.len() != vector.len() {
-        return;
+        return Ok(());
     }
     let mut raw = vector.to_vec();
     let request = RigidRequest::cartesian(position, RigidMode::Translation);
-    workspace.project(&mut raw, &request);
+    workspace
+        .project(&mut raw, &request)
+        .map_err(|e| SaddleError::Invalid(e.to_string()))?;
     for (slot, value) in vector.iter_mut().zip(raw) {
         *slot = value;
     }
+    Ok(())
 }
 
 /// Symmetric reflected Hessian on the climbing image:
@@ -738,7 +719,7 @@ fn assemble_analytic_product(
         zero_fixed(fixed, &mut segment);
         if remove_translation {
             let position = parts.base.row(image + 1).to_vec();
-            project_out_translation(workspace, &position, &mut segment);
+            project_out_translation(workspace, &position, &mut segment)?;
         }
         out.slice_mut(s![image * dof..(image + 1) * dof])
             .assign(&segment);
@@ -1279,7 +1260,8 @@ mod tests {
         let mut projected = mean_free.clone();
         crate::band::remove_net_translation(&mut mean_free);
         let mut workspace = RigidWorkspace::new();
-        project_out_translation(&mut workspace, &position, &mut projected);
+        project_out_translation(&mut workspace, &position, &mut projected)
+            .expect("translation projection");
         let gap = mean_free
             .iter()
             .zip(projected.iter())
