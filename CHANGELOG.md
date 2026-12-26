@@ -58,6 +58,9 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
   A clear first-order saddle takes as many products as before.
   On the slab of `tests/band_fixed_atoms.rs`, which has soft modes, the check of the index-3 point takes 76 to 83 gradients in place of 62 to 71, and that of the index-1 saddle 72 to 80 in place of 71 to 76.
   `edge` drops the small turns of a nearly straight structure from the count when a bend of it is a turn as well.
+- The crate builds with the `lammps` feature again.
+  The LAMMPS hyperplane sampler keeps the plane's point and normal views alive
+  while the sampler starts.
 - The wheel tests include the benchmark harness in their test sources.
 - The SIGINT tests install Python's default interrupt handler while they run. A background shell leaves SIGINT ignored, and those tests then missed the interrupt.
 
