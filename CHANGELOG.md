@@ -7,16 +7,57 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 <!-- towncrier release notes start -->
 
-## [3.3.0] - 2026-12-25
+## [3.3.0] - 2026-12-26
 
 ### Added
 
-- Band and minimum-mode FIRE sessions take `FireVariant`. `FireVariant::Rgmin` stays the default and keeps the positions of a session that leaves the field unset. `FireVariant::Guenole2020` selects FIRE 2.0 of Guénolé et al., Comput. Mater. Sci. 175, 109584 (2020), <doi:10.1016/j.commatsci.2020.109584>, and needs the FIRE 2.0 stepper. It installs `FirePreset::Guenole2020` from rgmin 2.2.1. That preset follows algorithm 2. On a non-positive power that stepper moves half a step back and evaluates the force again at the corrected point before the Euler kick. Each such step costs one more force evaluation. The initial delay holds the time step for 20 steps, where algorithm 2 holds it for 19, because 19 would also move the delay before the step grows. The default schedule keeps the ceiling of 2.5 times the opening step that rgmin 2.2.1 installs, which is not a value Bitzek, Koskinen, Gähler, Moseler, and Gumbsch publish. A band on the trust-region stepper takes no schedule other than `FireVariant::Rgmin`. An index-k search with `k > 1` reads `MinModeConfig::fire_variant`. `FireVariant::Rgmin` still opens that search at timestep 1. Any other schedule opens it at `MinModeConfig::time_step`. That step has to be finite and positive. Otherwise `IndexKSession::new` returns `SaddleError::Invalid`. The message is `FIRE time step must be finite and positive`. No session is built. The C codes are `RGSADDLE_FIRE_RGMIN` and `RGSADDLE_FIRE_GUENOLE2020` (ABI minor 79). Python `Band` and `MinMode` take `fire_variant` (`rgmin` or `guenole2020`). `MinMode` also takes `method` (`lbfgs` by default, or `fire`). Only `fire` applies `fire_variant`. On the double-well band in `tests/fire_variant.rs` (9 images, force tolerance 1e-3, maximum move 0.1, climbing always on, saddle check off, refinement off) the default schedule took 43 steps and 352 image rows and `Guenole2020` took 32 steps and 380 rows. The same band with the default min-mode refinement left on, the saddle check off, and climbing left at `CiConfig::after(0.5)` took 8 steps and 34 rows on both schedules, and the images still differed. The same band with that min-mode refinement left on, the saddle check off, and climbing set to `CiConfig::always()`, took 5 steps and 25 rows on both schedules, and the images still differed. On the 11-image Müller-Brown climbing band in that test (climbing `CiConfig::always()`, force tolerance 1e-3, maximum move 0.05, saddle check off, refinement off) the default schedule converged in 1732 steps and 17084 rows, and `Guenole2020` converged in 4265 steps and 53480 rows. On one Müller-Brown dimer in that test the default schedule took 47 steps and 123 force calls and `Guenole2020` took 35 steps and 127. `tests/fire_variant.rs` records those counts on rgmin 2.2.1.
+- Band and minimum-mode FIRE sessions take `FireVariant`.
+  `FireVariant::Rgmin` stays the default and keeps the positions of a session that leaves the field unset.
+  `FireVariant::Guenole2020` selects FIRE 2.0 of Guénolé et al., Comput. Mater. Sci. 175, 109584 (2020), <doi:10.1016/j.commatsci.2020.109584>, and needs the FIRE 2.0 stepper.
+  It installs `FirePreset::Guenole2020` from rgmin 2.2.1.
+  That preset follows algorithm 2.
+  On a non-positive power that stepper moves half a step back and evaluates the force again at the corrected point before the Euler kick.
+  Each such step costs one more force evaluation.
+  The initial delay holds the time step for 20 steps, where algorithm 2 holds it for 19, because 19 would also move the delay before the step grows.
+  The default schedule keeps the ceiling of 2.5 times the opening step that rgmin 2.2.1 installs, which is not a value Bitzek, Koskinen, Gähler, Moseler, and Gumbsch publish.
+  A band on the trust-region stepper takes no schedule other than `FireVariant::Rgmin`.
+  An index-k search with `k > 1` reads `MinModeConfig::fire_variant`.
+  `FireVariant::Rgmin` still opens that search at timestep 1.
+  Any other schedule opens it at `MinModeConfig::time_step`.
+  That step has to be finite and positive.
+  Otherwise `IndexKSession::new` returns `SaddleError::Invalid`.
+  The message is `FIRE time step must be finite and positive`.
+  No session is built.
+  The C codes are `RGSADDLE_FIRE_RGMIN` and `RGSADDLE_FIRE_GUENOLE2020` (ABI minor 79).
+  Python `Band` and `MinMode` take `fire_variant` (`rgmin` or `guenole2020`).
+  `MinMode` also takes `method` (`lbfgs` by default, or `fire`).
+  Only `fire` applies `fire_variant`.
+  On the double-well band in `tests/fire_variant.rs` (9 images, force tolerance 1e-3, maximum move 0.1, climbing always on, saddle check off, refinement off) the default schedule took 43 steps and 352 image rows and `Guenole2020` took 32 steps and 380 rows.
+  The same band with the default min-mode refinement left on, the saddle check off, and climbing left at `CiConfig::after(0.5)` took 8 steps and 34 rows on both schedules, and the images still differed.
+  The same band with that min-mode refinement left on, the saddle check off, and climbing set to `CiConfig::always()`, took 5 steps and 25 rows on both schedules, and the images still differed.
+  On the 11-image Müller-Brown climbing band in that test (climbing `CiConfig::always()`, force tolerance 1e-3, maximum move 0.05, saddle check off, refinement off) the default schedule converged in 1732 steps and 17084 rows, and `Guenole2020` converged in 4265 steps and 53480 rows.
+  On one Müller-Brown dimer in that test the default schedule took 47 steps and 123 force calls and `Guenole2020` took 35 steps and 127.
+  `tests/fire_variant.rs` records those counts on rgmin 2.2.1.
 
 ### Fixed
 
-- `index_at` stopped after at most 64 Hessian actions and could miss a soft negative mode of a large system without a word. It now goes on until the sign of every eigenvalue that decides the count is certain, with the engine of `saddle_index`. On a quadratic surface of 480 coordinates with the eigenvalues -3 and -0.05 and the rest from 0.1 to 60, it gave index 1 and now gives 2. `IndexCheck::max_actions` (`with_max_actions`, 400) limits the search. `IndexReport::unresolved` counts the modes that it leaves on neither side of the cutoff, `IndexReport::residuals` has the residual of each eigenvalue, and `is_first_order` needs `unresolved` to be zero. `certify_vineyard_pair` refuses such a point with `VineyardIndexError::MinimumUnresolved` or `SaddleUnresolved`, and `SolidDimer` sets `rejected` and `SolidDimerReport::unresolved_modes`. Coordinates of fixed atoms whose gradient a surface zeroes no longer add negative modes that do not exist. For that the check reads the gradient at the point, one more evaluation. A clear saddle takes 64 to 76 actions in up to 480 coordinates, in place of 64.
-- `saddle_index` and the saddle check of the bands and the minimum-mode sessions could set `converged` on an index that missed a soft or a repeated negative mode. They now go on until the count is certain, up to a chance of 1 in 100. A curvature that decides the count is refined until its residual cannot carry it across `-negative_tol`. The search also bounds, from the residuals it has, how little a mode it has not seen can overlap the start vectors, and goes on until fewer than 1 in 100 draws of them would hide one. A negative curvature found as often as the start vectors can show it gets one more start vector. `converged` is false when `max_actions` runs out before that, and the index is then a lower bound. Of 100 seeds on 111 coordinates with the eigenvalue -1 three times and no mode given, all gave index 2 with `converged` set, and 1 does now. On a 36 by 36 Hessian with the eigenvalues -3 and -0.005, six zeros and 28 positive ones, 5 of 100 seeds gave index 1 with `converged` set, and none does now, for 32 products as before. A clear first-order saddle takes as many products as before. On the slab of `tests/band_fixed_atoms.rs`, which has soft modes, the check of the index-3 point takes 76 to 83 gradients in place of 62 to 71, and that of the index-1 saddle 72 to 80 in place of 71 to 76. `edge` drops the small turns of a nearly straight structure from the count when a bend of it is a turn as well.
+- `index_at` stopped after at most 64 Hessian actions and could miss a soft negative mode of a large system without a word. It now goes on until the sign of every eigenvalue that decides the count is certain, with the engine of `saddle_index`.
+  On a quadratic surface of 480 coordinates with the eigenvalues -3 and -0.05 and the rest from 0.1 to 60, it gave index 1 and now gives 2.
+  `IndexCheck::max_actions` (`with_max_actions`, 400) limits the search. `IndexReport::unresolved` counts the modes that it leaves on neither side of the cutoff, `IndexReport::residuals` has the residual of each eigenvalue, and `is_first_order` needs `unresolved` to be zero.
+  `certify_vineyard_pair` refuses such a point with `VineyardIndexError::MinimumUnresolved` or `SaddleUnresolved`, and `SolidDimer` sets `rejected` and `SolidDimerReport::unresolved_modes`.
+  Coordinates of fixed atoms whose gradient a surface zeroes no longer add negative modes that do not exist. For that the check reads the gradient at the point, one more evaluation.
+  A clear saddle takes 64 to 76 actions in up to 480 coordinates, in place of 64.
+- `saddle_index` and the saddle check of the bands and the minimum-mode sessions could set `converged` on an index that missed a soft or a repeated negative mode.
+  They now go on until the count is certain, up to a chance of 1 in 100.
+  A curvature that decides the count is refined until its residual cannot carry it across `-negative_tol`.
+  The search also bounds, from the residuals it has, how little a mode it has not seen can overlap the start vectors, and goes on until fewer than 1 in 100 draws of them would hide one.
+  A negative curvature found as often as the start vectors can show it gets one more start vector.
+  `converged` is false when `max_actions` runs out before that, and the index is then a lower bound.
+  Of 100 seeds on 111 coordinates with the eigenvalue -1 three times and no mode given, all gave index 2 with `converged` set, and 1 does now.
+  On a 36 by 36 Hessian with the eigenvalues -3 and -0.005, six zeros and 28 positive ones, 5 of 100 seeds gave index 1 with `converged` set, and none does now, for 32 products as before.
+  A clear first-order saddle takes as many products as before.
+  On the slab of `tests/band_fixed_atoms.rs`, which has soft modes, the check of the index-3 point takes 76 to 83 gradients in place of 62 to 71, and that of the index-1 saddle 72 to 80 in place of 71 to 76.
+  `edge` drops the small turns of a nearly straight structure from the count when a bend of it is a turn as well.
 - The wheel tests include the benchmark harness in their test sources.
 - The SIGINT tests install Python's default interrupt handler while they run. A background shell leaves SIGINT ignored, and those tests then missed the interrupt.
 
