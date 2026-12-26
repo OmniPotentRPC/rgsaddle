@@ -80,6 +80,7 @@ From minor 41 a Lanczos session reads the window too: a step's estimate stops on
 
 ABI minor 43 adds the opt-in ART nouveau controls.
 ~rgsaddle_artn_config_default~ initializes an ~rgsaddle_artn_config_t~ with the published defaults, and ~rgsaddle_minmode_set_artn~ enables those controls on a Lanczos session.
+~rgsaddle_stencil_config_new~ initializes ~RGSADDLE_STENCIL_KEY_ART_THRESHOLD~ to -0.01 and ~RGSADDLE_STENCIL_KEY_ART_PUSH~ to 3, matching ~rgsaddle_artn_config_default~.
 A NULL config disables the protocol.
 The setter rejects a dimer, nonzero reserved flags, negative counts and invalid floating-point controls without changing the session.
 Enabling or disabling restarts search history at the current position and mode; creating and stepping a session without this call is unchanged.

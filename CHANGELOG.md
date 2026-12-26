@@ -7,6 +7,14 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 <!-- towncrier release notes start -->
 
+## [Unreleased]
+
+### Changed
+
+- The C and Python stencil defaults for ART now come from `ArtNConfig`.
+  `RGSADDLE_STENCIL_KEY_ART_THRESHOLD` and `art_threshold` default to `-0.01`,
+  and `RGSADDLE_STENCIL_KEY_ART_PUSH` and `art_push` default to `3`.
+
 ## [3.3.0] - 2026-12-26
 
 ### Added

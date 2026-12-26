@@ -2178,6 +2178,9 @@ rgsaddle_status_t rgsaddle_dyneb_mask(int64_t n_images, int64_t n_atoms,
  * (kept for compatibility); use rgsaddle_band_create for bands.
  * These symbols are additive: opaque handles and
  * rgsaddle_stencil_report_t.struct_size carry layout without RGSADDLE_ABI_MINOR.
+ * RGSADDLE_STENCIL_KEY_ART_THRESHOLD defaults to -0.01 and
+ * RGSADDLE_STENCIL_KEY_ART_PUSH defaults to 3, matching
+ * rgsaddle_artn_config_default.
  */
 typedef struct rgsaddle_stencil_config rgsaddle_stencil_config_t;
 typedef struct rgsaddle_stencil rgsaddle_stencil_t;
@@ -2235,6 +2238,10 @@ typedef struct {
  */
 const char *rgsaddle_last_error(void);
 
+/**
+ * Allocate a point-stencil configuration with the Stencil::point defaults;
+ * RGSADDLE_STENCIL_KEY_ART_PUSH is 3 (rgsaddle_artn_config_default).
+ */
 rgsaddle_stencil_config_t *rgsaddle_stencil_config_new(int32_t preset);
 rgsaddle_status_t rgsaddle_stencil_config_set_f64(rgsaddle_stencil_config_t *config,
                                                   int32_t key, double value);
