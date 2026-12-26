@@ -225,3 +225,16 @@ table.docutils {
     scroll-behavior: auto;
   }
 }
+
+.seat-bar {
+  font: 0.82rem/1.4 system-ui, sans-serif;
+  letter-spacing: 0.04em;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid #2a2824;
+  margin: 0 0 0.6rem;
+  color: #b9b3a6;
+}
+.seat-bar a {
+  color: #e6a23c;
+  text-decoration: none;
+}

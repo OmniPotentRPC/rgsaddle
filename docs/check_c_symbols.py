@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when any public Rust, C ABI, or Python item is missing from docs/orgmode, or when C symbols or llms.txt are stale."""
+"""Fail when any public Rust, C ABI, or Python item is missing from docs/orgmode, or when C symbols are stale."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "docs"))
 
 import render_c_symbols  # noqa: E402
-import render_llms  # noqa: E402
 
 RUST_TOKEN_RE = re.compile(
     r"//[^\n]*|"
@@ -295,14 +294,11 @@ def main() -> int:
         )
         return 1
 
-    if render_llms.main_check_only() != 0:
-        return 1
-
     print(
         f"c symbols ok ({len(all_c)}: {len(pairs)} functions, {len(types)} types, {len(constants)} constants); "
         f"rust items ok ({len(pub_mods)} mods, {len(pub_types)} types, {len(pub_fns)} fns, "
         f"{len(pub_consts)} consts, {len(cfg_fields)} config builders); "
-        f"python bindings ok ({len(py_items)}); llms.txt ok"
+        f"python bindings ok ({len(py_items)})"
     )
     return 0
 

@@ -2007,6 +2007,15 @@ struct SaddleTrack {
 
 /// Solver used by the min-mode translation. `istep` is FIRE's opening
 /// timestep and is unused by L-BFGS. An empty L-BFGS memory with the
+fn mode_turn_rad(a: &Array1<f64>, b: &Array1<f64>) -> f64 {
+    let a = a.as_standard_layout();
+    let b = b.as_standard_layout();
+    match (a.as_slice(), b.as_slice()) {
+        (Some(a), Some(b)) => rgsafemath_core::acute_angle_rad(a, b),
+        _ => f64::NAN,
+    }
+}
+
 /// NEB guards on still scales by 0.01; the curvature seed bypasses that
 /// one step instead of changing the guard.
 pub(crate) fn build_solver(
@@ -2567,10 +2576,7 @@ impl MinModeSession {
         let mode = checked_mode(mode)?;
         // The solver's cached force at this point was inverted along the
         // old mode; a turn past the Householder cone also retires the pairs.
-        let turned = rgsafemath_core::acute_angle_rad(
-            self.mode.as_slice().unwrap(),
-            mode.as_slice().unwrap(),
-        );
+        let turned = mode_turn_rad(&self.mode, &mode);
         self.retire_translation_memory(turned);
         self.dimer_rotation.clear();
         self.curvature = f64::NAN;
@@ -2950,10 +2956,7 @@ impl MinModeSession {
         };
         let old = self.mode.clone();
         let (curvature, rotations) = self.refresh_mode(&counted, g0.view())?;
-        self.pending_turn = rgsafemath_core::acute_angle_rad(
-            old.as_slice().unwrap(),
-            self.mode.as_slice().unwrap(),
-        );
+        self.pending_turn = mode_turn_rad(&old, &self.mode);
         self.mode_fresh = true;
         Ok(ModeEstimate {
             mode: self.mode.clone(),
@@ -3812,10 +3815,7 @@ impl MinModeSession {
             // The solver cached the inverted force at this point under the
             // previous mode; the step must see the latest one. The mode's
             // sign is arbitrary, so the angle reads |cos|.
-            let turned = rgsafemath_core::acute_angle_rad(
-                previous_mode.as_slice().unwrap(),
-                self.mode.as_slice().unwrap(),
-            );
+            let turned = mode_turn_rad(&previous_mode, &self.mode);
             self.retire_translation_memory(turned);
             refreshed
         };
@@ -3843,10 +3843,7 @@ impl MinModeSession {
                 });
                 let previous_mode = self.mode.clone();
                 let (arrived, arrived_rotations) = self.refresh_mode(&counted, gradient.view())?;
-                let turned = rgsafemath_core::acute_angle_rad(
-                    previous_mode.as_slice().unwrap(),
-                    self.mode.as_slice().unwrap(),
-                );
+                let turned = mode_turn_rad(&previous_mode, &self.mode);
                 self.retire_translation_memory(turned);
                 curvature = arrived;
                 rotations += arrived_rotations;
@@ -3980,10 +3977,7 @@ impl MinModeSession {
             // confirmation pays only for the required Hessian actions.
             let (mode, accepted_curvature, accepted_rotations, ready) =
                 self.mode_into_krylov(&counted, x.view(), centre.gradient.view())?;
-            let turned = rgsafemath_core::acute_angle_rad(
-                self.mode.as_slice().unwrap(),
-                mode.as_slice().unwrap(),
-            );
+            let turned = mode_turn_rad(&self.mode, &mode);
             self.retire_translation_memory(turned);
             self.mode = mode;
             self.curvature = accepted_curvature;

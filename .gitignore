@@ -31,7 +31,8 @@ rustc-ice-*.txt
 docs/build/
 .pixi/
 
-# reStructuredText exported from docs/orgmode by docs/export.el
+# reStructuredText and changelog exported by meerkat.sphinx_site during docs build
+docs/source/changelog.md
 docs/source/changelog.rst
 docs/source/contributing/
 docs/source/explanation/
