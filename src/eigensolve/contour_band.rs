@@ -1304,7 +1304,7 @@ fn fill_truncation_panel(
         tail_abs: vec![0.0_f64; cols * tail],
     };
     #[cfg(target_arch = "x86_64")]
-    let avx = trunc_panel_avx(cols, v);
+    let avx = trunc_panel_avx(cols, v) && !forced_scalar_panel();
     let last_keep = (j0 + cols - 1 + v).min(n - 1);
     let last_tail = (j0 + cols - 1 + v + kd).min(n - 1);
     for i in j0..=last_tail {
@@ -1341,6 +1341,22 @@ fn fill_truncation_panel(
         }
     }
     Some(panel)
+}
+
+/// Test switch that sends every panel through the scalar kernels.
+#[cfg(test)]
+thread_local! {
+    static FORCE_SCALAR_PANEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+fn forced_scalar_panel() -> bool {
+    FORCE_SCALAR_PANEL.with(std::cell::Cell::get)
+}
+
+#[cfg(all(not(test), target_arch = "x86_64"))]
+fn forced_scalar_panel() -> bool {
+    false
 }
 
 /// True when this panel can take the AVX-512 row kernels.
@@ -2914,6 +2930,22 @@ mod tests {
         assert!(
             bound + 1.0e-8 >= spectral,
             "the truncated pivot-weighted inverse dropped the truncation tail, bound {bound:e} spectrum {spectral:e}"
+        );
+        // The same width-8 panel through the scalar kernels, which an
+        // AVX-512 machine otherwise skips.
+        struct ScalarPanel;
+        impl Drop for ScalarPanel {
+            fn drop(&mut self) {
+                super::FORCE_SCALAR_PANEL.with(|forced| forced.set(false));
+            }
+        }
+        super::FORCE_SCALAR_PANEL.with(|forced| forced.set(true));
+        let _scalar = ScalarPanel;
+        let scalar = super::truncated_inverse_two_norm(&lower, n, kd, w, 8, Some(&scale))
+            .expect("the truncated pivot-weighted inverse refused a contractive band");
+        assert!(
+            scalar + 1.0e-8 >= spectral,
+            "the truncated pivot-weighted inverse dropped the truncation tail, bound {scalar:e} spectrum {spectral:e}"
         );
     }
 
