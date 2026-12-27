@@ -835,14 +835,14 @@ fn one_norm_mat(matrix: &faer::Mat<f64>, n: usize) -> f64 {
     max
 }
 
-/// Half width that a numeric factorization says holds every negative
-/// eigenvalue and more than `n_remove` eigenvalues of `A`.
+/// Search for a half width that includes all negative eigenvalues and
+/// more than `n_remove` eigenvalues of `A`.
 ///
 /// The search starts at a positive `start` and grows by a factor of 16
-/// until the count holds, or until `reach.max(cover)`. `cover` is a ceiling,
-/// not a starting width. A start that is not positive is refused. Each step
-/// is one pair of numeric factors. The returned probe count is that pair
-/// count. Published inertia counts stay on [`pencil_inertia`].
+/// up to `reach.max(cover)`. The returned pair gives the last half width
+/// and the number of probes. Each probe factors both shifted matrices.
+/// At the ceiling the counts can still fall short. Use [`pencil_inertia`]
+/// for certified counts.
 ///
 /// # Errors
 ///

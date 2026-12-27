@@ -129,6 +129,45 @@ Each entry of the shift is an =Interval= enclosure, and each pivot sign is
 read from an enclosure that excludes zero.
 A pivot enclosure that contains zero is refused.
 
+** Choose a window around zero
+
+Use =pencil_window_limit= to choose a trial interval before running FEAST.
+Each probe factors the matrix at both ends of the interval.
+The search multiplies the half width by 16 until the counts include all
+negative eigenvalues and more than =n_remove= eigenvalues in total.
+It also stops at the larger of =cover= and =reach=, even if the counts
+fall short.
+
+For a diagonal matrix with eigenvalues -1, 2 and 5, the first probe at
+0.25 encloses no eigenvalues.
+The second probe at 4.0 includes -1 and 2.
+With both limits set to 0.5, the search returns 0.5 on its second probe
+although the interval is still empty.
+
+#+begin_src rust
+use ndarray::array;
+use rgsaddle::eigensolve::{pencil_inertia_gap, pencil_window_limit};
+
+fn main() -> Result<(), rgsaddle::SaddleError> {
+    let a = array![[-1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 5.0]];
+    let window = pencil_window_limit(a.view(), 0.25, 4.0, 8.0, 1)?;
+    let capped = pencil_window_limit(a.view(), 0.25, 0.5, 0.5, 1)?;
+    assert_eq!(window, (4.0, 2));
+    assert_eq!(capped, (0.5, 2));
+
+    let (inertia, gap) = pencil_inertia_gap(a.view(), None, 0.0)?;
+    assert_eq!((inertia.negative, inertia.zero, inertia.positive), (1, 0, 2));
+    assert!((0.0..=1.0).contains(&gap));
+    Ok(())
+}
+#+end_src
+
+For a certified count, call =pencil_inertia_gap= at the shift of interest.
+It returns the inertia and a lower bound on the distance to the nearest
+eigenvalue.
+A zero bound can mean the calculation certified only the signs.
+In this example the nearest eigenvalue is one unit from zero.
+
 * Drive an ASE band with NEBOptimizer
 =howto/neb-optimizer= is =rgsaddle.ase.NEBOptimizer=. It takes the band of ASE images and the ASE keywords =method=, =alpha=, =rtol=, =C1=, =C2=, and =verbose=. ~method='ODE'~ is the adaptive ODE12r step. ~method='static'~ is the fixed step. =run(fmax, steps)= stops on =NEB.get_residual=.
 
