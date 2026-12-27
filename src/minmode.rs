@@ -21,7 +21,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Zip};
 use rgmin::{
     Accept, Conjugacy, ConjugacyContext, Control, FireVariant, Method, SmallEigenError, Solver,
 };
-use rgsafemath_core::{atan2_certified, atan_certified};
+use rgsafemath_core::{atan_certified, atan2_certified};
 
 use crate::error::SaddleError;
 use crate::force::ForceGate;
