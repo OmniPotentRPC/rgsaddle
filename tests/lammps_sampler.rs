@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use capnp::message::Builder;
 use capnp::serialize;
-use ndarray::Array1;
+use ndarray::{Array1, ArrayView1};
 use rgpot_core::Potentials_capnp::potential_config;
 use rgsaddle::{
     Hyperplane, HyperplaneCoordinates, HyperplaneSampleBudget, HyperplaneSampler,
