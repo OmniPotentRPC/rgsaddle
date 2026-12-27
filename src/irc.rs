@@ -28,6 +28,8 @@
 //! first-order saddle and its imaginary mode come from [`crate::minmode`] or
 //! [`mod@crate::saddle_index`].
 
+pub mod endpoints;
+
 use ndarray::{Array1, Array2, ArrayView1};
 use rgmin::vecops::{axpy, dot, nrm2, nrminf};
 use rgmin::{ApplyHessian, BfgsModel, EigenParams, EigensolverKind, IrcTrust, qn_irc_get_s};

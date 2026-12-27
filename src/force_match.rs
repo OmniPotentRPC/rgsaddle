@@ -141,20 +141,30 @@ pub fn covalent_pairs(
     z: &[u8],
     scale: f64,
 ) -> Result<Vec<[usize; 2]>, SaddleError> {
+    let radii: Vec<_> = z.iter().map(|&element| covalent_radius(element)).collect();
+    pairs_by_radius(x, &radii, scale)
+}
+
+/// Labelled pairs in the caller's length unit.
+pub(crate) fn pairs_by_radius(
+    x: ArrayView1<f64>,
+    radii: &[f64],
+    scale: f64,
+) -> Result<Vec<[usize; 2]>, SaddleError> {
     if !scale.is_finite() || scale < 0.0 {
         return Err(SaddleError::Shape(
             "force_match bond scale must be finite and non-negative".into(),
         ));
     }
-    if !x.len().is_multiple_of(3) || x.len() / 3 != z.len() {
+    if !x.len().is_multiple_of(3) || x.len() / 3 != radii.len() {
         return Err(SaddleError::Shape(
-            "force_match frame is not 3N with matching Z".into(),
+            "a bond graph needs one Cartesian triple per radius".into(),
         ));
     }
     if x.iter().any(|v| !v.is_finite()) {
         return Err(SaddleError::NonFinite("force_match frame"));
     }
-    let n = z.len();
+    let n = radii.len();
     let mut pairs = Vec::new();
     for i in 0..n {
         for j in (i + 1)..n {
@@ -168,7 +178,10 @@ pub fn covalent_pairs(
                 continue;
             }
             let r = r2.sqrt();
-            let cut = scale * (covalent_radius(z[i]) + covalent_radius(z[j]));
+            let cut = scale * (radii[i] + radii[j]);
+            if !cut.is_finite() {
+                return Err(SaddleError::NonFinite("bond cutoff"));
+            }
             if r <= cut {
                 pairs.push([i, j]);
             }
