@@ -18,7 +18,7 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 GATE_DIR = ROOT / "ci" / "gate"
-PLATFORMS = ("linux-64",)
+PLATFORMS = ("linux-64", "linux-aarch64")
 
 
 def load_module(name: str):
@@ -123,14 +123,34 @@ def test_python_test_extra_is_a_locked_path_dependency():
     assert dependency["editable"] is True
     assert dependency["extras"] == ["test"]
     assert python["pypi-options"]["no-build-isolation"] == ["rgsaddle"]
-    tasks = python["tasks"]
-    assert ".[test]" in tasks["gate-python-build"]
+    for name in (
+        "ase",
+        "hypothesis",
+        "numpy",
+        "nanobind",
+        "pytest-run-parallel",
+        "scikit-build-core",
+    ):
+        assert name in python["dependencies"]
+    for command in task_commands(manifest):
+        assert "pip install" not in command
+        assert "uv pip" not in command
+        assert "conda install" not in command
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
 def test_python_environment_locks_the_test_extra(platform):
     packages = locked_packages((ROOT / "pixi.lock").read_text(encoding="utf-8"))
-    assert {"pytest", "pytest-timeout"} <= packages[("python", platform)]
+    assert TEST_EXTRA <= packages[("python", platform)]
+
+
+def test_locked_path_records_the_test_extra():
+    lock = (ROOT / "pixi.lock").read_text(encoding="utf-8")
+    match = re.search(r"(?m)^- pypi: \./\n(?:  .+\n)+", lock)
+    assert match is not None
+    record = match.group(0)
+    assert "name: rgsaddle" in record
+    assert "ase==3.29.0 ; extra == 'test'" in record
 
 
 def test_gate_commands_do_not_resolve_outside_the_lock():
