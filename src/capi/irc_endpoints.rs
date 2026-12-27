@@ -3,8 +3,8 @@
 use crate::irc::endpoints::{IrcAssignment, match_irc_endpoints};
 
 use super::{
-    RGSADDLE_ABI_MAJOR, RGSADDLE_ABI_MINOR, RGSADDLE_INVALID_PARAMETER, RGSADDLE_OK, RGSADDLE_SHAPE,
-    RgsaddleVersion, f64_len, stencil,
+    RGSADDLE_ABI_MAJOR, RGSADDLE_ABI_MINOR, RGSADDLE_INVALID_PARAMETER, RGSADDLE_OK,
+    RGSADDLE_SHAPE, RgsaddleVersion, f64_len, stencil,
 };
 
 /// Structural assignment, with forward and reverse rows and reactant and product columns.
