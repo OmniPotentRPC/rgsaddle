@@ -308,6 +308,10 @@ executable('smoke', 'smoke.f90', dependencies: dep, link_args: ['-L$lib_dir'], b
 EOF
 cat >"$work/pkg-config-define-prefix" <<'EOF'
 #!/bin/sh
+# pkgconf 1.4 interprets --version with any option as --modversion.
+if [ "$#" = 1 ] && [ "$1" = --version ]; then
+  exec pkg-config --version
+fi
 exec pkg-config --define-prefix "$@"
 EOF
 chmod +x "$work/pkg-config-define-prefix"
