@@ -1424,14 +1424,13 @@ pub fn dense_hessian<S: PointSurface>(
                 gp.len()
             )));
         }
-        match difference {
-            FiniteDifference::Forward => {
-                let g0_ref = g0.as_ref().expect("forward baseline gradient initialized");
+        match &g0 {
+            Some(g0_ref) => {
                 for row in 0..n {
                     hess[(row, col)] = (gp[row] - g0_ref[row]) / step;
                 }
             }
-            FiniteDifference::Central => {
+            None => {
                 trial[col] = base - step;
                 let (_, gm) = surface.eval(trial.view())?;
                 evals += 1;

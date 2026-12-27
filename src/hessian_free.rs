@@ -211,16 +211,15 @@ where
         let gp = self.call_grad(xp.view())?;
         let mut hv = match self.difference {
             FiniteDifference::Forward => {
-                if self.g0.is_none() {
-                    let g0 = call_grad_with(
+                let g0: &Array1<f64> = match self.g0 {
+                    Some(ref cached) => cached,
+                    None => self.g0.insert(call_grad_with(
                         &mut self.eval_grad,
                         &mut self.eval_count,
                         n,
                         self.x0.view(),
-                    )?;
-                    self.g0 = Some(g0);
-                }
-                let g0 = self.g0.as_ref().expect("g0 initialized");
+                    )?),
+                };
                 (&gp - g0) / h
             }
             FiniteDifference::Central => {
