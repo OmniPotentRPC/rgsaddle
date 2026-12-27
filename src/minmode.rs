@@ -21,6 +21,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Zip};
 use rgmin::{
     Accept, Conjugacy, ConjugacyContext, Control, FireVariant, Method, SmallEigenError, Solver,
 };
+use rgsafemath_core::{atan2_certified, atan_certified};
 
 use crate::error::SaddleError;
 use crate::force::ForceGate;
@@ -28,6 +29,23 @@ use crate::kappa::{Complement, KappaDimerConfig, kappa_dimer_force};
 use crate::saddle_index::{
     Certificate, Probe, SaddleIndex, SaddleIndexCheck, certify, escape_push,
 };
+
+// Use the same rounded angle at a rotation stop and in the Fourier fit.
+fn dimer_trial_rotation(b1: f64, curvature: f64) -> f64 {
+    0.5 * atan_certified(b1.abs() / (curvature.abs() + 1e-300))
+}
+
+#[cfg(test)]
+#[test]
+fn trial_rotation_rounds_the_measured_quotient() {
+    let b1 = f64::from_bits(0xc081_9438_6c68_7d2a);
+    let curvature = f64::from_bits(0xc078_f1f2_222f_f5d0);
+    // atan(0x1.68cf5964f85c9p+0)/2 = 0.4768565515853845082509586...
+    assert_eq!(
+        dimer_trial_rotation(b1, curvature).to_bits(),
+        0x3fde_84d1_577c_52f5
+    );
+}
 
 #[path = "rotation_lbfgs.rs"]
 mod rotation_lbfgs;
@@ -896,7 +914,7 @@ struct RotationStop {
 /// a positive mode reads `C ≈ 0` while the rotation ahead is 45 degrees
 /// (`validation/rotation_force_stop.py`).
 pub fn rotation_force_error(force_norm: f64, curvature: f64, length: f64) -> f64 {
-    let omega = 0.5 * force_norm.abs().atan2(curvature.abs());
+    let omega = 0.5 * atan2_certified(force_norm.abs(), curvature.abs());
     let rotated = curvature - force_norm.abs() * omega.tan();
     curvature.abs().max(rotated.abs()) * length * omega.sin().abs()
 }
@@ -1015,7 +1033,7 @@ fn rotate_dimer<S: PointSurface>(
         // |phi_prime| <= phi_tol before rotating to tau_prime and
         // evaluating the trial force.
         let b1 = h.dot(&theta);
-        let phi_trial = 0.5 * (b1.abs() / (curvature.abs() + 1e-300)).atan();
+        let phi_trial = dimer_trial_rotation(b1, curvature);
         if angle_stop && phi_trial <= config.rotation_angle_tol {
             if rotations == 0 {
                 keep(&mut force_prev, &mut force);
@@ -1037,7 +1055,7 @@ fn rotate_dimer<S: PointSurface>(
         let a1 = (curvature - c1 + b1 * (2.0 * phi1).sin()) / (1.0 - (2.0 * phi1).cos());
         let a0 = 2.0 * (curvature - a1);
         let c_at = |p: f64| 0.5 * a0 + a1 * (2.0 * p).cos() + b1 * (2.0 * p).sin();
-        let mut phi = 0.5 * (b1 / a1).atan();
+        let mut phi = 0.5 * atan_certified(b1 / a1);
         if c_at(phi) > c_at(phi + 0.5 * PI) {
             phi += 0.5 * PI;
         }
