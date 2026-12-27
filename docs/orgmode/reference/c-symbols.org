@@ -92,6 +92,8 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_irc_set_lengths=. Purpose: Set the kick and the adaptive Morokuma bounds. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_reset=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_free=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_covalent_radius=. Purpose: Single bond covalent radius in angstrom for 1 <= z <= 96. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_irc_match_endpoints=. Purpose: Compare four relaxed structures without surface calls. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_min_create=. Purpose: Create a Sella minimum session. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_min_create_on=. Purpose: Same, retracting on a live Constraints chart. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_min_create_internal=. Purpose: Same, QN in the internals chart (Sella InternalPES). Parameters: the declaration. Units: the caller's.
@@ -309,6 +311,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_irc_kind_t=. Purpose: RGSADDLE_IRC_GS2 is the Gonzalez and Schlegel step: the energy minimum on the mass-weighted sphere of radius dx/2 about a pivot dx/2 down the gradient.
 - =rgsaddle_irc_dir_t=. Purpose: C enum typedef in include/rgsaddle.h.
 - =rgsaddle_irc_config_t=. Purpose: C struct typedef in include/rgsaddle.h.
+- =rgsaddle_irc_match_t=. Purpose: Labelled IRC endpoint comparison, ABI minor 82.
 - =rgsaddle_sella_min_config_t=. Purpose: Sella order-0 (QN + trust).
 - =rgsaddle_sella_saddle_config_t=. Purpose: Sella order-1 (P-RFO + trust).
 - =rgsaddle_constraints_config_t=. Purpose: Empty Constraints chart.
