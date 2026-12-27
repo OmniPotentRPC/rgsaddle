@@ -70,8 +70,10 @@ thiserror = "2"
 # either and derive for zerocopy under `cargo test`, which would otherwise
 # rebuild rgmin with other features than a plain `cargo build --lib`. The
 # two copies of rgmin then differ as types and the doctests of this crate
-# fail to compile. Enabling the same features here keeps one copy.
+# fail to compile. Enabling the same features here keeps one copy. On
+# aarch64 the dev-dependency sha2 does the same to libc.
 either = { version = "1", features = ["use_std"] }
+libc = "0.2"
 zerocopy = { version = "0.8", features = ["derive"] }
 # linkcell and this crate share one minimage, so the two move together.
 # Only the Rust API of both is used. Without default features neither
