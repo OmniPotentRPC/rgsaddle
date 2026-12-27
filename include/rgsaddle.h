@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 #define RGSADDLE_ABI_MAJOR 2u
-#define RGSADDLE_ABI_MINOR 81u
+#define RGSADDLE_ABI_MINOR 82u
 
 /**
  * Band config flags bit 0. When set, each evaluation calls the surface
@@ -1393,6 +1393,44 @@ rgsaddle_status_t rgsaddle_irc_set_lengths(RgsaddleIrc *session, double kick,
                                            int32_t adaptive);
 rgsaddle_status_t rgsaddle_irc_reset(RgsaddleIrc *session);
 void rgsaddle_irc_free(RgsaddleIrc *session);
+
+/** Single bond covalent radius in angstrom for 1 <= z <= 96. */
+rgsaddle_status_t rgsaddle_covalent_radius(int32_t z, double *out);
+
+/** Labelled IRC endpoint comparison, ABI minor 82.
+ * An orientation is +1 for forward to reactant and reverse to product,
+ * -1 for the opposite assignment and 0 for no unique assignment.
+ */
+typedef struct {
+  rgsaddle_version_t version;
+  uint64_t flags;
+  double separation;   /**< RMSD between the two relaxed references. */
+  double rmsd[2][2];   /**< Rows forward, reverse. Columns reactant, product. */
+  double radii[2];     /**< Capped displacement limits for reactant, product. */
+  int32_t graph_applicable;
+  int32_t balls_applicable;
+  int32_t graph;
+  int32_t balls;
+  int32_t assignment;  /**< Graph orientation for distinct graphs, else balls. */
+} rgsaddle_irc_match_t;
+
+/** Compare four relaxed structures without surface calls.
+ *
+ * Supply one radius per atom and four arrays of n_atoms Cartesian triples
+ * in the same units and atom order. Bond cutoffs are scale * (r_i + r_j).
+ * Use a positive force tolerance and the least positive curvature of each
+ * reference, or zero for unresolved curvature. The ratio has units of length.
+ * Supply NULL for bond_masks or n_atoms * (n_atoms - 1) / 2 writable bytes.
+ * For each i < j in row order bits 0 to 3 denote bonds in reactant, product,
+ * forward and reverse. No output buffer may overlap another buffer.
+ * A successful call reports geometry only. Check energy, force and index
+ * on the supplied surface before accepting an IRC.
+ */
+rgsaddle_status_t rgsaddle_irc_match_endpoints(
+    int64_t n_atoms, const double *radii, double scale,
+    const double *reactant, const double *product, const double *forward,
+    const double *reverse, double force_tolerance, double lambda_reactant,
+    double lambda_product, rgsaddle_irc_match_t *out, uint8_t *bond_masks);
 
 typedef struct RgsaddleSellaMin RgsaddleSellaMin;
 typedef struct RgsaddleConstraints RgsaddleConstraints;

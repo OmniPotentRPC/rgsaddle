@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 _Static_assert(RGSADDLE_ABI_MAJOR == 2u, "main ABI major");
-#define RGSADDLE_EXPECTED_ABI_MINOR 81u
+#define RGSADDLE_EXPECTED_ABI_MINOR 82u
 _Static_assert(RGSADDLE_ABI_MINOR == RGSADDLE_EXPECTED_ABI_MINOR, "ABI minor");
 _Static_assert(RGSADDLE_BAND_NO_MIN_MODE == (1ull << 3), "band flag bit 3");
 _Static_assert(RGSADDLE_BAND_SPLINE_REPARAM == (1ull << 4), "band flag bit 4");
@@ -1039,5 +1039,17 @@ _Static_assert(_Generic(&rgsaddle_band_set_hvp, abi81_signature_rgsaddle_band_se
 typedef rgsaddle_status_t (*abi81_signature_rgsaddle_minmode_set_hvp)(
     RgsaddleMinMode *session, rgsaddle_minmode_hvp_fn hvp, void *user, int64_t n_dof);
 _Static_assert(_Generic(&rgsaddle_minmode_set_hvp, abi81_signature_rgsaddle_minmode_set_hvp: 1, default: 0), "rgsaddle_minmode_set_hvp signature");
+
+typedef rgsaddle_status_t (*abi82_signature_rgsaddle_covalent_radius)(int32_t, double *);
+_Static_assert(_Generic(&rgsaddle_covalent_radius,
+                        abi82_signature_rgsaddle_covalent_radius: 1, default: 0),
+               "rgsaddle_covalent_radius signature");
+
+typedef rgsaddle_status_t (*abi82_signature_rgsaddle_irc_match_endpoints)(
+    int64_t, const double *, double, const double *, const double *, const double *,
+    const double *, double, double, double, rgsaddle_irc_match_t *, uint8_t *);
+_Static_assert(_Generic(&rgsaddle_irc_match_endpoints,
+                        abi82_signature_rgsaddle_irc_match_endpoints: 1, default: 0),
+               "rgsaddle_irc_match_endpoints signature");
 
 #endif

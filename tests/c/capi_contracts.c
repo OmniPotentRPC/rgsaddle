@@ -1493,7 +1493,49 @@ static int test_path_seeds(void) {
   return 0;
 }
 
+static int test_irc_assignment(void) {
+  const double r[9] = {0, 0, 0, 1, 0, 0, 4, 0, 0};
+  const double p[9] = {0, 0, 0, 3, 0, 0, 4, 0, 0};
+  const double radii[3] = {0.5, 0.5, 0.5};
+  uint8_t masks[4] = {255, 255, 255, 255};
+  rgsaddle_irc_match_t out;
+  double radius = 0;
+  CHECK(rgsaddle_covalent_radius(12, &radius) == RGSADDLE_OK && radius == 1.41,
+        "Mg covalent radius");
+  CHECK(rgsaddle_covalent_radius(97, &radius) == RGSADDLE_INVALID_PARAMETER &&
+            radius == 1.41,
+        "unknown radius leaves the output alone");
+  CHECK(rgsaddle_covalent_radius(257, &radius) == RGSADDLE_INVALID_PARAMETER,
+        "element number cannot wrap");
+  CHECK(rgsaddle_covalent_radius(12, NULL) == RGSADDLE_INVALID_PARAMETER,
+        "null radius output");
+  CHECK(rgsaddle_irc_match_endpoints(3, radii, 1, r, p, p, r, 0.01, 1, 1, &out,
+                                     masks) == RGSADDLE_OK,
+        "reversed end assignment");
+  CHECK(out.version.major == RGSADDLE_ABI_MAJOR &&
+            out.version.minor == RGSADDLE_ABI_MINOR && out.flags == 0,
+        "endpoint report stamp");
+  CHECK(out.graph_applicable && out.balls_applicable && out.graph == -1 &&
+            out.balls == -1 && out.assignment == -1 && out.rmsd[0][1] < 1e-14,
+        "assignment and row order");
+  CHECK(masks[0] == 9 && masks[1] == 0 && masks[2] == 6 && masks[3] == 255,
+        "one mask per pair");
+  CHECK(rgsaddle_irc_match_endpoints(3, radii, 1, r, p, p, p, 0.01, 1, 1, &out,
+                                     NULL) == RGSADDLE_OK && out.assignment == 0,
+        "two paths returning to one minimum");
+  CHECK(rgsaddle_irc_match_endpoints(3, radii, 1, NULL, p, r, p, 0.01, 1, 1, &out,
+                                     NULL) == RGSADDLE_INVALID_PARAMETER,
+        "missing reference");
+  CHECK(rgsaddle_irc_match_endpoints(INT64_MAX, radii, 1, r, p, r, p, 0.01, 1, 1,
+                                     &out, NULL) == RGSADDLE_SHAPE,
+        "overflowing shape");
+  return 0;
+}
+
 int main(void) {
+  if (test_irc_assignment() != 0) {
+    return 1;
+  }
   if (test_status_and_gates() != 0) {
     return 1;
   }
