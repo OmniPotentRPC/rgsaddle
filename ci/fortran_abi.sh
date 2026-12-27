@@ -179,6 +179,7 @@ sources() {
     test_layout | test_descriptor_layout)
       echo "$test_dir/layout_support.f90" "$work/layout_probe.o"
       ;;
+    test_handles) echo "$test_dir/support.f90" "$work/allocated_bytes.o" ;;
     test_*assign*) ;;
     *) echo "$test_dir/support.f90" ;;
   esac
@@ -201,6 +202,8 @@ fi
 # Sizes and offsets of the C structures, for the two layout programs.
 "${CC:-gcc}" -std=c11 -Wall -Wextra -Werror -I"$root/include" \
   -c "$test_dir/layout_probe.c" -o "$work/layout_probe.o"
+"${CC:-gcc}" -std=c11 -Wall -Wextra -Werror \
+  -c "$test_dir/allocated_bytes.c" -o "$work/allocated_bytes.o"
 
 mkdir -p "$work/gfortran-mods"
 for name in "${tests[@]}"; do
