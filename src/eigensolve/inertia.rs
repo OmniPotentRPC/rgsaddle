@@ -989,7 +989,8 @@ fn window_signs(a: ArrayView2<f64>, shift: f64) -> Result<(usize, usize, usize),
 
 /// Frobenius norm rounded upward.
 ///
-/// The sum of squares is an [`Interval`]. The root is [`sqrt_up`].
+/// The sum of squares is an [`Interval`]. [`sqrt_up`](super::contour_band::sqrt_up)
+/// rounds the square root of its upper bound upward.
 fn frobenius_upper(values: &[f64]) -> f64 {
     let mut sum = Interval::point(0.0);
     for value in values {
