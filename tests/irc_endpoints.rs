@@ -67,3 +67,23 @@ fn refuse_invalid_coordinates_and_scales() {
         }
     }
 }
+
+#[test]
+fn zero_distance_is_a_contact_but_has_no_spring_direction() {
+    use ndarray::ArrayView1;
+    use rgsaddle::force_match::covalent_pairs;
+
+    let mut coincident = R;
+    coincident[3] = 0.0;
+    let springs = covalent_pairs(ArrayView1::from(&coincident[..]), &[1; 3], 1.2).unwrap();
+    assert!(springs.is_empty());
+    let endpoints =
+        match_irc_endpoints([&coincident, &P, &R, &P], &[0.5; 3], 1., 0.01, [0.; 2]).unwrap();
+    assert_eq!(endpoints.bonds[0], vec![[0, 1]]);
+    assert_eq!(endpoints.bonds[0], endpoints.bonds[2]);
+    assert_eq!(endpoints.assignment(), IrcAssignment::ForwardReactant);
+    let rotamer =
+        match_irc_endpoints([&coincident, &R, &P, &R], &[0.5; 3], 1., 0.01, [1.; 2]).unwrap();
+    assert!(!rotamer.graph_applicable);
+    assert_eq!(rotamer.assignment(), IrcAssignment::Unassigned);
+}

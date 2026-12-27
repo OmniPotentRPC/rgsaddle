@@ -142,7 +142,13 @@ pub fn covalent_pairs(
     scale: f64,
 ) -> Result<Vec<[usize; 2]>, SaddleError> {
     let radii: Vec<_> = z.iter().map(|&element| covalent_radius(element)).collect();
-    pairs_by_radius(x, &radii, scale)
+    pairs_by_radius(x, &radii, scale, PairUse::Spring)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PairUse {
+    Spring,
+    Connectivity,
 }
 
 /// Labelled pairs in the caller's length unit.
@@ -150,6 +156,7 @@ pub(crate) fn pairs_by_radius(
     x: ArrayView1<f64>,
     radii: &[f64],
     scale: f64,
+    use_for: PairUse,
 ) -> Result<Vec<[usize; 2]>, SaddleError> {
     if !scale.is_finite() || scale < 0.0 {
         return Err(SaddleError::Shape(
@@ -174,15 +181,22 @@ pub(crate) fn pairs_by_radius(
                 x[3 * j + 2] - x[3 * i + 2],
             ];
             let r2 = dot3(dx, dx);
-            if !r2.is_finite() || r2 <= f64::MIN_POSITIVE {
+            // A spring needs a unit direction. A labelled contact only
+            // needs the distance, including the zero end of the interval.
+            if !r2.is_finite() {
+                if matches!(use_for, PairUse::Connectivity) {
+                    return Err(SaddleError::NonFinite("bond distance"));
+                }
                 continue;
             }
-            let r = r2.sqrt();
+            if matches!(use_for, PairUse::Spring) && r2 <= f64::MIN_POSITIVE {
+                continue;
+            }
             let cut = scale * (radii[i] + radii[j]);
             if !cut.is_finite() {
                 return Err(SaddleError::NonFinite("bond cutoff"));
             }
-            if r <= cut {
+            if r2.sqrt() <= cut {
                 pairs.push([i, j]);
             }
         }

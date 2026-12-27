@@ -8,7 +8,7 @@
 use ndarray::ArrayView1;
 
 use crate::error::SaddleError;
-use crate::force_match::pairs_by_radius;
+use crate::force_match::{PairUse, pairs_by_radius};
 use crate::kabsch::{center_cloud, kabsch_rmsd};
 
 /// Orientation of an assignment to two distinct references.
@@ -67,7 +67,8 @@ fn assign(matches: [[bool; 2]; 2]) -> IrcAssignment {
 ///
 /// `frames` holds reactant, product, forward and reverse, each with one
 /// Cartesian triple per entry of `radii`. A pair is bonded up to and
-/// including `scale * (radii[i] + radii[j])`. Use the same length unit
+/// including `scale * (radii[i] + radii[j])`, even at zero distance.
+/// Use the same length unit
 /// for coordinates, radii and the ratio of `force_tolerance` to each
 /// reference curvature. A zero curvature means no resolved positive mode.
 ///
@@ -100,10 +101,10 @@ pub fn match_irc_endpoints(
     }
     let [r, p, f, b] = frames.map(ArrayView1::from);
     let bonds = [
-        pairs_by_radius(r, radii, scale)?,
-        pairs_by_radius(p, radii, scale)?,
-        pairs_by_radius(f, radii, scale)?,
-        pairs_by_radius(b, radii, scale)?,
+        pairs_by_radius(r, radii, scale, PairUse::Connectivity)?,
+        pairs_by_radius(p, radii, scale, PairUse::Connectivity)?,
+        pairs_by_radius(f, radii, scale, PairUse::Connectivity)?,
+        pairs_by_radius(b, radii, scale, PairUse::Connectivity)?,
     ];
     let graph_applicable = bonds[0] != bonds[1];
     let graph = assign([2, 3].map(|i| [0, 1].map(|j| bonds[i] == bonds[j])));
