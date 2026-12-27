@@ -14,16 +14,16 @@ export CXX="${CXX:-g++}"
 
 cd "$root"
 
-rustup toolchain install stable --profile minimal
-
+# The caller selects the Rust toolchain. Use it for both libraries so
+# the feature comparison differs only in the descriptor symbols.
 # The module rgsaddle_descriptor needs the C functions of the feature
 # `descriptor`. Its programs link a copy of that library. Every other program
 # links the library with `capi` alone, which the second build leaves behind.
 descriptor_lib_dir="$work/descriptor-lib"
 mkdir -p "$descriptor_lib_dir"
-cargo +stable build --locked --features capi,descriptor
+cargo build --locked --features capi,descriptor
 cp target/debug/librgsaddle.so "$descriptor_lib_dir/"
-cargo +stable build --locked --features capi
+cargo build --locked --features capi
 case "$(nm -D --defined-only target/debug/librgsaddle.so)" in
   *rgsaddle_descriptor_band_create*)
     echo "the library built with capi alone exports the descriptor band" >&2
