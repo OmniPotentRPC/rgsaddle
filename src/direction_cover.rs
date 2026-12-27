@@ -593,7 +593,7 @@ enum State {
 ///     .with_max_climbs(25)
 ///     .with_push_over(0.25);
 /// let config = DirectionCoverConfig::default().with_art(art);
-/// let mut cover = DirectionCover::new(&DoubleWell, array![-1.0, 0.0, 0.0], None, 7, config)?;
+/// let mut cover = DirectionCover::new(&DoubleWell, array![-1.0, 0.0, 0.0], None, 4, config)?;
 /// let report = cover.run(&DoubleWell, CoverBudget::default().with_max_arms(48))?;
 /// assert_eq!(report.saddles.len(), 1);
 /// assert!(report.saddles[0].position[0].abs() < 0.05);
