@@ -41,7 +41,10 @@ fn identical_graphs_require_resolved_disjoint_balls() {
         assert_eq!(unresolved.assignment(), IrcAssignment::Unassigned);
     }
     let far = [0., 0., 0., 1.5, 0., 0., 4., 0., 0.];
-    assert_eq!(compare(&far, [1.; 2]).assignment(), IrcAssignment::Unassigned);
+    assert_eq!(
+        compare(&far, [1.; 2]).assignment(),
+        IrcAssignment::Unassigned
+    );
     let duplicate = match_irc_endpoints([&R; 4], &[0.1; 3], 1., 0.01, [1.; 2]).unwrap();
     assert_eq!(duplicate.assignment(), IrcAssignment::Unassigned);
 }
