@@ -31,10 +31,34 @@
 //! # Ok::<(), rgsaddle::SaddleError>(())
 //! ```
 
-use ndarray::Array2;
+use ndarray::{Array2, ArrayView1};
 use rgmin::SuperpositionError;
+use rgsafemath_core::Sum2;
 
 use crate::error::SaddleError;
+
+/// Center a flat `3*n_atoms` coordinate vector at its geometric centroid.
+pub(crate) fn center_cloud(pos: ArrayView1<'_, f64>) -> Vec<f64> {
+    let n_atoms = pos.len() / 3;
+    let mut out = vec![0.0_f64; pos.len()];
+    if n_atoms == 0 {
+        return out;
+    }
+    let mut acc = [Sum2::new(), Sum2::new(), Sum2::new()];
+    for a in 0..n_atoms {
+        for (axis, sum) in acc.iter_mut().enumerate() {
+            sum.add(pos[3 * a + axis]);
+        }
+    }
+    let mean = [acc[0].value(), acc[1].value(), acc[2].value()];
+    let inv = 1.0 / (n_atoms as f64);
+    for a in 0..n_atoms {
+        out[3 * a] = pos[3 * a] - mean[0] * inv;
+        out[3 * a + 1] = pos[3 * a + 1] - mean[1] * inv;
+        out[3 * a + 2] = pos[3 * a + 2] - mean[2] * inv;
+    }
+    out
+}
 
 /// Relative gap under which the rotation coordinates of [`crate::internal`]
 /// treat two eigenvalues of [`kabsch_f`] as tied.
