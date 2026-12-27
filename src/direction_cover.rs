@@ -98,7 +98,8 @@ use ndarray::{Array1, Array2, ArrayView1};
 use rayon::prelude::*;
 use rgmin::{Control, Oblique, Oracle, Rlbfgs, minimize_rlbfgs};
 use rgsafemath_core::{
-    SpdFactor, SpdFactorError, StorageOrder, normal_cdf_certified, normal_pdf_certified,
+    SpdFactor, SpdFactorError, StorageOrder, blue_norm2, exp_certified, ln_certified,
+    normal_cdf_certified, normal_pdf_certified,
 };
 
 use crate::art::{ArtConfig, ArtOutcome, ArtSeed, ArtSession, ArtStatus};
@@ -1414,7 +1415,7 @@ fn kernel(a: [f64; 3], b: [f64; 3], length_scale: f64) -> f64 {
     if scale2 == 0.0 {
         return zero_scale_kernel(chord2);
     }
-    (-0.5 * chord2 / scale2).exp()
+    exp_certified(-0.5 * chord2 / scale2)
 }
 
 /// Zero-scale limit of [`kernel`].
@@ -1577,7 +1578,8 @@ fn repulsion(x: ArrayView1<f64>) -> (f64, Array1<f64>) {
             let gap = angle(a, b);
             let inverse = 1.0 / (gap + f64::EPSILON);
             energy += inverse;
-            let weight = inverse * inverse / (gap.sin() + f64::EPSILON);
+            let sin_gap = blue_norm2(&cross(a, b));
+            let weight = inverse * inverse / (sin_gap + f64::EPSILON);
             let cosine = dot3(a, b);
             for k in 0..3 {
                 gradient[3 * i + k] += weight * (b[k] - cosine * a[k]);
@@ -1696,7 +1698,7 @@ impl SplitMix64 {
             let v = 2.0 * self.uniform() - 1.0;
             let r = u * u + v * v;
             if r > 0.0 && r < 1.0 {
-                return u * (-2.0 * r.ln() / r).sqrt();
+                return u * (-2.0 * ln_certified(r) / r).sqrt();
             }
         }
     }
