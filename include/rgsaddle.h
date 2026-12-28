@@ -1379,6 +1379,8 @@ RgsaddleIrc *rgsaddle_irc_create_from_surface(
     const rgsaddle_irc_config_t *config, int64_t n_atoms,
     const double *saddle, const double *masses, const double *seed,
     rgsaddle_surface_fn surface, void *user);
+/** On error the session retains the last accepted outer point and its
+ * curvature model. Retrying repeats the surface calls. */
 rgsaddle_status_t rgsaddle_irc_step(RgsaddleIrc *session, rgsaddle_surface_fn surface,
                       void *user, rgsaddle_report_t *out);
 rgsaddle_status_t rgsaddle_irc_position(const RgsaddleIrc *session, double *out);
