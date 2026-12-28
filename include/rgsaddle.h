@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 #define RGSADDLE_ABI_MAJOR 2u
-#define RGSADDLE_ABI_MINOR 83u
+#define RGSADDLE_ABI_MINOR 84u
 
 /**
  * Band config flags bit 0. When set, each evaluation calls the surface
@@ -1383,6 +1383,24 @@ RgsaddleIrc *rgsaddle_irc_create_from_surface(
  * curvature model. Retrying repeats the surface calls. */
 rgsaddle_status_t rgsaddle_irc_step(RgsaddleIrc *session, rgsaddle_surface_fn surface,
                       void *user, rgsaddle_report_t *out);
+
+/** One accepted IRC point (ABI 2.84). Read the 3*n_atoms coordinates in
+ * x1,y1,z1,... order, the energy and the report during this call only.
+ * Neither callback may reenter or free the session. */
+typedef rgsaddle_status_t (*rgsaddle_irc_sample_fn)(
+    void *user, int64_t n_atoms, const double *positions, double energy,
+    const rgsaddle_report_t *report);
+
+/** Trace a branch on one fixed surface, visiting each accepted outer step.
+ * max_steps must be positive. The step report gives the surface rows since
+ * the last visit, max_force and the arc in curvature. Check the last status
+ * for convergence. A successful call can exhaust max_steps. Returning an
+ * error from visit stops the walk at the reported geometry. A surface error
+ * keeps the last accepted point. No gradient survives the call. */
+rgsaddle_status_t rgsaddle_irc_trace(
+    RgsaddleIrc *session, rgsaddle_surface_fn surface, void *user,
+    int64_t max_steps, rgsaddle_irc_sample_fn visit, void *visit_user);
+
 rgsaddle_status_t rgsaddle_irc_position(const RgsaddleIrc *session, double *out);
 rgsaddle_status_t rgsaddle_irc_set_direction(RgsaddleIrc *session, int32_t direction);
 /**

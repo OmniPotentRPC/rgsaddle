@@ -490,6 +490,74 @@ pub unsafe extern "C" fn rgsaddle_irc_create_from_surface(
     }
 }
 
+fn irc_report(report: &crate::irc::IrcReport, evaluations: i32) -> RgsaddleReport {
+    RgsaddleReport {
+        version: RgsaddleVersion {
+            major: RGSADDLE_ABI_MAJOR,
+            minor: RGSADDLE_ABI_MINOR,
+        },
+        flags: 0,
+        status: i32::from(report.at_minimum),
+        evaluations,
+        max_force: report.max_force,
+        ci_index: -1,
+        iteration: report.inner_steps as i64,
+        curvature: report.arc,
+        rotations: 0,
+    }
+}
+
+/// One synchronous visit to a committed IRC geometry and its energy.
+pub type RgsaddleIrcSampleFn =
+    extern "C" fn(*mut c_void, i64, *const f64, f64, *const RgsaddleReport) -> i32;
+
+/// Trace at most `max_steps` outer steps with one fixed surface.
+///
+/// # Safety
+/// The session must be live and exclusively borrowed. The callbacks may only
+/// borrow their buffers during the call and must not reenter the session.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_irc_trace(
+    session: *mut RgsaddleIrc,
+    surface: Option<RgsaddleSurfaceFn>,
+    user: *mut c_void,
+    max_steps: i64,
+    visit: Option<RgsaddleIrcSampleFn>,
+    visit_user: *mut c_void,
+) -> i32 {
+    if session.is_null() {
+        return RGSADDLE_NULL_SESSION;
+    }
+    let Some(f) = surface else {
+        return RGSADDLE_NULL_SURFACE;
+    };
+    let (Some(sample), Ok(limit)) = (visit, usize::try_from(max_steps)) else {
+        return RGSADDLE_INVALID_PARAMETER;
+    };
+    if limit == 0 {
+        return RGSADDLE_INVALID_PARAMETER;
+    }
+    let session = unsafe { &mut *session };
+    let n_atoms = session.n_atoms;
+    let cs = CSurface::point(f, user, n_atoms);
+    let mut previous = 0;
+    match session.session.trace(&cs, limit, |x, report| {
+        let total = cs.evaluation_rows_checked().ok_or_else(|| {
+            SaddleError::Shape("IRC surface count exceeds the report range".into())
+        })?;
+        let out = irc_report(report, total - previous);
+        previous = total;
+        let row = x.as_standard_layout();
+        callback_status(
+            sample(visit_user, n_atoms, row.as_ptr(), report.energy, &out),
+            "IRC sample",
+        )
+    }) {
+        Ok(_) => RGSADDLE_OK,
+        Err(e) => status_of(&e),
+    }
+}
+
 /// # Safety
 /// `session` and `out` must be valid.
 #[unsafe(no_mangle)]
@@ -512,15 +580,7 @@ pub unsafe extern "C" fn rgsaddle_irc_step(
     let cs = CSurface::point(f, user, session.n_atoms);
     match session.session.step(&cs) {
         Ok(report) => {
-            let out = unsafe { &mut *out };
-            stamp_report(out);
-            out.status = if report.at_minimum { 1 } else { 0 };
-            out.evaluations = cs.evaluation_rows();
-            out.max_force = report.max_force;
-            out.ci_index = -1;
-            out.iteration = report.inner_steps as i64;
-            out.curvature = report.arc;
-            out.rotations = 0;
+            unsafe { out.write(irc_report(&report, cs.evaluation_rows())) };
             RGSADDLE_OK
         }
         Err(e) => status_of(&e),
@@ -696,7 +756,7 @@ mod irc_abi_tests {
         unsafe { rgsaddle_irc_free(sess) };
     }
 
-    fn irc_abi_points(max_move: f64) -> Vec<[f64; 6]> {
+    fn gs2_session(max_move: f64) -> *mut RgsaddleIrc {
         let saddle = [0.0; 6];
         let masses = [1.0, 1.0];
         let mut mode = [0.0; 6];
@@ -725,6 +785,11 @@ mod irc_abi_tests {
             rgsaddle_irc_create(&cfg, 2, saddle.as_ptr(), masses.as_ptr(), mode.as_ptr())
         };
         assert!(!sess.is_null());
+        sess
+    }
+
+    fn irc_abi_points(max_move: f64) -> Vec<[f64; 6]> {
+        let sess = gs2_session(max_move);
         let mut report = RgsaddleReport {
             version: RgsaddleVersion { major: 0, minor: 0 },
             flags: 0,
@@ -759,6 +824,77 @@ mod irc_abi_tests {
         let clamped = irc_abi_points(1e-3);
         assert!(clamped[0][0].abs() > 1e-3, "{clamped:?}");
         assert_eq!(clamped, irc_abi_points(10.0));
+    }
+
+    #[derive(Default)]
+    struct Branch {
+        positions: Vec<[f64; 6]>,
+        samples: Vec<(i64, f64, i32, u32, u32)>,
+        rows: i32,
+        stop: bool,
+    }
+
+    extern "C" fn count_well(user: *mut c_void, req: *mut RgsaddleSurfaceRequest) -> i32 {
+        unsafe { (*user.cast::<Branch>()).rows += 1 };
+        well_cb(user, req)
+    }
+
+    extern "C" fn collect(
+        user: *mut c_void,
+        n: i64,
+        positions: *const f64,
+        energy: f64,
+        report: *const RgsaddleReport,
+    ) -> i32 {
+        let branch = unsafe { &mut *user.cast::<Branch>() };
+        if n != 2 || positions.is_null() || report.is_null() {
+            return RGSADDLE_SHAPE;
+        }
+        let step = unsafe { &*report };
+        branch.positions.push(unsafe { positions.cast::<[f64; 6]>().read() });
+        branch.samples.push((
+            n, energy, step.evaluations, step.version.major, step.version.minor,
+        ));
+        if branch.stop { RGSADDLE_SURFACE_FAILED } else { RGSADDLE_OK }
+    }
+
+    #[test]
+    fn irc_trace_reports_each_accepted_point_and_only_the_rows_spent() {
+        let sess = gs2_session(0.0);
+        let mut branch = Branch::default();
+        let data = std::ptr::from_mut(&mut branch).cast::<c_void>();
+        let trace = |session, surface, max_steps, visitor| unsafe {
+            rgsaddle_irc_trace(session, surface, data, max_steps, visitor, data)
+        };
+        let cb = Some(count_well as RgsaddleSurfaceFn);
+        let visit = Some(collect as RgsaddleIrcSampleFn);
+        assert_eq!(trace(std::ptr::null_mut(), cb, 5, visit), RGSADDLE_NULL_SESSION);
+        assert_eq!(trace(sess, None, 5, visit), RGSADDLE_NULL_SURFACE);
+        assert_eq!(trace(sess, cb, 5, None), RGSADDLE_INVALID_PARAMETER);
+        for limit in [-1, 0] {
+            assert_eq!(trace(sess, cb, limit, visit), RGSADDLE_INVALID_PARAMETER);
+        }
+        assert_eq!(branch.rows, 0);
+        assert!(branch.positions.is_empty());
+        assert_eq!(trace(sess, cb, 5, visit), RGSADDLE_OK);
+        assert_eq!(branch.positions, irc_abi_points(0.0));
+        assert_eq!(branch.samples.len(), 5);
+        let mut charged = 0;
+        for (x, &(n, energy, rows, major, minor)) in branch.positions.iter().zip(&branch.samples) {
+            assert_eq!(n, 2);
+            assert_eq!((major, minor), (RGSADDLE_ABI_MAJOR, RGSADDLE_ABI_MINOR));
+            assert_eq!(energy.to_bits(), (x[0] * x[0] - 1.0).powi(2).to_bits());
+            assert!(rows > 0);
+            charged += rows;
+        }
+        assert_eq!(charged, branch.rows);
+        branch.stop = true;
+        assert_eq!(trace(sess, cb, 5, visit), RGSADDLE_SURFACE_FAILED);
+        assert_eq!(branch.positions.len(), 6);
+        let mut last = [0.0; 6];
+        assert_eq!(unsafe { rgsaddle_irc_position(sess, last.as_mut_ptr()) }, RGSADDLE_OK);
+        assert_eq!(last, branch.positions[5]);
+        unsafe { rgsaddle_irc_free(sess) };
     }
 
     const SPLIT_MASSES: [f64; 2] = [1.0, 16.0];

@@ -4,7 +4,7 @@ module rgsaddle
   private
 
   integer(c_int), parameter, public :: RGSADDLE_ABI_MAJOR = 2_c_int
-  integer(c_int), parameter, public :: RGSADDLE_ABI_MINOR = 83_c_int
+  integer(c_int), parameter, public :: RGSADDLE_ABI_MINOR = 84_c_int
   integer(c_int), parameter, public :: RGSADDLE_OK = 0_c_int
   integer(c_int), parameter, public :: RGSADDLE_NULL_SESSION = -1_c_int
   integer(c_int), parameter, public :: RGSADDLE_NULL_BAND = -2_c_int
@@ -285,7 +285,7 @@ module rgsaddle
   public :: init_band_config, init_minmode_config, init_pafi_config, init_ohtst_config, &
     abi_stamp, status_name, surface_proc, point_surface_proc, uint64_bits
 
-  public :: covalent_radius, irc_match_endpoints, irc_relax
+  public :: covalent_radius, irc_match_endpoints, irc_relax, irc_trace
 
   interface
     function covalent_radius(z, radius) bind(C, name="rgsaddle_covalent_radius") result(status)
@@ -318,6 +318,15 @@ module rgsaddle
       type(rgsaddle_report_t), intent(inout) :: report
       integer(c_int) :: status
     end function irc_relax
+
+    function irc_trace(session, surface, user, max_steps, visit, visit_user) &
+        bind(C, name="rgsaddle_irc_trace") result(status)
+      import :: c_int64_t, c_int, c_ptr, c_funptr
+      type(c_ptr), value :: session, user, visit_user
+      type(c_funptr), value :: surface, visit
+      integer(c_int64_t), value :: max_steps
+      integer(c_int) :: status
+    end function irc_trace
 
     function c_rgsaddle_abi_stamp(out) bind(C, name="rgsaddle_abi_stamp") result(status)
       import :: c_int, rgsaddle_version_t

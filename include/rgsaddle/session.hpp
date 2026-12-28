@@ -568,6 +568,11 @@ public:
         return Report::from_c(out);
     }
 
+    void trace(rgsaddle_surface_fn surface, void* user, std::int64_t max_steps,
+               rgsaddle_irc_sample_fn visit, void* visit_user) {
+        check(rgsaddle_irc_trace(handle_, surface, user, max_steps, visit, visit_user));
+    }
+
     void reset() { check(rgsaddle_irc_reset(handle_)); }
 
     void set_direction(int32_t direction) {
