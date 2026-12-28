@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 _Static_assert(RGSADDLE_ABI_MAJOR == 2u, "main ABI major");
-#define RGSADDLE_EXPECTED_ABI_MINOR 84u
+#define RGSADDLE_EXPECTED_ABI_MINOR 85u
 _Static_assert(RGSADDLE_ABI_MINOR == RGSADDLE_EXPECTED_ABI_MINOR, "ABI minor");
 _Static_assert(RGSADDLE_BAND_NO_MIN_MODE == (1ull << 3), "band flag bit 3");
 _Static_assert(RGSADDLE_BAND_SPLINE_REPARAM == (1ull << 4), "band flag bit 4");
@@ -1066,5 +1066,12 @@ typedef rgsaddle_status_t (*abi84_signature_rgsaddle_irc_trace)(
 _Static_assert(_Generic(&rgsaddle_irc_trace,
                         abi84_signature_rgsaddle_irc_trace: 1, default: 0),
                "rgsaddle_irc_trace signature");
+
+typedef rgsaddle_status_t (*abi85_signature_rgsaddle_irc_launch_shift)(
+    int64_t, int64_t, const double *, const double *, const double *,
+    const double *, double, double *);
+_Static_assert(_Generic(&rgsaddle_irc_launch_shift,
+                        abi85_signature_rgsaddle_irc_launch_shift: 1, default: 0),
+               "rgsaddle_irc_launch_shift signature");
 
 #endif
