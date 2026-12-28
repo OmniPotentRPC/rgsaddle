@@ -231,10 +231,40 @@ jobs:
               sys.exit("importing rgsaddle enabled the GIL")
           PY
 
+  # GitHub cancels a job that it finds no machine for. Every wheel has passed
+  # the test suite in its build, so a missing install test does not hold the
+  # upload. "Re-run failed jobs" catches up on it. The sdist has no other test.
+  installs:
+    name: No install test failed
+    needs: smoke
+    if: ${{ !cancelled() && needs.smoke.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    steps:
+      - name: Read the result of each install test
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" --jq '
+            .jobs[] | select(.name | startswith("smoke ("))
+            | (if .conclusion == "success" then "passed"
+               elif .conclusion == "cancelled" and (.runner_id // 0) == 0
+                 and (.steps // [] | length) == 0 and (.name | endswith(", wheel)"))
+               then "no-machine"
+               else "failed" end) + " " + .name' | tee results
+          sed -n 's/^no-machine /::warning::GitHub found no machine for /p' results
+          sed -n 's/^failed /::error::Not passed: /p' results
+          grep -q '^passed ' results
+          ! grep -q '^failed ' results
+
   publish:
     name: Publish to PyPI
-    needs: [tag, versions, wheels, sdist, smoke]
-    if: always() && needs.versions.result == 'success' && needs.wheels.result == 'success' && needs.sdist.result == 'success' && needs.smoke.result == 'success' && (needs.tag.result == 'success' || needs.tag.result == 'skipped') && needs.versions.outputs.tag != ''
+    needs: [tag, versions, wheels, sdist, installs]
+    if: always() && needs.versions.result == 'success' && needs.wheels.result == 'success' && needs.sdist.result == 'success' && needs.installs.result == 'success' && (needs.tag.result == 'success' || needs.tag.result == 'skipped') && needs.versions.outputs.tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: pypi
@@ -256,8 +286,8 @@ jobs:
 
   release:
     name: Publish GitHub release
-    needs: [tag, versions, wheels, sdist, smoke, publish]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
