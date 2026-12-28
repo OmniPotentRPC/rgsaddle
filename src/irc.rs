@@ -29,6 +29,8 @@
 //! [`mod@crate::saddle_index`].
 
 pub mod endpoints;
+mod launch;
+pub use launch::launch_shift;
 
 use ndarray::{Array1, Array2, ArrayView1};
 use rgmin::vecops::{axpy, dot, nrm2, nrminf};
