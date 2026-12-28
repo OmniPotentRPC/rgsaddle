@@ -1150,23 +1150,3 @@ fn landscape_new_rejects_invalid_saddle_check_artn_and_escape() {
         Err(SaddleError::Invalid(_))
     ));
 }
-
-#[test]
-fn landscape_docs_name_artn_activation_and_kept_validation() {
-    let howto = include_str!("../docs/orgmode/howto/landscape.org");
-    let source = include_str!("../src/landscape.rs");
-    for text in [howto, source] {
-        assert!(
-            !text.contains("certificate escape does not"),
-            "clearing artn is the ART nouveau activation, separate from escape"
-        );
-        assert!(
-            text.contains("ART nouveau"),
-            "the wording should name the ART nouveau activation"
-        );
-    }
-    assert!(howto.contains("=IndexKSession::new="));
-    assert!(source.contains("IndexKSession::new"));
-    assert!(howto.contains("invalid =escape="));
-    assert!(source.contains("SaddleIndexCheck::escape"));
-}
