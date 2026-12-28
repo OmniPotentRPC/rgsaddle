@@ -7,6 +7,62 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 <!-- towncrier release notes start -->
 
+## [Unreleased]
+
+### Added
+
+- A reproducible build and test gate runs `ci/gate/plan.json` through
+  `ci/gate/run.py`. The pixi leg covers x86_64 and the EESSI leg covers
+  x86_64 and aarch64. `ci/gate/plan.ncl` is the source of the plan and of
+  `.github/workflows/gate.yml`.
+
+- C ABI minor 81 adds optional analytic Hessian vector products.
+  `BandSurface::hessian_vector` supplies Cartesian Hessian actions for
+  `BandRtr`. `rgsaddle_band_set_hvp` and `rgsaddle_minmode_set_hvp`
+  register those actions from C, and `Band::set_hvp` and `MinMode::set_hvp`
+  wrap them in C++.
+
+- C ABI minor 80 adds standard atomic mass lookup by atomic number or symbol
+  and mass weighted finite difference Vineyard prefactors through
+  `rgsaddle_atomic_mass`, `rgsaddle_atomic_mass_by_symbol`,
+  `rgsaddle_vineyard_config_default`, and `rgsaddle_vineyard_fd`.
+  `hessian_free` supplies matrix-free Hessian actions, Lanczos lowest modes
+  and stochastic Lanczos log-determinant ratios.
+  `vineyard_prefactor_weighted` requires exactly one more positive mode at
+  the minimum than at the saddle.
+
+- `berendsen_isotropic_scale` is one isotropic Berendsen step on the hydrostatic
+  tension from `finite_difference_cauchy_stress`.
+  `BerendsenIsotropic` is non-exhaustive.
+  Start from `Default` and use `with_max_strain_per_step` to cap the absolute
+  change of the volume factor.
+  The caller supplies that tension, and the function does not add the kinetic
+  pressure.
+  The scale multiplies every cell vector and every Cartesian position, including
+  the entries off the diagonal of a triclinic cell.
+
+### Changed
+
+- The C and Python stencil defaults for ART now come from `ArtNConfig`.
+  `RGSADDLE_STENCIL_KEY_ART_THRESHOLD` and `art_threshold` default to `-0.01`,
+  and `RGSADDLE_STENCIL_KEY_ART_PUSH` and `art_push` default to `3`.
+
+### Fixed
+
+- The LAMMPS lambda path reads the live session potential when
+  `lammpc_session_md_potential_energy` is absent, and a lambda of one does
+  not require the mixing hook.
+  `LammpsHyperplaneSampler` reports `excluded_modes` as constrained
+  directions. The crystal identity check rejects a lattice translation.
+  Python maps `NOT_EQUILIBRATED` and `INSUFFICIENT_EFFECTIVE_SAMPLES` to
+  the C values.
+
+- A periodic atomic band keeps each neighbour-link image shift continuous
+  between steps, using minimage's Euclidean displacement. The simplified
+  string, the spline tangent, and the trust-region stepper use the same
+  stored shifts. Slabs and wires take their image translations from
+  linkcell. A nonfinite or dependent cell is rejected.
+
 ## [3.3.0] - 2026-12-26
 
 ### Added
@@ -86,6 +142,10 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Developer
 
+- The Linux wheel builds install rustup on `manylinux_2_28`, whose curl does not
+  know `--retry-all-errors`.
+- The ThreadSanitizer runs leave pytest's faulthandler dump off, so that dump is
+  not reported as a data race in CPython.
 - The Linux wheel smoke job sets up a host Python before it audits the stable ABI, so `python -m pip install abi3audit` finds an interpreter.
 - The wheel builds retry the rustup install when a download from the Rust distribution server times out.
 - The ASE and wheel test runs allow 600 seconds for each test.

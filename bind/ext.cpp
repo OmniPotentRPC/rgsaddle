@@ -1130,6 +1130,85 @@ SaddleIndexPy saddle_index_py(nb::callable fn, Vector x, nb::handle gradient, nb
   return saddle_index_from(raw, std::move(curvatures));
 }
 
+struct VineyardReportPy {
+  double prefactor_hz = 0.0;
+  double nu0_thz = 0.0;
+  double unstable_eigenvalue = 0.0;
+  std::int64_t n_min_modes = 0;
+  std::int64_t n_saddle_modes = 0;
+  std::int64_t evaluations = 0;
+};
+
+double atomic_mass_py(nb::object element) {
+  double out = 0.0;
+  rgsaddle_status_t status = RGSADDLE_INVALID_PARAMETER;
+  if (nb::isinstance<nb::int_>(element) && !nb::isinstance<nb::bool_>(element)) {
+    const auto z = nb::cast<std::int64_t>(element);
+    if (z < 1 || z > 118) {
+      throw nb::value_error("atomic number must be in 1..118");
+    }
+    status = rgsaddle_atomic_mass(static_cast<std::int32_t>(z), &out);
+  } else if (nb::isinstance<nb::str>(element)) {
+    const auto sym = nb::cast<std::string>(element);
+    status = rgsaddle_atomic_mass_by_symbol(sym.c_str(), &out);
+  } else {
+    throw nb::type_error("element must be an int atomic number or str symbol");
+  }
+  if (status != RGSADDLE_OK) {
+    throw nb::value_error("unknown chemical element");
+  }
+  return out;
+}
+
+VineyardReportPy vineyard_prefactor_fd_py(nb::callable fn, Vector x_min, Vector x_saddle,
+                                          Vector atom_masses, double step,
+                                          const std::string &difference, double positive_tol,
+                                          double negative_tol) {
+  if (x_min.shape(0) <= 0 || x_min.shape(0) % 3 != 0) {
+    throw nb::value_error("x_min must hold a positive multiple of three values");
+  }
+  const auto dof = static_cast<std::int64_t>(x_min.shape(0));
+  if (static_cast<std::int64_t>(x_saddle.shape(0)) != dof) {
+    throw nb::value_error("x_saddle length must match x_min");
+  }
+  const auto n_atoms = dof / 3;
+  if (static_cast<std::int64_t>(atom_masses.shape(0)) != n_atoms) {
+    throw nb::value_error("atom_masses length must equal the atom count");
+  }
+  std::int32_t diff_code = 1;
+  if (difference == "forward") {
+    diff_code = RGSADDLE_DIFFERENCE_FORWARD;
+  } else if (difference == "central") {
+    diff_code = RGSADDLE_DIFFERENCE_CENTRAL;
+  } else {
+    throw nb::value_error("difference must be 'forward' or 'central'");
+  }
+  rgsaddle_vineyard_config_t cfg{};
+  rgsaddle_vineyard_config_default(&cfg);
+  cfg.step = step;
+  cfg.difference = diff_code;
+  cfg.positive_tol = positive_tol;
+  cfg.negative_tol = negative_tol;
+
+  rgbind::CallContext ctx;
+  ConnectCallback state{&fn, &ctx};
+  rgsaddle_vineyard_report_t raw{};
+  rgsaddle_status_t status = RGSADDLE_OK;
+  {
+    nb::gil_scoped_release release;
+    status = rgsaddle_vineyard_fd(&cfg, n_atoms, x_min.data(), x_saddle.data(), atom_masses.data(),
+                                  connect_python_surface, &state, &raw);
+  }
+  if (ctx.has_error()) {
+    ctx.rethrow_if_set();
+  }
+  if (status != RGSADDLE_OK) {
+    status_error(status);
+  }
+  return VineyardReportPy{raw.prefactor_hz, raw.nu0_thz, raw.unstable_eigenvalue,
+                          raw.n_min_modes, raw.n_saddle_modes, raw.evaluations};
+}
+
 struct PySella {
   RgsaddleSellaSaddle *handle = nullptr;
   std::int64_t n_atoms = 0;
@@ -1580,7 +1659,8 @@ PyMinMode make_minmode(Vector x, Vector mode, const std::string &kind, double dr
 }
 
 void minmode_set_position(PyMinMode &self, Vector x, nb::handle gradient) {
-  if (self.handle == nullptr || x.shape(0) != self.n_atoms * 3) {
+  if (self.handle == nullptr ||
+      static_cast<std::int64_t>(x.shape(0)) != self.n_atoms * 3) {
     throw nb::value_error("position length must stay 3N");
   }
   const double *grad = nullptr;
@@ -2491,14 +2571,23 @@ NB_MODULE(_core, m) {
                    "Surface evaluations in this call.")
       .def("converged", &rgsaddle::StencilReport::converged, "True when status is converged.");
 
+  rgsaddle_artn_config_t artn_defaults{};
+  if (rgsaddle_artn_config_default(&artn_defaults) != RGSADDLE_OK) {
+    throw std::runtime_error("could not read the ART nouveau defaults");
+  }
+
   nb::class_<PyStencil>(m, "Stencil")
       .def_static(
           "point", &make_point, nb::arg("x").noconvert(), nb::arg("preset") = "dimer",
           nb::arg("mode") = nb::none(), nb::arg("dr") = 1e-3, nb::arg("force_tol") = 1e-3,
           nb::arg("max_move") = 0.2, nb::arg("rotation_tol") = 1e-4, nb::arg("max_rotations") = 20,
-          nb::arg("krylov_dim") = 12, nb::arg("threads") = 1, nb::arg("art_threshold") = 0.0,
-          nb::arg("art_push") = 20,
+          nb::arg("krylov_dim") = 12, nb::arg("threads") = 1,
+          nb::arg("art_threshold") = artn_defaults.eigenvalue_threshold,
+          nb::arg("art_push") = artn_defaults.lanczos_start,
           "Point search. dimer and lanczos follow MinModeSession. "
+          "art pushes along the seed with perpendicular relaxation, starts "
+          "Lanczos at art_push (default 3), and activates below art_threshold "
+          "(default -0.01), matching ArtNConfig. "
           "The dimer keeps its Polak-Ribiere rotation history across "
           "translations. rotation_angle_tol is the Rust default of five "
           "degrees and is not a Python argument, so the dimer stops on that "
@@ -2646,6 +2735,41 @@ NB_MODULE(_core, m) {
       "Lanczos on forward-difference Hessian actions, each one surface call. surface(x) is one "
       "image shaped (1, 3N). gradient at x saves one call; mode seeds the space; fixed is one "
       "uint8 per atom, 1 for a fixed atom.");
+
+  nb::class_<VineyardReportPy>(m, "VineyardReport")
+      .def_ro("prefactor_hz", &VineyardReportPy::prefactor_hz,
+              "Harmonic transition-state prefactor in s^-1 (Hz).")
+      .def_ro("nu0_thz", &VineyardReportPy::nu0_thz,
+              "Harmonic transition-state prefactor in THz.")
+      .def_ro("unstable_eigenvalue", &VineyardReportPy::unstable_eigenvalue,
+              "Single negative mass-weighted eigenvalue at the saddle in eV/(u A^2).")
+      .def_ro("n_min_modes", &VineyardReportPy::n_min_modes,
+              "Number of positive modes retained at the minimum.")
+      .def_ro("n_saddle_modes", &VineyardReportPy::n_saddle_modes,
+              "Number of positive modes retained at the saddle.")
+      .def_ro("evaluations", &VineyardReportPy::evaluations,
+              "Surface gradient evaluations consumed.");
+
+  m.def(
+      "atomic_mass", &atomic_mass_py, nb::arg("element"),
+      nb::sig("def atomic_mass(element: int | str) -> float"),
+      "Standard atomic mass in amu by atomic number (1..118) or IUPAC element symbol.");
+
+  m.def(
+      "vineyard_prefactor_fd", &vineyard_prefactor_fd_py, nb::arg("surface"),
+      nb::arg("x_min").noconvert(), nb::arg("x_saddle").noconvert(),
+      nb::arg("atom_masses").noconvert(), nb::arg("step") = 1e-2,
+      nb::arg("difference") = "central", nb::arg("positive_tol") = 1e-8,
+      nb::arg("negative_tol") = 1e-4,
+      nb::sig("def vineyard_prefactor_fd(surface: collections.abc.Callable[..., "
+              "tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]], "
+              "x_min: numpy.typing.NDArray[numpy.float64], "
+              "x_saddle: numpy.typing.NDArray[numpy.float64], "
+              "atom_masses: numpy.typing.NDArray[numpy.float64], "
+              "step: float = 0.01, difference: str = 'central', "
+              "positive_tol: float = 1e-08, negative_tol: float = 0.0001) -> VineyardReport"),
+      "Harmonic Vineyard prefactor from mass-weighted finite-difference Hessians on surface at "
+      "x_min and x_saddle.");
 
   m.def(
       "project_band", &project_band, nb::arg("positions").noconvert(), nb::arg("energies").noconvert(),
@@ -3325,6 +3449,13 @@ NB_MODULE(_core, m) {
       nb::arg("gate"), "Claim and wait, with the GIL released, until gate.release().");
   testing.def("set_last_error", [](const std::string &text) { rgsaddle_py_set_last_error(text.c_str()); },
               nb::arg("text"), "Replace the thread-local last-error text.");
+  testing.def(
+      "mapped_status",
+      [](int code) {
+        return rgbind::status_traits<rgsaddle_status_t>::code(static_cast<rgsaddle_status_t>(code));
+      },
+      nb::arg("code"),
+      "Integer produced by status_traits for an rgsaddle_status_t value.");
   testing.def("schedule_canonical", &schedule_canonical, nb::arg("ids").noconvert(), nb::arg("owners").noconvert(),
               nb::arg("reentrant").noconvert(), nb::arg("threads"),
               "Canonical owner schedule. The worker count is not part of the text.");

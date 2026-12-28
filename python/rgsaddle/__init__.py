@@ -24,6 +24,8 @@ from rgsaddle._core import (
     SessionReport as SessionReport,
     Stencil as Stencil,
     StencilReport as StencilReport,
+    VineyardReport as VineyardReport,
+    atomic_mass as atomic_mass,
     connect as connect,
     THERMODYNAMIC_DERIVATIVE as THERMODYNAMIC_DERIVATIVE,
     hyperplane_thermodynamic_integration as hyperplane_thermodynamic_integration,
@@ -34,6 +36,7 @@ from rgsaddle._core import (
     spline_resample as spline_resample,
     saddle_index as saddle_index,
     version as _version,
+    vineyard_prefactor_fd as vineyard_prefactor_fd,
 )
 
 from rgsaddle.adapters import (
@@ -136,7 +139,9 @@ __all__ = [
     "Stencil",
     "StencilReport",
     "THERMODYNAMIC_DERIVATIVE",
+    "VineyardReport",
     "__version__",
+    "atomic_mass",
     "connect",
     "from_ase",
     "from_chemfiles",
@@ -148,4 +153,5 @@ __all__ = [
     "reparametrize",
     "saddle_index",
     "spline_resample",
+    "vineyard_prefactor_fd",
 ]

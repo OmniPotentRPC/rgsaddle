@@ -1,0 +1,5 @@
+The crate depends on =rgsafemath-core= 0.14.1.
+Dimer trial and fitted rotation angles call =rgsafemath_core::atan2_certified=.
+Direction covers use =exp_certified=, =ln_certified=, and algebraic sphere norms instead of host =libm=.
+Generated covers now match bit for bit across platforms.
+A direction cover or dimer search can differ in its last digits from 0.12.

@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 #define RGSADDLE_ABI_MAJOR 2u
-#define RGSADDLE_ABI_MINOR 79u
+#define RGSADDLE_ABI_MINOR 82u
 
 /**
  * Band config flags bit 0. When set, each evaluation calls the surface
@@ -152,8 +152,13 @@ typedef enum {
   RGSADDLE_NULL_REPORT = -4,
   RGSADDLE_SHAPE = -5,
   RGSADDLE_SURFACE_FAILED = -6,
+  /** A required value was NaN or infinite. */
   RGSADDLE_NON_FINITE = -7,
   RGSADDLE_SOLVER = -8,
+  /**
+   * The struct version major is not the library major, or the minor is
+   * older than the call requires.
+   */
   RGSADDLE_ABI_MISMATCH = -9,
   RGSADDLE_ALLOC = -10,
   RGSADDLE_INVALID_PARAMETER = -11,
@@ -1389,6 +1394,44 @@ rgsaddle_status_t rgsaddle_irc_set_lengths(RgsaddleIrc *session, double kick,
 rgsaddle_status_t rgsaddle_irc_reset(RgsaddleIrc *session);
 void rgsaddle_irc_free(RgsaddleIrc *session);
 
+/** Single bond covalent radius in angstrom for 1 <= z <= 96. */
+rgsaddle_status_t rgsaddle_covalent_radius(int32_t z, double *out);
+
+/** Labelled IRC endpoint comparison, ABI minor 82.
+ * An orientation is +1 for forward to reactant and reverse to product,
+ * -1 for the opposite assignment and 0 for no unique assignment.
+ */
+typedef struct {
+  rgsaddle_version_t version;
+  uint64_t flags;
+  double separation;   /**< RMSD between the two relaxed references. */
+  double rmsd[2][2];   /**< Rows forward, reverse. Columns reactant, product. */
+  double radii[2];     /**< Capped displacement limits for reactant, product. */
+  int32_t graph_applicable;
+  int32_t balls_applicable;
+  int32_t graph;
+  int32_t balls;
+  int32_t assignment;  /**< Graph orientation for distinct graphs, else balls. */
+} rgsaddle_irc_match_t;
+
+/** Compare four relaxed structures without surface calls.
+ *
+ * Supply one radius per atom and four arrays of n_atoms Cartesian triples
+ * in the same units and atom order. Bond cutoffs are scale * (r_i + r_j).
+ * Use a positive force tolerance and the least positive curvature of each
+ * reference, or zero for unresolved curvature. The ratio has units of length.
+ * Supply NULL for bond_masks or n_atoms * (n_atoms - 1) / 2 writable bytes.
+ * For each i < j in row order bits 0 to 3 denote bonds in reactant, product,
+ * forward and reverse. No output buffer may overlap another buffer.
+ * A successful call reports geometry only. Check energy, force and index
+ * on the supplied surface before accepting an IRC.
+ */
+rgsaddle_status_t rgsaddle_irc_match_endpoints(
+    int64_t n_atoms, const double *radii, double scale,
+    const double *reactant, const double *product, const double *forward,
+    const double *reverse, double force_tolerance, double lambda_reactant,
+    double lambda_product, rgsaddle_irc_match_t *out, uint8_t *bond_masks);
+
 typedef struct RgsaddleSellaMin RgsaddleSellaMin;
 typedef struct RgsaddleConstraints RgsaddleConstraints;
 
@@ -2178,6 +2221,9 @@ rgsaddle_status_t rgsaddle_dyneb_mask(int64_t n_images, int64_t n_atoms,
  * (kept for compatibility); use rgsaddle_band_create for bands.
  * These symbols are additive: opaque handles and
  * rgsaddle_stencil_report_t.struct_size carry layout without RGSADDLE_ABI_MINOR.
+ * RGSADDLE_STENCIL_KEY_ART_THRESHOLD defaults to -0.01 and
+ * RGSADDLE_STENCIL_KEY_ART_PUSH defaults to 3, matching
+ * rgsaddle_artn_config_default.
  */
 typedef struct rgsaddle_stencil_config rgsaddle_stencil_config_t;
 typedef struct rgsaddle_stencil rgsaddle_stencil_t;
@@ -2235,6 +2281,10 @@ typedef struct {
  */
 const char *rgsaddle_last_error(void);
 
+/**
+ * Allocate a point-stencil configuration with the Stencil::point defaults;
+ * RGSADDLE_STENCIL_KEY_ART_PUSH is 3 (rgsaddle_artn_config_default).
+ */
 rgsaddle_stencil_config_t *rgsaddle_stencil_config_new(int32_t preset);
 rgsaddle_status_t rgsaddle_stencil_config_set_f64(rgsaddle_stencil_config_t *config,
                                                   int32_t key, double value);
@@ -3132,6 +3182,96 @@ rgsaddle_status_t rgsaddle_descriptor_band_energies(
 
 /** Destroy a descriptor-space NEB handle (`NULL` is a safe no-op). */
 void rgsaddle_descriptor_band_free(rgsaddle_descriptor_band_t *band);
+/**
+ * Mass-weighted finite-difference Vineyard prefactor controls. ABI minor 80.
+ * `flags` and `reserved` must be 0. `difference` is `rgsaddle_difference_t`.
+ */
+typedef struct {
+  rgsaddle_version_t version;
+  uint64_t flags;
+  double step;
+  int32_t difference;
+  int32_t reserved;
+  double positive_tol;
+  double negative_tol;
+} rgsaddle_vineyard_config_t;
+
+/**
+ * Mass-weighted Vineyard prefactor summary report. ABI minor 80.
+ */
+typedef struct {
+  rgsaddle_version_t version;
+  uint64_t flags;
+  double prefactor_hz;
+  double nu0_thz;
+  double unstable_eigenvalue;
+  int64_t n_min_modes;
+  int64_t n_saddle_modes;
+  int64_t evaluations;
+} rgsaddle_vineyard_report_t;
+
+/**
+ * Look up standard atomic mass in amu by atomic number `z` in [1, 118].
+ * ABI minor 80.
+ */
+rgsaddle_status_t rgsaddle_atomic_mass(int32_t z, double *out);
+
+/**
+ * Look up standard atomic mass in amu by IUPAC element symbol.
+ * ABI minor 80.
+ */
+rgsaddle_status_t rgsaddle_atomic_mass_by_symbol(const char *symbol,
+                                                 double *out);
+
+/**
+ * Fill `out` with default Vineyard finite-difference controls (step 1e-2,
+ * central differences, positive_tol 1e-8, negative_tol 1e-4). ABI minor 80.
+ */
+rgsaddle_status_t rgsaddle_vineyard_config_default(
+    rgsaddle_vineyard_config_t *out);
+
+/**
+ * Evaluate the harmonic Vineyard prefactor from dense finite-difference
+ * Hessians on `surface` at `x_min` and `x_saddle`. `x_min` and `x_saddle`
+ * hold `3 * n_atoms` doubles; `atom_masses` holds `n_atoms` positive masses
+ * in amu. ABI minor 80.
+ */
+rgsaddle_status_t rgsaddle_vineyard_fd(
+    const rgsaddle_vineyard_config_t *config, int64_t n_atoms,
+    const double *x_min, const double *x_saddle, const double *atom_masses,
+    rgsaddle_surface_fn surface, void *user,
+    rgsaddle_vineyard_report_t *report);
+
+/** Analytic Cartesian Hessian action for one band image, ABI minor 81. */
+typedef int (*rgsaddle_band_hvp_fn)(void *user, int64_t image, int64_t n_dof,
+                                    const double *position,
+                                    const double *vector, double *action);
+
+/** Analytic Cartesian Hessian action for one minimum mode point, ABI minor 81. */
+typedef int (*rgsaddle_minmode_hvp_fn)(void *user, int64_t n_dof,
+                                       const double *position,
+                                       const double *vector, double *action);
+
+/**
+ * Register an optional analytic Hessian vector product on a band, ABI minor 81.
+ * n_dof is 3 * n_atoms. NULL hvp clears the callback and restores finite
+ * differences. A NULL band returns RGSADDLE_NULL_BAND. Any other length
+ * returns RGSADDLE_SHAPE and leaves the stored callback unchanged.
+ */
+rgsaddle_status_t rgsaddle_band_set_hvp(RgsaddleBand *band,
+                                        rgsaddle_band_hvp_fn hvp, void *user,
+                                        int64_t n_dof);
+
+/**
+ * Register an optional analytic Hessian vector product on a minimum mode
+ * session, ABI minor 81. n_dof is 3 * n_atoms. NULL hvp clears the callback
+ * and restores gradient finite differences. A NULL session returns
+ * RGSADDLE_NULL_SESSION. Any other length returns RGSADDLE_SHAPE and leaves
+ * the stored callback unchanged.
+ */
+rgsaddle_status_t rgsaddle_minmode_set_hvp(RgsaddleMinMode *session,
+                                           rgsaddle_minmode_hvp_fn hvp,
+                                           void *user, int64_t n_dof);
 
 #ifdef __cplusplus
 }

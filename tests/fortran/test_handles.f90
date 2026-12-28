@@ -68,18 +68,14 @@ contains
   subroutine check_band_release()
     integer(c_int64_t), parameter :: n_atoms = 20000_c_int64_t
     integer(c_int64_t), parameter :: n_images = 3_c_int64_t
-    type, bind(C) :: mallinfo2_t
-      integer(c_size_t) :: arena, ordblks, smblks, hblks, hblkhd
-      integer(c_size_t) :: usmblks, fsmblks, uordblks, fordblks, keepcost
-    end type mallinfo2_t
     interface
-      type(mallinfo2_t) function c_mallinfo2() bind(C, name="mallinfo2")
-        import :: mallinfo2_t
-      end function c_mallinfo2
+      integer(c_size_t) function allocated_bytes() bind(C, name="test_allocated_bytes")
+        import :: c_size_t
+      end function allocated_bytes
     end interface
     type(band_handle) :: session
     type(rgsaddle_band_config_t) :: config
-    type(mallinfo2_t) :: before, created, released
+    integer(c_size_t) :: before, created, released
     real(c_double), allocatable :: positions(:, :, :)
     real(c_double) :: probe(3)
     integer(c_size_t) :: grew, dropped
@@ -90,18 +86,18 @@ contains
     positions(1, :, 2) = 0.5_c_double
     positions(1, :, 3) = 1.0_c_double
     call init_band_config(config)
-    before = c_mallinfo2()
+    before = allocated_bytes()
     status = session%create(config, n_images, n_atoms, positions)
     call check_status("create large band", status)
-    created = c_mallinfo2()
-    grew = (created%uordblks + created%hblkhd) - (before%uordblks + before%hblkhd)
+    created = allocated_bytes()
+    grew = created - before
     if (grew < 500000_c_size_t) then
       write(*, '(a,1x,i0)') 'FAIL band allocation not visible', grew
       stop 2
     end if
     call session%release()
-    released = c_mallinfo2()
-    dropped = (created%uordblks + created%hblkhd) - (released%uordblks + released%hblkhd)
+    released = allocated_bytes()
+    dropped = created - released
     if (dropped * 2_c_size_t < grew) then
       write(*, '(a,1x,i0,1x,i0)') 'FAIL band_free kept the session', grew, dropped
       stop 2

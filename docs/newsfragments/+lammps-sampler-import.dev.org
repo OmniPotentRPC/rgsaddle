@@ -1,0 +1,2 @@
+The LAMMPS hyperplane sampler test imports =ArrayView1=, so the
+optional-features build compiles again.

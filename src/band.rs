@@ -105,47 +105,44 @@ impl Cell {
         minimage::Cell::from_ase(self.0).ok()
     }
 
-    /// Wrap every per-atom 3-vector in `diff` to its nearest lattice
-    /// image. A fully periodic cell uses [`minimage::Cell::displacement`].
-    /// An orthorhombic cell keeps exactly `-L/2` and maps `+L/2` to
-    /// `-L/2`. A triclinic cell rounds half away from zero, so `-L/2`
-    /// along an edge of length `L` maps to `+L/2`. In a cell of length
-    /// 10, `[-5, 0, 0]` maps to `[5, 0, 0]`. A diagonal cell uses the
-    /// orthorhombic per-axis wrap. For a strongly skewed triclinic cell
-    /// the wrap is the image inside the reduced unit cell, which is the
-    /// minimum image whenever the displacement is shorter than half the
-    /// shortest cell height. Axes with a zero row (a slab's vacuum
-    /// direction, a molecule) are left unwrapped.
+    /// Periodic lattice of this cell, including slabs and wires.
+    fn partial_minimage(&self) -> Result<minimage::PartialCell, minimage::Error> {
+        let periodic = std::array::from_fn(|i| self.0[i].iter().any(|component| *component != 0.0));
+        minimage::PartialCell::from_ase(self.0, periodic)
+    }
+
+    /// Wrap every per-atom 3-vector in `diff` to its nearest Euclidean
+    /// lattice image. A zero row is an open direction, so slabs and
+    /// wires wrap only their periodic lattice.
     pub fn minimum_image(&self, diff: &mut Array1<f64>) {
         self.minimum_image_view(diff.view_mut());
     }
 
     /// [`Cell::minimum_image`] on borrowed storage.
+    ///
+    /// A cell that [`Cell::check`] rejected leaves `diff` unchanged.
+    /// Callers that build a session check first and return the error.
     pub(crate) fn minimum_image_view(&self, mut diff: ArrayViewMut1<f64>) {
-        if let Some(cell) = self.as_minimage() {
-            for a in 0..diff.len() / 3 {
-                let d = [diff[3 * a], diff[3 * a + 1], diff[3 * a + 2]];
-                let wrapped = cell.displacement([0.0; 3], d);
-                diff[3 * a] = wrapped[0];
-                diff[3 * a + 1] = wrapped[1];
-                diff[3 * a + 2] = wrapped[2];
-            }
+        let Ok(mini) = self.partial_minimage() else {
             return;
-        }
-        let h = &self.0;
-        let periodic: [bool; 3] = std::array::from_fn(|i| h[i].iter().any(|v| *v != 0.0));
-        // Partially periodic or singular: wrap only along axes whose
-        // lattice vector is the coordinate axis itself.
+        };
         for a in 0..diff.len() / 3 {
-            for c in 0..3 {
-                let l = h[c][c];
-                let axis_aligned = (0..3).all(|k| k == c || h[c][k] == 0.0);
-                if periodic[c] && axis_aligned && l > 0.0 {
-                    let x = diff[3 * a + c];
-                    diff[3 * a + c] = x - l * (x / l).round();
-                }
-            }
+            let base = 3 * a;
+            let wrapped = mini.displacement_euclidean(
+                [0.0, 0.0, 0.0],
+                [diff[base], diff[base + 1], diff[base + 2]],
+            );
+            diff[base] = wrapped[0];
+            diff[base + 1] = wrapped[1];
+            diff[base + 2] = wrapped[2];
         }
+    }
+
+    /// Reject a nonfinite or linearly dependent periodic cell.
+    pub(crate) fn check(&self) -> Result<(), SaddleError> {
+        self.partial_minimage()
+            .map(|_| ())
+            .map_err(|error| SaddleError::Invalid(format!("invalid periodic cell: {error}")))
     }
 
     /// Nonzero lattice translations, along the axes
@@ -153,31 +150,45 @@ impl Cell {
     /// displacement to another image shorter than `cutoff`. Empty when
     /// every wrapped axis has a cell height of more than twice the
     /// cutoff, where the minimum image is the only image in range.
+    ///
+    /// Heights and shifts come from the linkcell cell of the periodic
+    /// rows, so a skewed slab uses the same triclinic lattice as a full
+    /// cell. An open row takes no images.
     pub(crate) fn image_translations(&self, cutoff: f64) -> Vec<[f64; 3]> {
         // Bounds the enumeration on a cell far thinner than the cutoff.
-        const MAX_REACH: f64 = 16.0;
-        let h = &self.0;
-        let periodic: [bool; 3] = std::array::from_fn(|i| h[i].iter().any(|v| *v != 0.0));
-        // A wrapped displacement has a fractional component of at most
-        // 1/2 along each wrapped axis, so the image n steps away along
-        // it is at least (|n| - 1/2) heights long.
-        let reach = |height: f64| (cutoff / height + 0.5).floor().clamp(0.0, MAX_REACH) as i64;
+        const MAX_REACH: i64 = 16;
+        if !(cutoff.is_finite() && cutoff > 0.0) {
+            return Vec::new();
+        }
+        let periodic = std::array::from_fn(|i| self.0[i].iter().any(|component| *component != 0.0));
+        if periodic.iter().all(|axis| !*axis) {
+            return Vec::new();
+        }
+        let Ok(cell) = linkcell::cell_for_pbc(self.0, [0.0; 3], periodic) else {
+            return Vec::new();
+        };
+        let widths = cell.widths();
         let mut range = [0_i64; 3];
-        if periodic.iter().all(|p| *p)
-            && let Some(inv) = self.inverse()
-        {
-            for (i, slot) in range.iter_mut().enumerate() {
-                let norm = (inv[0][i].powi(2) + inv[1][i].powi(2) + inv[2][i].powi(2)).sqrt();
-                *slot = reach(1.0 / norm);
+        for axis in 0..3 {
+            if !periodic[axis] {
+                continue;
             }
-        } else {
-            for (c, slot) in range.iter_mut().enumerate() {
-                let l = h[c][c];
-                let axis_aligned = (0..3).all(|k| k == c || h[c][k] == 0.0);
-                if periodic[c] && axis_aligned && l > 0.0 {
-                    *slot = reach(l);
-                }
+            let height = widths[axis];
+            if !(height.is_finite() && height > 0.0) {
+                continue;
             }
+            // A wrapped displacement reaches at most half a height past
+            // the lattice plane, so image n is in range while
+            // (|n| - 1/2) * height is shorter than the cutoff.
+            let raw = (cutoff / height + 0.5).floor();
+            if !(raw.is_finite() && raw > 0.0) {
+                continue;
+            }
+            range[axis] = if raw > MAX_REACH as f64 {
+                MAX_REACH
+            } else {
+                raw as i64
+            };
         }
         let mut out = Vec::new();
         for n0 in -range[0]..=range[0] {
@@ -186,10 +197,7 @@ impl Cell {
                     if (n0, n1, n2) == (0, 0, 0) {
                         continue;
                     }
-                    let n = [n0 as f64, n1 as f64, n2 as f64];
-                    out.push(std::array::from_fn(|c| {
-                        n[0] * h[0][c] + n[1] * h[1][c] + n[2] * h[2][c]
-                    }));
+                    out.push(cell.lattice_shift(n0 as i32, n1 as i32, n2 as i32));
                 }
             }
         }
@@ -1047,6 +1055,22 @@ pub trait BandSurface: Sync {
         let _ = image;
         min_mode::one_row(self, position)
     }
+
+    /// Optional analytic Cartesian Hessian action on the interior images.
+    ///
+    /// `positions` has one row per band image and `direction` has one row
+    /// per interior image. Row `r` of a supplied product is the action of
+    /// the Hessian at `positions[r + 1]` on `direction[r]`, with shape
+    /// `(n_images - 2, dof)`. [`Ok`]`(None)` keeps the central difference
+    /// in [`crate::rtr::BandRtr`]. The default is [`Ok`]`(None)`.
+    fn hessian_vector(
+        &self,
+        positions: ArrayView2<f64>,
+        direction: ArrayView2<f64>,
+    ) -> Result<Option<Array2<f64>>, SaddleError> {
+        let _ = (positions, direction);
+        Ok(None)
+    }
 }
 
 /// Oriented cells and the Jacobian fixed at session build.
@@ -1138,6 +1162,8 @@ struct BandState {
     ids: Vec<crate::stencil::ImageId>,
     /// Dynamic NEB cache and the images pinned for the step in progress.
     dynamic: Mutex<dynamic::DynamicRun>,
+    /// Lattice shifts of neighbouring links in a periodic atomic band.
+    links: Option<LinkShifts>,
 }
 
 impl BandState {
@@ -1161,6 +1187,7 @@ impl BandState {
             work: Mutex::new(BandWork::default()),
             pool: None,
             dynamic: Mutex::new(dynamic::DynamicRun::default()),
+            links: None,
         }
     }
 
@@ -1367,6 +1394,67 @@ impl ImageWork {
             l_here: zero(),
         }
     }
+}
+
+/// Lattice shifts that map each link to its minimum image at the time
+/// the session chooses that link.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LinkShifts {
+    shifts: Vec<Array1<f64>>,
+}
+
+impl LinkShifts {
+    pub(crate) fn new(cell: &Cell, positions: ArrayView2<f64>) -> Self {
+        let count = positions.nrows().saturating_sub(1);
+        let mut links = Self {
+            shifts: vec![Array1::zeros(positions.ncols()); count],
+        };
+        for link in 0..count {
+            links.refresh(cell, positions, link);
+        }
+        links
+    }
+
+    fn refresh(&mut self, cell: &Cell, positions: ArrayView2<f64>, link: usize) {
+        let raw = &positions.row(link + 1) - &positions.row(link);
+        let mut shift = Array1::zeros(raw.len());
+        let Ok(mini) = cell.partial_minimage() else {
+            return;
+        };
+        for atom in 0..raw.len() / 3 {
+            let base = 3 * atom;
+            let dr = [raw[base], raw[base + 1], raw[base + 2]];
+            let wrapped = mini.displacement_euclidean([0.0, 0.0, 0.0], dr);
+            shift[base] = dr[0] - wrapped[0];
+            shift[base + 1] = dr[1] - wrapped[1];
+            shift[base + 2] = dr[2] - wrapped[2];
+        }
+        self.shifts[link] = shift;
+    }
+
+    fn apply(&self, link: usize, mut diff: ArrayViewMut1<'_, f64>) -> bool {
+        match self.shifts.get(link) {
+            Some(shift) => {
+                Zip::from(&mut diff).and(shift).for_each(|d, &s| *d -= s);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+pub(crate) fn wrap_link(
+    cell: &Cell,
+    links: Option<&LinkShifts>,
+    link: usize,
+    mut diff: ArrayViewMut1<'_, f64>,
+) {
+    if let Some(known) = links
+        && known.apply(link, diff.view_mut())
+    {
+        return;
+    }
+    cell.minimum_image_view(diff);
 }
 
 /// Storage that one band evaluation and assembly hand to the next.
@@ -2142,6 +2230,7 @@ fn image_force(
     gradients: &Array2<f64>,
     metric: Option<(&Exp, Option<&[usize]>)>,
 ) -> Result<(Array1<f64>, Option<Array1<f64>>), SaddleError> {
+    let links = state.links.as_ref();
     let dof = endpoint_first.len();
     let n_images = energies.len();
     let row = |k: usize| -> ArrayView1<f64> {
@@ -2157,8 +2246,8 @@ fn image_force(
     let mut pos_diff_next = &pos_next - &pos;
     let mut pos_diff_prev = &pos - &pos_prev;
     if let Some(cell) = &config.cell {
-        cell.minimum_image(&mut pos_diff_next);
-        cell.minimum_image(&mut pos_diff_prev);
+        wrap_link(cell, links, i, pos_diff_next.view_mut());
+        wrap_link(cell, links, i - 1, pos_diff_prev.view_mut());
     }
     zero_fixed(&config.fixed_atoms, &mut pos_diff_next);
     zero_fixed(&config.fixed_atoms, &mut pos_diff_prev);
@@ -2429,6 +2518,7 @@ fn image_force_into(
     gradients: &Array2<f64>,
     w: &mut ImageWork,
     mut out: ArrayViewMut1<f64>,
+    links: Option<&LinkShifts>,
 ) -> Result<(), SaddleError> {
     let dof = endpoint_first.len();
     let n_images = energies.len();
@@ -2464,8 +2554,8 @@ fn image_force_into(
         .and(pos_prev)
         .for_each(|d, &a, &b| *d = a - b);
     if let Some(cell) = &config.cell {
-        cell.minimum_image_view(diff_next.view_mut());
-        cell.minimum_image_view(diff_prev.view_mut());
+        wrap_link(cell, links, i, diff_next.view_mut());
+        wrap_link(cell, links, i - 1, diff_prev.view_mut());
     }
     zero_fixed(&config.fixed_atoms, diff_next);
     zero_fixed(&config.fixed_atoms, diff_prev);
@@ -2613,9 +2703,11 @@ pub fn climbing_image(
         flat.view(),
         energies.view(),
         gradients.view(),
+        None,
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn climb_target(
     config: &BandConfig,
     max_i: usize,
@@ -2624,6 +2716,7 @@ fn climb_target(
     x: ArrayView1<f64>,
     energies: ArrayView1<f64>,
     gradients: ArrayView2<f64>,
+    links: Option<&LinkShifts>,
 ) -> Option<usize> {
     let dof = endpoint_first.len();
     let last = energies.len() - 1;
@@ -2635,7 +2728,13 @@ fn climb_target(
         };
         let mut along = &next - &pos;
         if let Some(cell) = &config.cell {
-            cell.minimum_image(&mut along);
+            if end == 0 {
+                wrap_link(cell, links, 0, along.view_mut());
+            } else {
+                along.mapv_inplace(|value| -value);
+                wrap_link(cell, links, last - 1, along.view_mut());
+                along.mapv_inplace(|value| -value);
+            }
         }
         zero_fixed(&config.fixed_atoms, &mut along);
         let length = along.dot(&along).sqrt();
@@ -2741,6 +2840,7 @@ fn spline_session_force(
     energies: &Array1<f64>,
     gradients: &Array2<f64>,
     ci: Option<usize>,
+    links: Option<&LinkShifts>,
 ) -> Result<Array1<f64>, SaddleError> {
     let dof = endpoint_first.len();
     let n_images = energies.len();
@@ -2765,6 +2865,7 @@ fn spline_session_force(
         gradients.view(),
         spring.as_ref(),
         ci,
+        links,
     )?;
     Ok(force)
 }
@@ -2850,6 +2951,7 @@ fn assemble_image_force(
             gradients,
             work,
             projected,
+            state.links.as_ref(),
         )?,
     }
     Ok(())
@@ -2890,6 +2992,7 @@ fn assemble_band_with(
         x,
         energies.view(),
         gradients.view(),
+        state.links.as_ref(),
     );
     let climbing = config.climbing.is_some();
     let armed = climbing && state.armed.load(Ordering::Relaxed);
@@ -2951,6 +3054,7 @@ fn assemble_band_with(
             energies,
             gradients,
             ci_at,
+            state.links.as_ref(),
         )?;
     } else if let Some(pool) = &state.pool {
         use rayon::prelude::*;
@@ -3073,6 +3177,7 @@ fn assemble_band_with(
                     energies,
                     gradients,
                     Some(ci_i),
+                    state.links.as_ref(),
                 )?;
             } else {
                 let index = ci_i - 1;
@@ -3441,6 +3546,14 @@ impl<S: BandSurface> BandSurface for CachedBandSurface<'_, S> {
         gradients.assign(&eval.gradients);
         Ok(())
     }
+
+    fn hessian_vector(
+        &self,
+        positions: ArrayView2<f64>,
+        direction: ArrayView2<f64>,
+    ) -> Result<Option<Array2<f64>>, SaddleError> {
+        self.surface.hessian_vector(positions, direction)
+    }
 }
 
 /// The rgmin solver of a band: the per-atom cap, the quick-min options,
@@ -3649,6 +3762,9 @@ impl BandSession {
             return Err(SaddleError::NonFinite("band positions"));
         }
         rigid::reject(&config, dof)?;
+        if let Some(cell) = &config.cell {
+            cell.check()?;
+        }
         check_fixed(&config, initial.view())?;
         let method = if config.quickmin {
             Method::QuickMin
@@ -3737,6 +3853,11 @@ impl BandSession {
             session.pin_fixed();
         }
         session.state.install_dynamic(session.config.dynamic);
+        if let Some(cell) = session.config.cell
+            && session.solid.is_none()
+        {
+            session.state.links = Some(LinkShifts::new(&cell, session.positions.view()));
+        }
         if let Some(precon) = session.config.exp_precon {
             session.set_exp_precon(precon)?;
         }
@@ -3790,6 +3911,24 @@ impl BandSession {
     /// Give every interior image the first image's fixed coordinates.
     pub(crate) fn pin_fixed(&mut self) {
         pin_fixed_rows(&self.state.fixed, &mut self.positions);
+    }
+
+    pub(crate) fn refresh_links(&mut self) {
+        if let (Some(cell), Some(links)) = (&self.config.cell, self.state.links.as_mut()) {
+            *links = LinkShifts::new(cell, self.positions.view());
+        }
+    }
+
+    pub(crate) fn refresh_links_at(&mut self, image: usize) {
+        let n_images = self.positions.nrows();
+        if let (Some(cell), Some(links)) = (&self.config.cell, self.state.links.as_mut()) {
+            if image > 0 {
+                links.refresh(cell, self.positions.view(), image - 1);
+            }
+            if image + 1 < n_images {
+                links.refresh(cell, self.positions.view(), image);
+            }
+        }
     }
 
     /// Install the per-image exponential metric on the band solver, or
@@ -4458,6 +4597,7 @@ impl BandSession {
         // A written fit is stored exactly. The host-resync tolerance
         // would otherwise drop a small cloud's rotation.
         let row_tol = if shift.is_some() { 0.0 } else { SAME_ROW_TOL };
+        let mut replaced = Vec::new();
         for (i, new_row) in positions.outer_iter().enumerate() {
             let mut diff = &new_row - &self.positions.row(i);
             if let Some(cell) = &self.config.cell {
@@ -4467,6 +4607,7 @@ impl BandSession {
                 continue;
             }
             self.positions.row_mut(i).assign(&new_row);
+            replaced.push(i);
             if i == 0 || i == n_images - 1 {
                 self.state.set_endpoints(None);
                 self.free_end_state.forget_fixed_endpoint();
@@ -4480,6 +4621,9 @@ impl BandSession {
             moved = true;
         }
         self.pin_fixed();
+        for row in replaced {
+            self.refresh_links_at(row);
+        }
         if moved {
             self.invalidate_stale_exp();
             self.state.drop_last();
@@ -5329,6 +5473,7 @@ impl BandSession {
         };
         rtr.climb = self.state.ci().is_some();
         rtr.set_force_gate(self.state.force_gate);
+        rtr.links = self.state.links.clone();
         let stepped = rtr.step(&self.config, &cached, &mut trial);
         let interior: Array1<f64> = trial
             .slice(s![1..trial.nrows() - 1, ..])
@@ -5348,6 +5493,7 @@ impl BandSession {
         self.positions.assign(&trial);
         self.pin_fixed();
         self.invalidate_stale_exp();
+        self.refresh_links();
         self.iteration += 1;
         let max_force = self.state.last_max_force();
         let status = if max_force <= self.config.force_tol {
@@ -5430,6 +5576,73 @@ mod tests {
     }
 
     #[test]
+    fn skewed_slab_wraps_in_plane_and_keeps_the_open_component() {
+        let r3 = 3.0_f64.sqrt();
+        let cell = Cell([[4.0, 0.0, 0.0], [2.0, 2.0 * r3, 0.0], [0.0; 3]]);
+        let mut d = array![2.1, 2.0 * r3 + 0.2, 12.0];
+        cell.minimum_image(&mut d);
+        assert_abs_diff_eq!(d[0], 0.1, epsilon = 1e-12);
+        assert_abs_diff_eq!(d[1], 0.2, epsilon = 1e-12);
+        assert_abs_diff_eq!(d[2], 12.0, epsilon = 1e-12);
+    }
+
+    #[test]
+    fn skewed_half_tie_matches_the_stored_link_convention() {
+        let cell = Cell([[4.0, 0.0, 0.0], [3.0, 4.0, 0.0], [1.0, 2.0, 8.0]]);
+        let inverse = cell.inverse().expect("invertible cell");
+        let mut disagreement = None;
+        for sa in [-0.5, 0.0, 0.5] {
+            for sb in [-0.5, 0.0, 0.5] {
+                for sc in [-0.5, 0.0, 0.5] {
+                    let raw = Array1::from_iter(
+                        (0..3).map(|c| sa * cell.0[0][c] + sb * cell.0[1][c] + sc * cell.0[2][c]),
+                    );
+                    let mut fractional = raw.clone();
+                    let shift: [f64; 3] = std::array::from_fn(|i| {
+                        (raw[0] * inverse[0][i] + raw[1] * inverse[1][i] + raw[2] * inverse[2][i])
+                            .round()
+                    });
+                    for c in 0..3 {
+                        fractional[c] -= shift[0] * cell.0[0][c]
+                            + shift[1] * cell.0[1][c]
+                            + shift[2] * cell.0[2][c];
+                    }
+                    let mut direct = raw.clone();
+                    cell.minimum_image(&mut direct);
+                    if direct
+                        .iter()
+                        .zip(&fractional)
+                        .any(|(a, b)| (a - b).abs() > 1e-12)
+                    {
+                        disagreement = Some((raw, direct));
+                    }
+                }
+            }
+        }
+        let (raw, direct) = disagreement.expect("a skewed half tie differs from fractional round");
+        let mut positions = Array2::zeros((2, 3));
+        positions.row_mut(1).assign(&raw);
+        let links = LinkShifts::new(&cell, positions.view());
+        let mut stored = raw;
+        assert!(links.apply(0, stored.view_mut()));
+        assert_eq!(direct, stored);
+    }
+
+    #[test]
+    fn band_session_rejects_non_finite_and_singular_cells() {
+        let positions = array![[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.2, 0.0, 0.0]];
+        let cells = [
+            Cell([[f64::NAN, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+            Cell([[f64::INFINITY, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+            Cell([[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
+        ];
+        for cell in cells {
+            let config = BandConfig::default().with_cell(Some(cell));
+            assert!(BandSession::new(config, positions.clone()).is_err());
+        }
+    }
+
+    #[test]
     fn image_translations_reach_every_image_in_range() {
         let cube = Cell([[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]);
         assert!(cube.image_translations(4.0).is_empty());
@@ -5439,6 +5652,12 @@ mod tests {
         assert!(steps.iter().all(|t| t[2] == 0.0));
         let thin = Cell([[1e-3, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]);
         assert_eq!(thin.image_translations(4.0).len(), 32);
+        let skewed = Cell([[5.0, 0.0, 0.0], [4.0, 1.0, 0.0], [0.0, 0.0, 0.0]]);
+        let shear = skewed.image_translations(3.0);
+        assert!(
+            shear.iter().any(|step| step[1].abs() > 0.5),
+            "skewed slab kept only axis aligned images: {shear:?}"
+        );
         // Every image of a wrapped displacement within the cutoff is the
         // wrapped one or one of the translations from it.
         let r3 = 3.0_f64.sqrt();
@@ -6991,6 +7210,132 @@ mod tests {
         assert!(
             refreshed,
             "a retreated Guenole step never refreshed the force"
+        );
+    }
+
+    struct Ramp;
+
+    impl BandSurface for Ramp {
+        fn eval(
+            &self,
+            positions: ArrayView2<f64>,
+            energies: &mut Array1<f64>,
+            gradients: &mut Array2<f64>,
+        ) -> Result<(), SaddleError> {
+            for r in 0..positions.nrows() {
+                energies[r] = -0.1 * positions[(r, 0)];
+                gradients.row_mut(r).assign(&array![-0.1, 0.0, 0.0]);
+            }
+            Ok(())
+        }
+    }
+
+    fn ramp_session(cell: Cell, middle: [f64; 3], end: [f64; 3]) -> BandSession {
+        let config = BandConfig::default()
+            .with_climbing(None)
+            .with_min_mode(None)
+            .with_saddle_check(None)
+            .with_remove_translation(false)
+            .with_cell(Some(cell));
+        let positions = array![
+            [0.0, 0.0, 0.0],
+            [middle[0], middle[1], middle[2]],
+            [end[0], end[1], end[2]]
+        ];
+        BandSession::new(config, positions).expect("ramp band session")
+    }
+
+    fn middle_force(session: &BandSession, middle: [f64; 3]) -> f64 {
+        let first = session.positions.row(0).to_owned();
+        let last = session.positions.row(2).to_owned();
+        let x = array![middle[0], middle[1], middle[2]];
+        let (_, projected, _) = assemble_band(
+            &session.config,
+            &session.state,
+            &Ramp,
+            first.view(),
+            last.view(),
+            x.view(),
+        )
+        .expect("assemble ramp");
+        projected[0]
+    }
+
+    #[test]
+    fn spring_force_is_continuous_across_the_half_cell_displacement() {
+        let delta = 0.000001;
+        let cell = Cell([[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]);
+        let session = ramp_session(cell, [5.0 - delta, 0.0, 0.0], [12.0, 0.0, 0.0]);
+        let below = middle_force(&session, [5.0 - delta, 0.0, 0.0]);
+        let above = middle_force(&session, [5.0 + delta, 0.0, 0.0]);
+        assert_abs_diff_eq!(below, -10.0, epsilon = 0.001);
+        assert_abs_diff_eq!(above, -10.0, epsilon = 0.001);
+    }
+
+    #[test]
+    fn band_wrapped_by_the_host_keeps_its_links() {
+        let delta = 0.000001;
+        let cell = Cell([[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]);
+        let mut session = ramp_session(cell, [5.0 - delta, 0.0, 0.0], [12.0, 0.0, 0.0]);
+        session
+            .set_positions(array![
+                [0.0, 0.0, 0.0],
+                [5.0 - delta + 10.0, 0.0, 0.0],
+                [12.0, 0.0, 0.0]
+            ])
+            .expect("wrap-host handoff");
+        assert_abs_diff_eq!(
+            session.positions[(1, 0)],
+            5.0 - delta,
+            epsilon = 0.000000000001
+        );
+        assert_abs_diff_eq!(
+            middle_force(&session, [5.0 + delta, 0.0, 0.0]),
+            -10.0,
+            epsilon = 0.001
+        );
+    }
+
+    #[test]
+    fn replaced_row_takes_the_minimum_image_afresh() {
+        let cell = Cell([[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]);
+        let mut session = ramp_session(cell, [4.9, 0.0, 0.0], [12.0, 0.0, 0.0]);
+        session
+            .set_positions(array![[0.0, 0.0, 0.0], [5.1, 0.0, 0.0], [12.0, 0.0, 0.0]])
+            .expect("replace middle image");
+        let expected = LinkShifts::new(&cell, session.positions.view());
+        assert_eq!(
+            session.state.links.as_ref().expect("periodic links").shifts,
+            expected.shifts
+        );
+    }
+
+    #[test]
+    fn rtr_position_replacement_refreshes_periodic_links() {
+        let cell = Cell([[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]);
+        let mut session = ramp_session(cell, [4.9, 0.0, 0.0], [12.0, 0.0, 0.0]);
+        session
+            .set_rtr(Some(crate::rtr::RtrConfig::default()))
+            .expect("RTR configuration");
+        session.state.links = Some(LinkShifts::default());
+        session.step(&Ramp).expect("RTR step");
+        let expected = LinkShifts::new(&cell, session.positions.view());
+        assert_eq!(
+            session.state.links.as_ref().expect("periodic links").shifts,
+            expected.shifts
+        );
+    }
+
+    #[test]
+    fn triclinic_link_uses_euclidean_minimum_image() {
+        let cell = Cell([[10.0, 0.0, 0.0], [6.0, 9.0, 0.0], [2.0, 3.0, 8.0]]);
+        let middle = [-5.19587932, -2.75867889, 2.40440167];
+        let end = [2.0, -2.75867889, 2.40440167];
+        let session = ramp_session(cell, middle, end);
+        let shift = middle_force(&session, middle);
+        assert!(
+            shift < 0.0,
+            "force should follow the Euclidean image: {shift}"
         );
     }
 }

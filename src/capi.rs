@@ -12,7 +12,7 @@ use std::ffi::c_void;
 use std::os::raw::c_char;
 use std::slice;
 
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rgmin::{FireKind, Method};
 
 #[cfg(feature = "conf")]
@@ -38,7 +38,7 @@ use crate::tangent::TangentKind;
 /// The RGSADDLE ABI MAJOR.
 pub const RGSADDLE_ABI_MAJOR: u32 = 2;
 /// The RGSADDLE ABI MINOR.
-pub const RGSADDLE_ABI_MINOR: u32 = 79;
+pub const RGSADDLE_ABI_MINOR: u32 = 82;
 
 /// A band, min-mode or OCI-NEB config of this minor or newer certifies
 /// the saddle index at convergence by default.
@@ -528,6 +528,207 @@ impl PointSurface for CSurface {
     }
 }
 
+/// Analytic Cartesian Hessian action for one band image.
+///
+/// `image` counts from the first endpoint. `position`, `vector` and
+/// `action` each hold `n_dof` values. Return 0, or [`RGSADDLE_SHAPE`]
+/// when `n_dof` is not the session length.
+pub type RgsaddleBandHvpFn =
+    extern "C" fn(*mut c_void, i64, i64, *const f64, *const f64, *mut f64) -> i32;
+
+/// Analytic Cartesian Hessian action for one minimum mode point.
+///
+/// `position`, `vector` and `action` each hold `n_dof` values. Return
+/// 0, or [`RGSADDLE_SHAPE`] when `n_dof` is not the session length.
+pub type RgsaddleMinmodeHvpFn =
+    extern "C" fn(*mut c_void, i64, *const f64, *const f64, *mut f64) -> i32;
+
+struct BandHvp<'a, S: ?Sized> {
+    inner: &'a S,
+    hvp: RgsaddleBandHvpFn,
+    user: *mut c_void,
+}
+
+// The host owns the callback's thread safety. Sessions call it only
+// from the thread that entered the step.
+unsafe impl<S: ?Sized + Sync> Sync for BandHvp<'_, S> {}
+unsafe impl<S: ?Sized + Sync> Send for BandHvp<'_, S> {}
+
+fn callback_status(rc: i32, what: &str) -> Result<(), SaddleError> {
+    if rc == 0 {
+        Ok(())
+    } else if rc == RGSADDLE_SHAPE {
+        Err(SaddleError::Shape(format!("{what} length was refused")))
+    } else {
+        Err(SaddleError::Surface(format!("{what} callback rc={rc}")))
+    }
+}
+
+fn finite_action(action: &[f64], what: &'static str) -> Result<(), SaddleError> {
+    if action.iter().any(|value| !value.is_finite()) {
+        Err(SaddleError::NonFinite(what))
+    } else {
+        Ok(())
+    }
+}
+
+impl<S: BandSurface + ?Sized> BandSurface for BandHvp<'_, S> {
+    fn eval(
+        &self,
+        positions: ArrayView2<f64>,
+        energies: &mut Array1<f64>,
+        gradients: &mut Array2<f64>,
+    ) -> Result<(), SaddleError> {
+        self.inner.eval(positions, energies, gradients)
+    }
+
+    fn eval_with_ids(
+        &self,
+        ids: &[crate::stencil::ImageId],
+        positions: ArrayView2<f64>,
+        energies: &mut Array1<f64>,
+        gradients: &mut Array2<f64>,
+    ) -> Result<(), SaddleError> {
+        self.inner
+            .eval_with_ids(ids, positions, energies, gradients)
+    }
+
+    fn eval_cells(
+        &self,
+        positions: ArrayView2<f64>,
+        cells: &[Cell],
+        energies: &mut Array1<f64>,
+        gradients: &mut Array2<f64>,
+        stresses: &mut Array2<f64>,
+    ) -> Result<(), SaddleError> {
+        self.inner
+            .eval_cells(positions, cells, energies, gradients, stresses)
+    }
+
+    fn eval_image(
+        &self,
+        image: usize,
+        position: ArrayView1<f64>,
+    ) -> Result<(f64, Array1<f64>), SaddleError> {
+        self.inner.eval_image(image, position)
+    }
+
+    fn eval_indexed(
+        &self,
+        image: usize,
+        position: ArrayView1<f64>,
+    ) -> Result<(f64, Array1<f64>), SaddleError> {
+        self.inner.eval_indexed(image, position)
+    }
+
+    fn hessian_vector(
+        &self,
+        positions: ArrayView2<f64>,
+        direction: ArrayView2<f64>,
+    ) -> Result<Option<Array2<f64>>, SaddleError> {
+        let n_int = direction.nrows();
+        let dof = direction.ncols();
+        if positions.nrows() != n_int + 2 || positions.ncols() != dof {
+            return Err(SaddleError::Shape(
+                "band Hessian product length was refused".into(),
+            ));
+        }
+        let mut out = Array2::zeros((n_int, dof));
+        for row in 0..n_int {
+            let pos = positions.row(row + 1).to_vec();
+            let dir = direction.row(row).to_vec();
+            if pos.len() != dir.len() {
+                return Err(SaddleError::Shape(
+                    "band Hessian product length was refused".into(),
+                ));
+            }
+            let mut action = vec![0.0; dof];
+            let rc = (self.hvp)(
+                self.user,
+                (row + 1) as i64,
+                dof as i64,
+                pos.as_ptr(),
+                dir.as_ptr(),
+                action.as_mut_ptr(),
+            );
+            callback_status(rc, "band Hessian product")?;
+            finite_action(&action, "band Hessian product")?;
+            out.row_mut(row).assign(&ArrayView1::from(&action));
+        }
+        Ok(Some(out))
+    }
+}
+
+struct PointHvp<'a> {
+    inner: &'a CSurface,
+    hvp: RgsaddleMinmodeHvpFn,
+    user: *mut c_void,
+}
+
+// The host owns the callback's thread safety. Sessions call it only
+// from the thread that entered the step.
+unsafe impl Sync for PointHvp<'_> {}
+unsafe impl Send for PointHvp<'_> {}
+
+impl PointSurface for PointHvp<'_> {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        PointSurface::eval(self.inner, x)
+    }
+
+    fn excluded_modes(&self, x: ArrayView1<f64>) -> Result<Array2<f64>, SaddleError> {
+        self.inner.excluded_modes(x)
+    }
+
+    fn hessian_vector(
+        &self,
+        x: ArrayView1<f64>,
+        v: ArrayView1<f64>,
+    ) -> Result<Option<Array1<f64>>, SaddleError> {
+        if x.len() != v.len() {
+            return Err(SaddleError::Shape(
+                "minimum mode Hessian product length was refused".into(),
+            ));
+        }
+        let pos = x.to_vec();
+        let dir = v.to_vec();
+        let mut action = vec![0.0; pos.len()];
+        let rc = (self.hvp)(
+            self.user,
+            pos.len() as i64,
+            pos.as_ptr(),
+            dir.as_ptr(),
+            action.as_mut_ptr(),
+        );
+        callback_status(rc, "minimum mode Hessian product")?;
+        finite_action(&action, "minimum mode Hessian product")?;
+        Ok(Some(Array1::from(action)))
+    }
+}
+
+fn store_hvp<F>(
+    slot: &mut Option<F>,
+    user_slot: &mut *mut c_void,
+    hvp: Option<F>,
+    user: *mut c_void,
+    n_dof: i64,
+    n_atoms: i64,
+) -> i32 {
+    let Some(hvp) = hvp else {
+        *slot = None;
+        *user_slot = std::ptr::null_mut();
+        return RGSADDLE_OK;
+    };
+    let Some(expected) = n_atoms.checked_mul(3) else {
+        return RGSADDLE_SHAPE;
+    };
+    if n_dof != expected {
+        return RGSADDLE_SHAPE;
+    }
+    *slot = Some(hvp);
+    *user_slot = user;
+    RGSADDLE_OK
+}
+
 /// The RgsaddleBand.
 pub struct RgsaddleBand {
     session: BandSession,
@@ -535,12 +736,16 @@ pub struct RgsaddleBand {
     n_atoms: i64,
     per_image: bool,
     climbing_request: bool,
+    hvp: Option<RgsaddleBandHvpFn>,
+    hvp_user: *mut c_void,
 }
 
 /// The RgsaddleMinMode.
 pub struct RgsaddleMinMode {
     session: MinModeSession,
     n_atoms: i64,
+    hvp: Option<RgsaddleMinmodeHvpFn>,
+    hvp_user: *mut c_void,
 }
 
 fn method_of(v: i32, memory: i64) -> Method {
@@ -944,6 +1149,8 @@ unsafe fn band_from_parts(
                 n_atoms,
                 per_image,
                 climbing_request,
+                hvp: None,
+                hvp_user: std::ptr::null_mut(),
             }))
         }
         Err(_) => std::ptr::null_mut(),
@@ -1230,7 +1437,17 @@ pub unsafe extern "C" fn rgsaddle_band_step(
         climbing_request: band.climbing_request,
         rows: Default::default(),
     };
-    match band.session.step(&cs) {
+    let stepped = if let Some(hvp) = band.hvp {
+        let wrapped = BandHvp {
+            inner: &cs,
+            hvp,
+            user: band.hvp_user,
+        };
+        band.session.step(&wrapped)
+    } else {
+        band.session.step(&cs)
+    };
+    match stepped {
         Ok(report) => {
             let out = unsafe { &mut *out };
             stamp_report(out);
@@ -1381,6 +1598,36 @@ pub unsafe extern "C" fn rgsaddle_band_evaluation(
     RGSADDLE_OK
 }
 
+/// Register an optional analytic Hessian vector product on a band.
+///
+/// `n_dof` is `3 * n_atoms`. A null `hvp` clears the callback and
+/// restores finite differences. A different length returns
+/// [`RGSADDLE_SHAPE`] and leaves the stored callback unchanged.
+///
+/// # Safety
+/// `band` is a live session or null. `hvp` and `user` stay valid until
+/// replaced, cleared, or the session is freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_band_set_hvp(
+    band: *mut RgsaddleBand,
+    hvp: Option<RgsaddleBandHvpFn>,
+    user: *mut c_void,
+    n_dof: i64,
+) -> i32 {
+    if band.is_null() {
+        return RGSADDLE_NULL_BAND;
+    }
+    let band = unsafe { &mut *band };
+    store_hvp(
+        &mut band.hvp,
+        &mut band.hvp_user,
+        hvp,
+        user,
+        n_dof,
+        band.n_atoms,
+    )
+}
+
 /// # Safety
 /// `band` must come from [`rgsaddle_band_create`] and be freed once.
 #[unsafe(no_mangle)]
@@ -1475,7 +1722,12 @@ pub unsafe extern "C" fn rgsaddle_minmode_create(
         return std::ptr::null_mut();
     };
     match MinModeSession::new(mm_config, x, m) {
-        Ok(session) => Box::into_raw(Box::new(RgsaddleMinMode { session, n_atoms })),
+        Ok(session) => Box::into_raw(Box::new(RgsaddleMinMode {
+            session,
+            n_atoms,
+            hvp: None,
+            hvp_user: std::ptr::null_mut(),
+        })),
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -1500,7 +1752,17 @@ pub unsafe extern "C" fn rgsaddle_minmode_step(
     };
     let session = unsafe { &mut *session };
     let cs = CSurface::point(f, user, session.n_atoms);
-    match session.session.step(&cs) {
+    let stepped = if let Some(hvp) = session.hvp {
+        let wrapped = PointHvp {
+            inner: &cs,
+            hvp,
+            user: session.hvp_user,
+        };
+        session.session.step(&wrapped)
+    } else {
+        session.session.step(&cs)
+    };
+    match stepped {
         Ok(report) => {
             let out = unsafe { &mut *out };
             stamp_report(out);
@@ -1541,7 +1803,17 @@ pub unsafe extern "C" fn rgsaddle_minmode_estimate(
     };
     let session = unsafe { &mut *session };
     let cs = CSurface::point(f, user, session.n_atoms);
-    match session.session.push_estimate(&cs) {
+    let estimated = if let Some(hvp) = session.hvp {
+        let wrapped = PointHvp {
+            inner: &cs,
+            hvp,
+            user: session.hvp_user,
+        };
+        session.session.push_estimate(&wrapped)
+    } else {
+        session.session.push_estimate(&cs)
+    };
+    match estimated {
         Ok(est) => {
             let out = unsafe { &mut *out };
             stamp_report(out);
@@ -1556,6 +1828,36 @@ pub unsafe extern "C" fn rgsaddle_minmode_estimate(
         }
         Err(e) => status_of(&e),
     }
+}
+
+/// Register an optional analytic Hessian vector product on a minimum mode session.
+///
+/// `n_dof` is `3 * n_atoms`. A null `hvp` clears the callback and
+/// restores gradient finite differences. A different length returns
+/// [`RGSADDLE_SHAPE`] and leaves the stored callback unchanged.
+///
+/// # Safety
+/// `session` is a live session or null. `hvp` and `user` stay valid
+/// until replaced, cleared, or the session is freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_minmode_set_hvp(
+    session: *mut RgsaddleMinMode,
+    hvp: Option<RgsaddleMinmodeHvpFn>,
+    user: *mut c_void,
+    n_dof: i64,
+) -> i32 {
+    if session.is_null() {
+        return RGSADDLE_NULL_SESSION;
+    }
+    let session = unsafe { &mut *session };
+    store_hvp(
+        &mut session.hvp,
+        &mut session.hvp_user,
+        hvp,
+        user,
+        n_dof,
+        session.n_atoms,
+    )
 }
 
 /// xtsci name of [`rgsaddle_minmode_estimate`].
@@ -2441,6 +2743,221 @@ pub unsafe extern "C" fn rgsaddle_idpp_path(
         Ok(path) => {
             for (i, v) in path.iter().enumerate() {
                 out[i] = *v;
+            }
+            RGSADDLE_OK
+        }
+        Err(err) => status_of(&err),
+    }
+}
+
+/// Configuration for mass-weighted finite-difference Vineyard prefactors.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RgsaddleVineyardConfig {
+    /// ABI version this value was built against.
+    pub version: RgsaddleVersion,
+    /// Reserved flags; must be 0.
+    pub flags: u64,
+    /// Finite-difference step in length units.
+    pub step: f64,
+    /// Finite-difference scheme (`0` for forward, `1` for central).
+    pub difference: i32,
+    /// Reserved alignment padding; must be 0.
+    pub reserved: i32,
+    /// Positive-mode threshold on mass-weighted eigenvalues in eV/(u A^2).
+    pub positive_tol: f64,
+    /// Unstable-mode threshold magnitude on mass-weighted eigenvalues in eV/(u A^2).
+    pub negative_tol: f64,
+}
+
+/// Summary report from a mass-weighted Vineyard prefactor evaluation.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RgsaddleVineyardReport {
+    /// ABI version this value was built against.
+    pub version: RgsaddleVersion,
+    /// Reserved flags.
+    pub flags: u64,
+    /// Harmonic transition-state prefactor in s^-1 (Hz).
+    pub prefactor_hz: f64,
+    /// Harmonic transition-state prefactor in THz.
+    pub nu0_thz: f64,
+    /// Single unstable mass-weighted eigenvalue at the saddle in eV/(u A^2).
+    pub unstable_eigenvalue: f64,
+    /// Number of positive modes retained at the minimum.
+    pub n_min_modes: i64,
+    /// Number of positive modes retained at the saddle.
+    pub n_saddle_modes: i64,
+    /// Total point-surface gradient evaluations consumed.
+    pub evaluations: i64,
+}
+
+/// Look up standard atomic mass in amu by atomic number (`1..=118`).
+///
+/// # Safety
+/// `out` must point to one writable `f64`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_atomic_mass(z: i32, out: *mut f64) -> i32 {
+    if out.is_null() || !(1..=118).contains(&z) {
+        return RGSADDLE_INVALID_PARAMETER;
+    }
+    let Some(mass) = crate::atomic_mass(z as u8) else {
+        return RGSADDLE_INVALID_PARAMETER;
+    };
+    unsafe {
+        *out = mass;
+    }
+    RGSADDLE_OK
+}
+
+/// Look up standard atomic mass in amu by IUPAC element symbol.
+///
+/// # Safety
+/// `symbol` must be a valid null-terminated UTF-8 string and `out` must point
+/// to one writable `f64`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_atomic_mass_by_symbol(
+    symbol: *const std::ffi::c_char,
+    out: *mut f64,
+) -> i32 {
+    if symbol.is_null() || out.is_null() {
+        return RGSADDLE_INVALID_PARAMETER;
+    }
+    let Ok(sym) = unsafe { std::ffi::CStr::from_ptr(symbol) }.to_str() else {
+        return RGSADDLE_INVALID_PARAMETER;
+    };
+    let Some(mass) = crate::atomic_mass_by_symbol(sym) else {
+        return RGSADDLE_INVALID_PARAMETER;
+    };
+    unsafe {
+        *out = mass;
+    }
+    RGSADDLE_OK
+}
+
+/// Fill `out` with default mass-weighted Vineyard finite-difference controls.
+///
+/// # Safety
+/// `out` must point to one writable `RgsaddleVineyardConfig`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_vineyard_config_default(out: *mut RgsaddleVineyardConfig) -> i32 {
+    if out.is_null() {
+        return RGSADDLE_INVALID_PARAMETER;
+    }
+    let cfg = crate::VineyardConfig::default();
+    unsafe {
+        *out = RgsaddleVineyardConfig {
+            version: RgsaddleVersion {
+                major: RGSADDLE_ABI_MAJOR,
+                minor: RGSADDLE_ABI_MINOR,
+            },
+            flags: 0,
+            step: cfg.step,
+            difference: match cfg.difference {
+                crate::FiniteDifference::Forward => 0,
+                crate::FiniteDifference::Central => 1,
+            },
+            reserved: 0,
+            positive_tol: cfg.positive_tol,
+            negative_tol: cfg.negative_tol,
+        };
+    }
+    RGSADDLE_OK
+}
+
+/// Evaluate the harmonic Vineyard prefactor from dense finite-difference
+/// Hessians on `surface` at `x_min` and `x_saddle`.
+///
+/// # Safety
+/// `x_min` and `x_saddle` must each hold `3 * n_atoms` doubles; `atom_masses`
+/// must hold `n_atoms` positive masses in amu; `report` must point to one
+/// writable `RgsaddleVineyardReport`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_vineyard_fd(
+    config: *const RgsaddleVineyardConfig,
+    n_atoms: i64,
+    x_min: *const f64,
+    x_saddle: *const f64,
+    atom_masses: *const f64,
+    surface: Option<RgsaddleSurfaceFn>,
+    user: *mut c_void,
+    report: *mut RgsaddleVineyardReport,
+) -> i32 {
+    if x_min.is_null() || x_saddle.is_null() || atom_masses.is_null() || report.is_null() {
+        return RGSADDLE_INVALID_PARAMETER;
+    }
+    if n_atoms < 1 {
+        return RGSADDLE_SHAPE;
+    }
+    let Some(surface_fn) = surface else {
+        return RGSADDLE_NULL_SURFACE;
+    };
+    let cfg = if config.is_null() {
+        crate::VineyardConfig::default()
+    } else {
+        let raw = unsafe { &*config };
+        if raw.version.major != RGSADDLE_ABI_MAJOR {
+            return RGSADDLE_ABI_MISMATCH;
+        }
+        if raw.flags != 0 || raw.reserved != 0 {
+            return RGSADDLE_INVALID_PARAMETER;
+        }
+        let diff = match raw.difference {
+            0 => crate::FiniteDifference::Forward,
+            1 => crate::FiniteDifference::Central,
+            _ => return RGSADDLE_INVALID_PARAMETER,
+        };
+        crate::VineyardConfig::default()
+            .with_step(raw.step)
+            .with_difference(diff)
+            .with_positive_tol(raw.positive_tol)
+            .with_negative_tol(raw.negative_tol)
+    };
+    let n = n_atoms as usize;
+    let Some(dof) = n.checked_mul(3) else {
+        return RGSADDLE_INVALID_PARAMETER;
+    };
+    let x_min_slice = unsafe { slice::from_raw_parts(x_min, dof) };
+    let x_sad_slice = unsafe { slice::from_raw_parts(x_saddle, dof) };
+    let masses_slice = unsafe { slice::from_raw_parts(atom_masses, n) };
+    let mut dof_masses = Vec::with_capacity(dof);
+    for &m in masses_slice {
+        dof_masses.extend_from_slice(&[m, m, m]);
+    }
+    let csurf = CSurface {
+        f: surface_fn,
+        user,
+        n_atoms,
+        n_images: 1,
+        per_image: false,
+        climbing_request: false,
+        rows: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let x_min_arr = Array1::from_vec(x_min_slice.to_vec());
+    let x_sad_arr = Array1::from_vec(x_sad_slice.to_vec());
+    match crate::vineyard_prefactor_dense(
+        &csurf,
+        x_min_arr.view(),
+        &csurf,
+        x_sad_arr.view(),
+        &dof_masses,
+        &cfg,
+    ) {
+        Ok(res) => {
+            unsafe {
+                *report = RgsaddleVineyardReport {
+                    version: RgsaddleVersion {
+                        major: RGSADDLE_ABI_MAJOR,
+                        minor: RGSADDLE_ABI_MINOR,
+                    },
+                    flags: 0,
+                    prefactor_hz: res.prefactor_hz,
+                    nu0_thz: res.prefactor_hz / 1e12,
+                    unstable_eigenvalue: res.unstable_eigenvalue,
+                    n_min_modes: res.n_min_modes as i64,
+                    n_saddle_modes: res.n_saddle_modes as i64,
+                    evaluations: res.evaluations as i64,
+                };
             }
             RGSADDLE_OK
         }
@@ -3360,6 +3877,8 @@ pub use pafi_ohtst::*;
 pub(crate) mod rgflux;
 mod sessions;
 pub use sessions::*;
+mod irc_endpoints;
+pub use irc_endpoints::*;
 mod quickmin;
 pub use quickmin::*;
 mod fire;

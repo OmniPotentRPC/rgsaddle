@@ -668,6 +668,14 @@ impl<S: BandSurface> BandSurface for RankedEval<'_, S> {
             None => self.surface.eval(positions, energies, gradients),
         }
     }
+
+    fn hessian_vector(
+        &self,
+        positions: ArrayView2<f64>,
+        direction: ArrayView2<f64>,
+    ) -> Result<Option<Array2<f64>>, SaddleError> {
+        self.surface.hessian_vector(positions, direction)
+    }
 }
 
 impl AutoNebStage {
@@ -1202,6 +1210,9 @@ impl AutoNeb {
         initial: Array2<f64>,
         interpolation: impl ImageInterpolation + 'static,
     ) -> Result<Self, SaddleError> {
+        if let Some(cell) = &config.cell {
+            cell.check()?;
+        }
         let tuning = config.autoneb.clone().unwrap_or_default();
         tuning.validate(&config)?;
         check_initial(&initial, tuning.n_max)?;

@@ -219,9 +219,10 @@ pub use saddle_index::{
     NEGATIVE_CURVATURE_TOL, SaddleEscape, SaddleIndex, SaddleIndexCheck, saddle_index,
 };
 pub use solid_dimer::{
-    CellMask, IndexCheck, IndexReport, JointChart, STRAIN_VOIGT, SolidDimer, SolidDimerConfig,
-    SolidDimerReport, StressCheck, VineyardIndexError, VineyardIndexReport, certify_vineyard_pair,
-    check_cauchy_stress, finite_difference_cauchy_stress, index_at, virial,
+    BerendsenIsotropic, CellMask, IndexCheck, IndexReport, JointChart, STRAIN_VOIGT, SolidDimer,
+    SolidDimerConfig, SolidDimerReport, StressCheck, VineyardIndexError, VineyardIndexReport,
+    berendsen_isotropic_scale, certify_vineyard_pair, check_cauchy_stress,
+    finite_difference_cauchy_stress, index_at, virial,
 };
 pub use solid_prefactor::{
     JointHessian, JointHessianConfig, JointVineyard, JointVineyardConfig, joint_hessian,
@@ -237,9 +238,12 @@ pub use stencil::{
 pub use strain_rate::{
     BOLTZMANN_EV_PER_K, CurvatureBound, ElasticDipole, Estimate, HopVariant, LINEAR_FOLD_EV,
     NEGATIVE_CURVATURE, SaddleSeed, SearchReason, Strain, StrainResponse, TranslationalSplit,
-    Trust, TrustPolicy, activation_volume, angular_scale_rad_s, arrhenius,
-    compliance_from_stiffness, cubic_rotations, double_dot, elastic_dipole, rotation_x,
+    Trust, TrustPolicy, VineyardConfig, VineyardReport, activation_volume, angular_scale_rad_s,
+    arrhenius, compliance_from_stiffness, cubic_rotations, dense_hessian, double_dot,
+    elastic_dipole, mass_weight_atom_hessian, mass_weight_hessian, rotation_x,
     split_translational_modes, symmetrize, transform_tensor, vineyard_prefactor,
+    vineyard_prefactor_dense, vineyard_prefactor_dense_matrices, vineyard_prefactor_from_spectra,
+    vineyard_prefactor_lanczos, vineyard_prefactor_slq, vineyard_prefactor_weighted,
 };
 pub use tangent::TangentKind;
 pub use trics::{
@@ -259,6 +263,7 @@ pub mod field;
 pub mod force;
 pub mod force_match;
 pub mod geom;
+pub mod hessian_free;
 pub mod internal;
 pub mod kabsch;
 pub mod kappa;
@@ -288,6 +293,12 @@ pub use eigensolve::{
     rayleigh_ritz_iter, relative_zero_tolerance, solve_dense, solve_dense_matrix, spd_logdet,
 };
 
+pub use hessian_free::{
+    DeflatedAction, FdHessianAction, HessianAction, LanczosSpectrum, SlqLogDetRatio,
+    fd_hessian_from_forces, fd_hessian_from_surface, lanczos_lowest_modes, orthonormal_basis,
+    slq_logdet_ratio,
+};
+
 pub use force::ForceGate;
 
 pub use force_match::{covalent_pairs, force_match_hessian};
@@ -315,7 +326,10 @@ pub use pes_internal::{
     SellaPes, niggli_reduce_cell, niggli_reduce_vectors, place_perp_dummy,
 };
 
-pub use covalent::{atomic_number, covalent_radius, element_symbol};
+pub use covalent::{
+    ATOMIC_MASSES_AMU, atomic_mass, atomic_mass_by_symbol, atomic_number, covalent_radius,
+    element_symbol,
+};
 pub use topology::{
     AtomMap, DummyHost, InternalTopology, LinearBend, PlanarWatch, TopologyCheck, TopologyConfig,
     check_chart,

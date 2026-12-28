@@ -838,7 +838,7 @@ fn one_norm_mat(matrix: &faer::Mat<f64>, n: usize) -> f64 {
 /// Half width that a numeric factorization says holds every negative
 /// eigenvalue and more than `n_remove` eigenvalues of `A`.
 ///
-/// The search starts at a positive `start` and grows by [`WINDOW_GROWTH`]
+/// The search starts at a positive `start` and grows by a factor of 16
 /// until the count holds, or until `reach.max(cover)`. `cover` is a ceiling,
 /// not a starting width. A start that is not positive is refused. Each step
 /// is one pair of numeric factors. The returned probe count is that pair
@@ -989,7 +989,7 @@ fn window_signs(a: ArrayView2<f64>, shift: f64) -> Result<(usize, usize, usize),
 
 /// Frobenius norm rounded upward.
 ///
-/// The sum of squares is an [`Interval`]. The root is [`sqrt_up`].
+/// The sum of squares is an [`Interval`]. The root is [`super::contour_band::sqrt_up`].
 fn frobenius_upper(values: &[f64]) -> f64 {
     let mut sum = Interval::point(0.0);
     for value in values {

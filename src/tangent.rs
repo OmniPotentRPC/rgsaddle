@@ -151,7 +151,15 @@ pub fn spline_tangents(
     positions: ArrayView2<f64>,
     cell: Option<&Cell>,
 ) -> Result<SplineTangents, SaddleError> {
-    let (parameter, _unwrapped, spline) = path_spline(positions, cell)?;
+    spline_tangents_with(positions, cell, None)
+}
+
+pub(crate) fn spline_tangents_with(
+    positions: ArrayView2<f64>,
+    cell: Option<&Cell>,
+    links: Option<&crate::band::LinkShifts>,
+) -> Result<SplineTangents, SaddleError> {
+    let (parameter, _unwrapped, spline) = path_spline(positions, cell, links)?;
     let dof = positions.ncols();
     let mut tangents = Array2::zeros((positions.nrows(), dof));
     let mut curvature = Array2::zeros((positions.nrows(), dof));
@@ -197,7 +205,7 @@ pub fn spline_resample(
             "string redistribution needs at least three images".into(),
         ));
     }
-    let (_parameter, mut out, spline) = path_spline(positions, cell)?;
+    let (_parameter, mut out, spline) = path_spline(positions, cell, None)?;
     let last = (positions.nrows() - 1) as f64;
     for i in 1..positions.nrows() - 1 {
         let sample = spline.sample(i as f64 / last)?;
@@ -210,6 +218,7 @@ pub fn spline_resample(
 fn path_spline(
     positions: ArrayView2<f64>,
     cell: Option<&Cell>,
+    links: Option<&crate::band::LinkShifts>,
 ) -> Result<(Vec<f64>, Array2<f64>, Spline), SaddleError> {
     let rows = positions.nrows();
     let dof = positions.ncols();
@@ -229,7 +238,7 @@ fn path_spline(
         let raw = (&positions.row(i) - &positions.row(i - 1)).to_owned();
         let mut step = raw.clone();
         if let Some(cell) = cell {
-            cell.minimum_image(&mut step);
+            crate::band::wrap_link(cell, links, i - 1, step.view_mut());
         }
         let chord = step.dot(&step).sqrt();
         if !chord.is_finite() {

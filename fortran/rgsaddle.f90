@@ -4,7 +4,7 @@ module rgsaddle
   private
 
   integer(c_int), parameter, public :: RGSADDLE_ABI_MAJOR = 2_c_int
-  integer(c_int), parameter, public :: RGSADDLE_ABI_MINOR = 79_c_int
+  integer(c_int), parameter, public :: RGSADDLE_ABI_MINOR = 82_c_int
   integer(c_int), parameter, public :: RGSADDLE_OK = 0_c_int
   integer(c_int), parameter, public :: RGSADDLE_NULL_SESSION = -1_c_int
   integer(c_int), parameter, public :: RGSADDLE_NULL_BAND = -2_c_int
@@ -44,6 +44,15 @@ module rgsaddle
     integer(c_int32_t) :: major
     integer(c_int32_t) :: minor
   end type rgsaddle_version_t
+
+  type, bind(C), public :: rgsaddle_irc_match_t
+    type(rgsaddle_version_t) :: version
+    integer(c_int64_t) :: flags
+    real(c_double) :: separation
+    ! First index is reactant or product. Second index is forward or reverse.
+    real(c_double) :: rmsd(2,2), radii(2)
+    integer(c_int32_t) :: graph_applicable, balls_applicable, graph, balls, assignment
+  end type rgsaddle_irc_match_t
 
   type, bind(C), public :: rgsaddle_surface_request_t
     type(rgsaddle_version_t) :: version
@@ -269,7 +278,27 @@ module rgsaddle
   public :: init_band_config, init_minmode_config, init_pafi_config, init_ohtst_config, &
     abi_stamp, status_name, surface_proc, point_surface_proc, uint64_bits
 
+  public :: covalent_radius, irc_match_endpoints
+
   interface
+    function covalent_radius(z, radius) bind(C, name="rgsaddle_covalent_radius") result(status)
+      import :: c_int32_t, c_double, c_int
+      integer(c_int32_t), value :: z
+      real(c_double), intent(out) :: radius
+      integer(c_int) :: status
+    end function covalent_radius
+
+    function irc_match_endpoints(n, radii, scale, reactant, product, forward, reverse, tolerance, &
+                                kr, kp, report, masks) bind(C, name="rgsaddle_irc_match_endpoints") result(status)
+      import :: c_int64_t, c_double, c_int, c_ptr, rgsaddle_irc_match_t
+      integer(c_int64_t), value :: n
+      real(c_double), intent(in) :: radii(*), reactant(*), product(*), forward(*), reverse(*)
+      real(c_double), value :: scale, tolerance, kr, kp
+      type(rgsaddle_irc_match_t), intent(out) :: report
+      type(c_ptr), value :: masks
+      integer(c_int) :: status
+    end function irc_match_endpoints
+
     function c_rgsaddle_abi_stamp(out) bind(C, name="rgsaddle_abi_stamp") result(status)
       import :: c_int, rgsaddle_version_t
       type(rgsaddle_version_t), intent(out) :: out

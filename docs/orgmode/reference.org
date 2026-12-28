@@ -1,6 +1,9 @@
 #+title: Reference
 #+options: toc:nil num:nil
 
+* CI gate report
+=reference/ci-gate= defines the report header, status rows, checks, and artefacts.
+
 * Public Rust types
 The hosted [[https://docs.rs/rgsaddle][Rust API reference]] includes the default solver, C ABI and readcon interfaces.
 =cargo doc --no-deps --features capi,readcon-db --open= builds these pages from a checkout.
@@ -41,6 +44,9 @@ The table below lists the main types.
 | =VineyardIndexReport=          | The =IndexReport= of a certified =minimum= and =saddle=, returned by =certify_vineyard_pair=. The function needs each point stationary to a force tolerance, a minimum with no projected negative mode, a saddle with exactly one, none unresolved at either, and =IndexCheck::lowest= of at least two. Non-exhaustive |
 | =VineyardIndexError=           | Why a pair is not Vineyard-ready: =Evaluation=, =MinimumForce=, =SaddleForce=, =Minimum=, =Saddle=, =MinimumUnresolved= or =SaddleUnresolved=, the last four with the lowest projected spectrum. Non-exhaustive |
 | =StrainResponse=               | One hop. =barrier(ε)= is the lowest symmetry image of =ΔE0 - (P_saddle - P_minimum):ε=, or =NeedsSearch= past the validity bound. =ElasticDipole::from_stress= is =-V (σ_defect - σ_bulk)=. =refine= caches an index-1 solid dimer. =with_prefactor=, =with_variants=, =with_point_group=, =with_policy=, and =with_multipoles= attach options. =to_json= and =from_json= are the event record |
+| =berendsen_isotropic_scale=    | One isotropic Berendsen step on the hydrostatic part of the Cauchy stress. =BerendsenIsotropic= is non-exhaustive: =Default= and =with_max_strain_per_step=. The scale multiplies every cell vector and every position |
+| =VineyardConfig=               | Mass-weighted Vineyard dense FD settings: =step= (=with_step=, default 1e-2), =difference= (=with_difference=, default =Central=), =positive_tol= (=with_positive_tol=, default 1e-8), and =negative_tol= (=with_negative_tol=, default 1e-4). Non-exhaustive |
+| =VineyardReport=               | A mass weighted Vineyard prefactor and its retained mode counts. For =vineyard_prefactor_slq=, =std_err= measures stochastic probe variance only. It excludes truncation bias from the finite Lanczos quadrature |
 | =npt_lattice=                  | Isotropic Langevin dynamics with a Berendsen barostat on a crystal, with the kinetic pressure in the drive. =NptConfig= is non-exhaustive: start from =Default= and chain the =with_*= setters, including =with_repeats=, =with_maximum_steps=, =with_extension_steps= and =with_block_steps=. =NptReport= carries the mean lattice parameter and pressure with blocking standard errors. =pressure_converged= is an indicative screen, not a proof. See @@rst::doc:`NPT lattice sampling <howto/npt-lattice>`@@ |
 | =ArcPath=                      | Path through ordered frames, a cubic spline over chord length, with its curvature and jerk. The PAFI estimators of rgflux sample planes along it |
 | =Hyperplane=                   | Dividing plane: a point and a unit normal toward the product in mass-weighted coordinates. =from_min_mode= seeds it from a converged dimer or Lanczos session, preferring the vector of a converged saddle-index certificate over the session mode; =packed= and =from_packed= are its =[p; ν]= layout, =from_cartesian= and =to_cartesian= convert; =orthogonal_to_mass_weighted_translations= drops rigid translations from the normal. The OH-TST estimators that move and climb it are in rgflux |
@@ -77,6 +83,18 @@ The table below lists the main types.
 | =trics_path=                   | Translation-rotation internal coordinates with splicing (TRICS). Builds per-image =TricSystem= charts (=tric_systems=) over =TricPrimitive= coordinates with =TricConfig=, scores the stability =diagnostic_matrix= (re-exported at the crate root as =tric_diagnostic_matrix=), selects overlapping =TricsSegment= intervals (=tric_segments=), inverts each segment (=interpolate_tric_segment= with =TricInversionConfig=), and splices to =TricsConfig::splice_tolerance= (=TRICS_SPLICE_TOLERANCE_ANGSTROM=), returning a =TricsReport= |
 | =connect=                      | Double-ended search. The callback returns energy and the Cartesian gradient. =evaluations= counts finite differences that decide a step or an index. The Lanczos acceptance does not build a dense Hessian |
 
+=finite_difference_cauchy_stress= is the central difference of the Cauchy stress, positive in tension.
+=berendsen_isotropic_scale= is one isotropic Berendsen step on the mean of its diagonal.
+=BerendsenIsotropic= is non-exhaustive.
+Start from =Default= and chain =with_max_strain_per_step= to cap the absolute change of the volume factor.
+The caller supplies the hydrostatic tension.
+The function does not add the kinetic pressure.
+The returned scale multiplies every cell vector and every Cartesian position.
+On a triclinic cell that includes the entries off the diagonal, and the fractional coordinates stay fixed.
+Berendsen, Postma, van Gunsteren, DiNola, and Haak, J. Chem. Phys. 81, 3684 (1984), doi:10.1063/1.448118, couple the volume to a pressure bath through the isothermal compressibility.
+The modulus is the reciprocal of that compressibility.
+It sets the rate, not the volume at which the tension vanishes.
+
 =SellaSaddleConfig= has options that follow Sella.
 Each finite-difference diagonalization runs =symm=2= products in its residual test.
 With =symmetrized_ritz= on, it takes its Ritz pairs from those products.
@@ -101,10 +119,10 @@ Every public module exported by =src/lib.rs=, with its public types, free functi
 | =conf= | With =conf=. Presence-aware =rgconf= Cap'n Proto patch overlays that keep crate defaults for unset arms. Types: =ConfError=. Functions: =apply_band_patch=, =apply_band_patch_bytes=, =apply_descriptor_metric_patch=, =apply_geodesic_patch=, =apply_idpp_patch=, =apply_minmode_patch=, =apply_minmode_patch_bytes=, =apply_ocineb_patch= |
 | =connect= | Types: =ConnectConfig=, =ConnectProfile=, =ConnectReport=. Functions: =connect= |
 | =constraints= | Types: =Constraints=, =Equality=, =InternalCounts= |
-| =covalent= | Functions: =atomic_number=, =covalent_radius=, =element_symbol=. Constants: =CORDERO_2008_PM=, =LAST_CORDERO_Z= |
+| =covalent= | Functions: =atomic_mass=, =atomic_mass_by_symbol=, =atomic_number=, =covalent_radius=, =element_symbol=. Constants: =ATOMIC_MASSES_AMU=, =CORDERO_2008_PM=, =LAST_CORDERO_Z= |
 | =direction_cover= | Types: =ArmFailure=, =ArmId=, =ArmOutcome=, =ArmPolicy=, =ArmRecord=, =ArmSuggestion=, =ArmTrial=, =AtomCoverage=, =CoverBudget=, =CoverageReport=, =DirectionCover=, =DirectionCoverConfig=, =ProductState=, =SaddleEntry=. Functions: =covering_radius_s2=, =sphere_cover= |
 | =edge= | Types: =ChargedEvaluations=, =EdgeFailure=, =EdgeRecord=, =EdgeRequest=, =EdgeStage=, =EdgeStart=, =EdgeStatus=, =EndRole=, =HessianSource=, =KnownMinimum=, =ReactionCoordinate=. Functions: =default_same_minimum=, =edge=, =edge_with_quench=. Constants: =DEFAULT_PATH_STEPS=, =EDGE_FORMAT=. See @@rst::doc:`the edge of a saddle <howto/irc>`@@ |
-| =eigensolve= | Types: =EigenDevice=, =ExpandKind=, =FeastSpectrum=, =Inertia=, =RitzDecomposition=. Functions: =dense_logabsdet=, =eigh_on=, =exact_eigh=, =exact_eigvalsh=, =expand=, =faer_eigh=, =feast_symmetric=, =lowest_on=, =pencil_inertia=, =rayleigh_ritz=, =rayleigh_ritz_iter=, =relative_zero_tolerance=, =solve_dense=, =solve_dense_matrix=, =spd_logdet= |
+| =eigensolve= | Types: =EigenDevice=, =ExpandKind=, =FeastSpectrum=, =Inertia=, =RitzDecomposition=. Functions: =dense_logabsdet=, =eigh_on=, =exact_eigh=, =exact_eigvalsh=, =expand=, =faer_eigh=, =feast_symmetric=, =lowest_on=, =pencil_inertia=, =pencil_inertia_gap=, =pencil_window_limit=, =rayleigh_ritz=, =rayleigh_ritz_iter=, =relative_zero_tolerance=, =solve_dense=, =solve_dense_matrix=, =spd_logdet= |
 | =elastic= | Types: =ElasticMultipole=, =LocalField=, =Octupole=, =Quadrupole=, =StrainGradient=. Functions: =quadrupole_energy= |
 | =elastic_dipole= | Types: =AnisotropicGreen=, =AnisotropicGreenConfig=, =CorrectedEnergy=, =CorrectedRate=, =DefectDipole=, =ElasticConstants=, =ElasticCorrection=, =ElasticPairState=, =ElasticRate=, =GreenSecondDerivative=, =InteractionEstimate=, =PeriodicElastic=, =PeriodicElasticConfig=, =Tensor4= |
 | =error= | Types: =SaddleError= |
@@ -113,6 +131,7 @@ Every public module exported by =src/lib.rs=, with its public types, free functi
 | =force_match= | Types: =ForceMatchOpts=, =ForceMatchReport=, =ForceMatchedHessian=, =PairKind=. Functions: =bond_hessian=, =covalent_pairs=, =covalent_radius=, =fit_bond_ks=, =force_match=, =force_match_hessian=, =force_match_on=, =project_force_match=, =retract_force_match=, =transport_force_match= |
 | =geom= | Types: =SellaGeom=, =TrustSchedule=. Functions: =trust_update=, =u_t_h_u=, =u_t_vec=, =u_vec=, =update_trust= |
 | =gpu= | Types: =GpuPolicy=. Functions: =clear_oom_floor=, =cuda_available=, =cuda_device=, =fail_next_cuda_claim=, =gpu_eigh=, =gpu_eigh_env=, =gpu_eigh_t=, =gpu_eigh_with=, =gpu_ok=, =gpu_ok_env=, =gpu_project=, =gpu_project_env=, =gpu_project_with=, =gpu_qr=, =gpu_qr_env=, =gpu_qr_with=, =lock_oom_for_test=, =oom_floor=, =record_oom=, =to_gpu=, =to_gpu_matrix=, =to_gpu_view=. Constants: =DEFAULT_MIN_DIM=, =GPU_MIN_DIM= |
+| =hessian_free= | Types: =DeflatedAction=, =FdHessianAction=, =HessianAction=, =LanczosSpectrum=, =SlqLogDetRatio=. Functions: =fd_hessian_from_forces=, =fd_hessian_from_surface=, =lanczos_lowest_modes=, =orthonormal_basis=, =slq_logdet_ratio= |
 | =idpp= | Types: =IdppConfig=, =IdppWeight=, =PathInitializer=, =SidppAlternatingConfig=, =SidppConfig=, =TricsSeed=, =TricsStartConfig=. Functions: =idpp_path=, =idpp_path_fixed=, =idpp_path_fixed_image=, =initialize_path=, =linear_path=, =linear_path_image=, =sidpp_alternating_inverse_distance_path=, =sidpp_alternating_inverse_distance_path_image=, =sidpp_alternating_path=, =sidpp_alternating_path_image=, =sidpp_path= |
 | =indexk= | Types: =BlockEigenKind=, =HessianProduct=, =IndexKConfig=, =IndexKReport=, =IndexKSession=, =WithHessian=. Functions: =indexk_step=, =reflect_force=, =translated_force= |
 | =internal= | Types: =CartAxis=, =Displacement=, =InternalSlot=, =Rotation=, =Translation=. Functions: =pack_cart=, =seam_nrm2= |
@@ -160,7 +179,7 @@ Every public module exported by =src/lib.rs=, with its public types, free functi
 | =ssneb= | Types: =SolidImage=, =SolidNeb=. Functions: =joint_coordinate= |
 | =stats= | Types: =EquilibrationReport=, =Rng=. Functions: =autocorr_time=, =batch_blocks=, =block_mean=, =equilibrate= |
 | =stencil= | Types: =Action=, =ArtControl=, =BandBuilder=, =Chain=, =Climb=, =Controller=, =Coupling=, =CouplingForces=, =Delta=, =Euclidean=, =EvalPool=, =Fixed=, =FromBand=, =FromPoint=, =ImageId=, =Mesh=, =MeshEvent=, =Metric=, =Point=, =PointBuilder=, =Preset=, =Report=, =Role=, =Sides=, =Stencil=, =StencilReport=, =StencilStatus=, =StencilView=, =Surface=, =TangentRule=, =Triad=. Functions: =ascend=, =coupling_forces=, =coupling_forces_into=, =curvature_along=, =perp=, =perp_into=, =reflect=, =reflect_into=, =unit_tangent=, =unit_tangent_into=. Constants: =BAND_PRESET_SEAM=, =EVAL_BLOCK= |
-| =strain_rate= | Types: =CurvatureBound=, =ElasticDipole=, =Estimate=, =HopVariant=, =SaddleSeed=, =SearchReason=, =Strain=, =StrainResponse=, =TranslationalSplit=, =Trust=, =TrustPolicy=. Functions: =activation_volume=, =angular_scale_rad_s=, =arrhenius=, =compliance_from_stiffness=, =cubic_rotations=, =double_dot=, =elastic_dipole=, =from_voigt=, =rotation_x=, =split_translational_modes=, =symmetrize=, =transform_tensor=, =vineyard_prefactor=, =voigt=. Constants: =BOLTZMANN_EV_PER_K=, =LINEAR_FOLD_EV=, =NEGATIVE_CURVATURE=, =VOIGT= |
+| =strain_rate= | Types: =CurvatureBound=, =ElasticDipole=, =Estimate=, =HopVariant=, =SaddleSeed=, =SearchReason=, =Strain=, =StrainResponse=, =TranslationalSplit=, =Trust=, =TrustPolicy=, =VineyardConfig=, =VineyardReport=. Functions: =activation_volume=, =angular_scale_rad_s=, =arrhenius=, =compliance_from_stiffness=, =cubic_rotations=, =dense_hessian=, =double_dot=, =elastic_dipole=, =from_voigt=, =mass_weight_atom_hessian=, =mass_weight_hessian=, =rotation_x=, =split_translational_modes=, =symmetrize=, =transform_tensor=, =vineyard_prefactor=, =vineyard_prefactor_dense=, =vineyard_prefactor_dense_matrices=, =vineyard_prefactor_from_spectra=, =vineyard_prefactor_lanczos=, =vineyard_prefactor_slq=, =vineyard_prefactor_weighted=, =voigt=. Constants: =BOLTZMANN_EV_PER_K=, =LINEAR_FOLD_EV=, =NEGATIVE_CURVATURE=, =VOIGT= |
 | =tangent= | Types: =TangentKind=, =SplineTangents=. Functions: =compute_tangent=, =spline_tangents=, =spline_resample= |
 | =topology= | Types: =AtomMap=, =DummyHost=, =InternalTopology=, =LinearBend=, =PlanarWatch=, =TopologyCheck=, =TopologyConfig=. Functions: =check_chart=. Constants: =PAPER_SV_TOL= |
 | =trics= | Types: =TricConfig=, =TricInversionConfig=, =TricPrimitive=, =TricSystem=, =TricsConfig=, =TricsReport=, =TricsSegment=. Functions: =diagnostic_matrix=, =interpolate_tric_segment=, =tric_segments=, =tric_systems=, =trics_path=. Constants: =TRICS_SPLICE_TOLERANCE_ANGSTROM= |
@@ -293,10 +312,19 @@ For config minors 5 through 62 this field is read as given, so 0 disables the an
 From minor 63, 0 keeps the Rust default unless flag bit 0, =RGSADDLE_MINMODE_EXPLICIT_ROTATION_ANGLE_TOL=, is set; then 0 disables it.
 The Rust default is five degrees. With an explicit 0 (legacy minors, or minor 63 with the explicit flag) the stop is off.
 Both fields are read only from a config whose version minor is 5 or newer.
-=RGSADDLE_ABI_MINOR= is 79.
+=RGSADDLE_ABI_MINOR= is 82.
+From minor 82, =rgsaddle_irc_match_endpoints= compares two relaxed ends with their references in fixed atom order.
+=rgsaddle_covalent_radius= supplies a single bond radius in angstrom for atomic numbers 1 through 96.
 From minor 75, =dimer_rotational_force= is the two-gradient rotational force, =dimer_trial_angle= is =0.5*atan2(0.5*norm, abs(C))=, and =dimer_modified_newton_step= is one force-Fourier angle in the caller's L-BFGS plane. A zero norm returns zero for every finite curvature, including a zero curvature. A zero in-plane force has trial angle zero for every finite curvature and is stationary when the angle tolerance is above zero. A tolerance of zero or a finite negative tolerance leaves that step non-finite. NaN and negative infinity are invalid. =DimerLbfgsPair= holds one pair and =DimerNewtonStep= holds the axis, the curvature, and the image the step evaluated. On a converged step the curvature is 0 and no image is evaluated. The C entries are =rgsaddle_dimer_rotational_force=, =rgsaddle_dimer_trial_angle=, =rgsaddle_dimer_modified_newton_step=, =rgsaddle_dimer_lbfgs_pair_t=, and =rgsaddle_dimer_image_fn=. =rgsaddle_minmode_estimate= stays the looped curvature-Fourier dimer.
 =rgsaddle_band_set_dynamic= (minor 65) sets or clears =DynamicNeb= on a band.
 =rgsaddle_dyneb_mask= (minor 65) applies that mask to a projected band.
+From minor 70, =rgsaddle_atomic_mass=, =rgsaddle_atomic_mass_by_symbol=, =rgsaddle_vineyard_config_default=, and =rgsaddle_vineyard_fd= (with =rgsaddle_vineyard_config_t= and =rgsaddle_vineyard_report_t=) expose standard atomic-mass lookup and mass-weighted finite-difference Vineyard prefactors.
+From minor 81, =rgsaddle_band_set_hvp= and =rgsaddle_minmode_set_hvp= register an analytic Hessian vector product.
+=n_dof= is =3 * n_atoms=.
+A null function clears the callback.
+Any other length returns =RGSADDLE_SHAPE= and leaves the stored callback unchanged.
+A band product is one interior image at a time.
+An ordinary image keeps the part perpendicular to the tangent, and the climbing image uses the reflected Hessian.
 From minor 24, =rgsaddle_sella_saddle_set_symmetrized_ritz= sets =SellaSaddleConfig::symmetrized_ritz= from 0 or 1.
 It returns =RGSADDLE_INVALID_PARAMETER= for any other value.
 =rgsaddle_sella_saddle_set_small_system_atom_ceiling= (minor 25) sets =SellaSaddleConfig::small_system_atom_ceiling= from 0 or 1.
@@ -312,6 +340,7 @@ From minor 41 a Lanczos session reads it too.
 From minor 46, -1 leaves the window off for an improved dimer with a positive =rotation_angle_tol=.
 =rgsaddle_minmode_set_rotation_stop_length= (minor 38) calls =MinModeSession::set_rotation_stop_length=; 0 turns the stop off and a negative or non-finite length returns =RGSADDLE_INVALID_PARAMETER=.
 From minor 43, =rgsaddle_artn_config_default= fills =rgsaddle_artn_config_t= with the published defaults and =rgsaddle_minmode_set_artn= enables them on a Lanczos session or disables them with NULL.
+=rgsaddle_stencil_config_new= uses those =eigenvalue_threshold= and =lanczos_start= defaults (-0.01 and 3) for =RGSADDLE_STENCIL_KEY_ART_THRESHOLD= and =RGSADDLE_STENCIL_KEY_ART_PUSH=.
 =rgsaddle_reparametrize= (minor 38) places a band at equal arc length with an =rgsaddle_reparametrization_t=, and band flag bit 4, =RGSADDLE_BAND_SPLINE_REPARAM=, puts the trust-region band on the not-a-knot spline.
 From minor 44, band flag bit 5, =RGSADDLE_BAND_STRING=, runs the simplified string method of E, Ren, and Vanden-Eijnden (2007) (with =RGSADDLE_BAND_SPLINE_REPARAM= for the not-a-knot spline, or the polyline without it), and =rgsaddle_band_set_string= enables or clears it on a live band.
 From minor 44, =rgsaddle_growing_string_config_default=, =rgsaddle_growing_string_create=, =rgsaddle_growing_string_step=, =rgsaddle_growing_string_n_images=, =rgsaddle_growing_string_nodes_added=, =rgsaddle_growing_string_phase=, =rgsaddle_growing_string_positions=, =rgsaddle_growing_string_ids=, =rgsaddle_growing_string_set_fixed_atoms=, =rgsaddle_growing_string_saddle_index=, and =rgsaddle_growing_string_free= expose the growing string method of Peters, Heyden, Bell, and Chakraborty (2004). The growing string =join_tol= uses -1.0 for no early join and treats zero as an inclusive zero-gap threshold.
@@ -410,6 +439,8 @@ The importable package is =rgsaddle=. =rgsaddle._core= is the nanobind extension
 | =rgsaddle.ase.SingleCalculatorNEB= | ASE's deprecated shared-calculator band. Constructing it warns with ASE's =FutureWarning= and is ~NEB(allow_shared_calculator=True)~ |
 | =rgsaddle.ase.DyNEB= | ASE 3.29 dynamic NEB. =dynamic_relaxation= (default true) leaves an image in place once its per-atom force is below =fmax=. =scale_fmax= scales that test by the distance from the highest-energy image. =dynamic_relaxation= false is the ordinary band |
 | =rgsaddle.idpp_path= | Image-dependent pair-potential path, endpoints included, shape =(n_images, 3N)=. =cell= is the 3x3 row-major lattice |
+| =rgsaddle.atomic_mass= | Standard atomic mass in amu by atomic number (~1..=118~) or IUPAC element symbol |
+| =rgsaddle.vineyard_prefactor_fd= | Mass-weighted finite-difference Vineyard prefactor on a callback surface at =x_min= and =x_saddle=, returning =VineyardReport= (=prefactor_hz=, =nu0_thz=, =unstable_eigenvalue=, =n_min_modes=, =n_saddle_modes=, =evaluations=) |
 | =rgsaddle.ase.DimerControl=, =MinModeAtoms=, =MinModeTranslate= | ASE's dimer. The mode and curvature come from =MinMode=. The trial step and conjugate gradient are ASE's. =order= other than 1 and a gauss displacement raise =NotImplementedError= |
 
 =SurfaceAdapter= keeps =get_forces(apply_constraint=False)= on =raw_forces=. The returned gradient is minus =get_forces()= after constraints. The adapter evaluates the given rows in order on the calling thread. =owners()= and =reentrant()= are what a driver uses to group. A second call while the first holds the adapter raises =RuntimeError=.

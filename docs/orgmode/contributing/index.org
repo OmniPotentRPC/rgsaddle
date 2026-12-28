@@ -182,7 +182,8 @@ Once ~pypi.yml~ is on the default branch, a manual run with the ~tag~ input buil
 gh workflow run pypi.yml --ref main -f tag=v0.5.0
 #+end_src
 
-A deployment branch rule on the ~pypi~ environment must admit ~main~ for that run.
+The sources come from the tag and the ~[tool.cibuildwheel]~ table from the branch given with ~--ref~, so a repair of the wheel build on that branch reaches a tag cut before it.
+A deployment branch rule on the ~pypi~ environment must admit that branch.
 A manual run without the input builds and smoke-tests the selected branch and uploads nothing.
 
 * Contact

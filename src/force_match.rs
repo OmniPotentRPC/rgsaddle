@@ -120,21 +120,10 @@ pub struct ForceMatchReport {
 /// ASE `covalent_radii` missing placeholder (Å).
 const CORDERO_MISSING: f64 = 0.2;
 
-/// ASE Cordero covalent radii (Å), Z = 0..=96 (`ase.data.covalent_radii`).
-const CORDERO: [f64; 97] = [
-    0.20, 0.31, 0.28, 1.28, 0.96, 0.84, 0.76, 0.71, 0.66, 0.57, 0.58, 1.66, 1.41, 1.21, 1.11, 1.07,
-    1.05, 1.02, 1.06, 2.03, 1.76, 1.70, 1.60, 1.53, 1.39, 1.39, 1.32, 1.26, 1.24, 1.32, 1.22, 1.22,
-    1.20, 1.19, 1.20, 1.20, 1.16, 2.20, 1.95, 1.90, 1.75, 1.64, 1.54, 1.47, 1.46, 1.42, 1.39, 1.45,
-    1.44, 1.42, 1.39, 1.39, 1.38, 1.39, 1.40, 2.44, 2.15, 2.07, 2.04, 2.03, 2.01, 1.99, 1.98, 1.98,
-    1.96, 1.94, 1.92, 1.92, 1.89, 1.90, 1.87, 1.87, 1.75, 1.70, 1.62, 1.51, 1.44, 1.41, 1.36, 1.36,
-    1.32, 1.45, 1.46, 1.48, 1.40, 1.50, 1.50, 2.60, 2.21, 2.15, 2.06, 2.00, 1.96, 1.90, 1.87, 1.80,
-    1.69,
-];
-
 /// ASE Cordero covalent radius (Å) by atomic number `z`. Missing entries
 /// (`z` above 96) and `z = 0` are 0.2 Angstrom.
 pub fn covalent_radius(z: u8) -> f64 {
-    CORDERO.get(z as usize).copied().unwrap_or(CORDERO_MISSING)
+    crate::covalent_radius(z).unwrap_or(CORDERO_MISSING)
 }
 
 /// Pairs with `r <= scale * (rcov_i + rcov_j)`.
@@ -152,20 +141,37 @@ pub fn covalent_pairs(
     z: &[u8],
     scale: f64,
 ) -> Result<Vec<[usize; 2]>, SaddleError> {
+    let radii: Vec<_> = z.iter().map(|&element| covalent_radius(element)).collect();
+    pairs_by_radius(x, &radii, scale, PairUse::Spring)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PairUse {
+    Spring,
+    Connectivity,
+}
+
+/// Labelled pairs in the caller's length unit.
+pub(crate) fn pairs_by_radius(
+    x: ArrayView1<f64>,
+    radii: &[f64],
+    scale: f64,
+    use_for: PairUse,
+) -> Result<Vec<[usize; 2]>, SaddleError> {
     if !scale.is_finite() || scale < 0.0 {
         return Err(SaddleError::Shape(
             "force_match bond scale must be finite and non-negative".into(),
         ));
     }
-    if !x.len().is_multiple_of(3) || x.len() / 3 != z.len() {
+    if !x.len().is_multiple_of(3) || x.len() / 3 != radii.len() {
         return Err(SaddleError::Shape(
-            "force_match frame is not 3N with matching Z".into(),
+            "a bond graph needs one Cartesian triple per radius".into(),
         ));
     }
     if x.iter().any(|v| !v.is_finite()) {
         return Err(SaddleError::NonFinite("force_match frame"));
     }
-    let n = z.len();
+    let n = radii.len();
     let mut pairs = Vec::new();
     for i in 0..n {
         for j in (i + 1)..n {
@@ -175,12 +181,22 @@ pub fn covalent_pairs(
                 x[3 * j + 2] - x[3 * i + 2],
             ];
             let r2 = dot3(dx, dx);
-            if !r2.is_finite() || r2 <= f64::MIN_POSITIVE {
+            // A spring needs a unit direction. A labelled contact only
+            // needs the distance, including the zero end of the interval.
+            if !r2.is_finite() {
+                if matches!(use_for, PairUse::Connectivity) {
+                    return Err(SaddleError::NonFinite("bond distance"));
+                }
                 continue;
             }
-            let r = r2.sqrt();
-            let cut = scale * (covalent_radius(z[i]) + covalent_radius(z[j]));
-            if r <= cut {
+            if matches!(use_for, PairUse::Spring) && r2 <= f64::MIN_POSITIVE {
+                continue;
+            }
+            let cut = scale * (radii[i] + radii[j]);
+            if !cut.is_finite() {
+                return Err(SaddleError::NonFinite("bond cutoff"));
+            }
+            if r2.sqrt() <= cut {
                 pairs.push([i, j]);
             }
         }

@@ -1040,6 +1040,7 @@ impl BandSession {
             before.view(),
             energies.view(),
             gradients.view(),
+            self.state.links.as_ref(),
         );
         let climbing = self.config.climbing.is_some();
         let only_climb_final_level =

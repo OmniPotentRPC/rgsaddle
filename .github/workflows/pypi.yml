@@ -106,6 +106,16 @@ jobs:
         with:
           ref: ${{ needs.versions.outputs.sha }}
           persist-credentials: false
+      # A run started by hand can build an older tag. The wheel settings
+      # come from the commit of this workflow, so that a repair of the build
+      # also reaches a tag cut before it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .wheel-settings
+          sparse-checkout: pyproject.toml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       # The [tool.cibuildwheel] table of pyproject.toml picks the
       # interpreters, images and tests. Its macOS archs list only arm64,
       # and CIBW_ARCHS overrides that list. cibuildwheel runs abi3audit
@@ -113,6 +123,7 @@ jobs:
       - uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # v4.3.5
         with:
           output-dir: wheelhouse
+          config-file: .wheel-settings/pyproject.toml
         env:
           CIBW_ARCHS: ${{ matrix.arch }}
           CIBW_TEST_EXTRAS: test
