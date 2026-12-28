@@ -38,16 +38,27 @@ pub fn launch_shift(
     if !(dx.is_finite() && dx > 0.0) {
         return Err(SaddleError::Invalid("IRC kick length".into()));
     }
-    if !forces.iter().chain(&curvatures).chain(&modes).all(|x| x.is_finite()) {
+    if !forces
+        .iter()
+        .chain(&curvatures)
+        .chain(&modes)
+        .all(|x| x.is_finite())
+    {
         return Err(SaddleError::NonFinite("IRC launch data"));
     }
     if curvatures[0] >= 0.0 || curvatures.iter().skip(1).any(|&k| k <= 0.0) {
-        return Err(SaddleError::Invalid("IRC needs one negative mode first".into()));
+        return Err(SaddleError::Invalid(
+            "IRC needs one negative mode first".into(),
+        ));
     }
 
-    let weighted = metric.weight_covector(MetricCovector::new(forces))?.to_vec();
+    let weighted = metric
+        .weight_covector(MetricCovector::new(forces))?
+        .to_vec();
     let modes = modes.as_standard_layout();
-    let rows = modes.as_slice().ok_or_else(|| SaddleError::Shape("IRC mode rows".into()))?;
+    let rows = modes
+        .as_slice()
+        .ok_or_else(|| SaddleError::Shape("IRC mode rows".into()))?;
     let cols = forces.len();
     let mode = |i: usize| &rows[i * cols..(i + 1) * cols];
     let first = repro_dot(mode(0), &weighted) / curvatures[0];
@@ -119,7 +130,9 @@ mod tests {
             array![-2.].view(),
             array![[0.5, 0.5, 0.5, 0.5, 0., 0.]].view(),
             1.0,
-        ).unwrap().unwrap();
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(got, array![-0.375, -0.375, -0.375, -0.375, 0., 0.]);
     }
 
@@ -132,7 +145,8 @@ mod tests {
                 array![-1., 1.].view(),
                 array![[1., 0., 0.], [0., 1., 0.]].view(),
                 1.0,
-            ).unwrap()
+            )
+            .unwrap()
         };
         assert_eq!(apply(0.5, 0.0), None);
         assert_eq!(apply(0.75, 1.0), None);
