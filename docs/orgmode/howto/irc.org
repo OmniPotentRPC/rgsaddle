@@ -17,6 +17,41 @@ Each call to ~step~ performs one outer IRC move, of one of three kinds.
 
 ~new~ accepts a molecular Cartesian packing and atom masses. ~new_euclidean~ accepts an arbitrary nonzero dimension with unit coordinate weights. Those weights are a ~MassMetric~. A ~MetricPoint~ and a ~MetricTangent~ are multiplied by the square root of the mass, and a ~MetricCovector~ (a force or a gradient) is divided by it. ~from_surface~ estimates the launch mode through Hessian actions as the lowest eigenvector of the mass-weighted Hessian. A host can instead pass a measured mode to ~new~.
 
+* Choose one origin for both branches
+
+The gradient at a converged saddle can still tilt the first step of a path.
+Let ~f~ be the projection of the force divided by the square root of the
+mass onto the negative mode, and let ~k~ be its negative curvature.
+For kicks of opposite sign the larger predicted energy change is
+~abs(f) dx + k dx^2 / 2~. A positive value puts one kick above the saddle.
+
+Pass the measured spectrum to ~irc::launch_shift~. For a nonlinear
+three-atom molecule, the three masses correspond to the three triples
+~(Fx, Fy, Fz)~ of Cartesian forces. Each of the three vibrational modes
+has nine mass-weighted components in that same order. Use one mode per
+row and put the negative curvature and its mode first. Exclude the three
+translations and three rotations.
+
+The function returns a Cartesian correction when a kick would rise
+and the full vibrational Newton step fits within one kick. With
+~dx = 0.1~, ~k = -0.5~ and ~f = -0.03~, the unstable component of that
+step is ~0.06~ in mass-weighted coordinates. A perpendicular component
+of ~0.09~ would take the total length past ~0.1~, so the function would
+return ~None~.
+
+Keep the input saddle. Measure the force and index again at a displaced
+origin before starting either branch. Record these evaluations along with
+the new coordinates. Start both branches at the same verified point.
+
+* Collect every accepted point
+
+Use ~IrcSession::trace~ to visit the coordinates and report of each
+accepted step. Copy the coordinates inside the visitor when keeping a
+trajectory. The report includes the energy there. Keep the same surface
+and parameters throughout the call so the next sphere step can reuse
+the force. Calling ~step~ separately allows the surface to change
+between steps.
+
 * Runnable example: forward and reverse IRC branches
 
 #+begin_src rust
