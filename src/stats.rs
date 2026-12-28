@@ -71,6 +71,13 @@ pub fn batch_blocks(len: usize, blocks: usize, min_width: usize) -> Option<(usiz
     Some((block_count, width))
 }
 
+/// Whether every record lies within `tol` of the first one. A record that is
+/// not finite makes this false.
+fn is_flat(values: &[f64], tol: f64) -> bool {
+    let first = values[0];
+    values.iter().all(|value| (value - first).abs() <= tol)
+}
+
 /// Chodera-style automated equilibration followed by a split-half drift test.
 ///
 /// Candidate discards maximize `(N-t0)/g(t0)`. For long series a
@@ -88,6 +95,10 @@ pub fn batch_blocks(len: usize, blocks: usize, min_width: usize) -> Option<(usiz
 /// 14-record production sample) give `ν = 12` and a 0.176% tail. That tail
 /// is left in place: the threshold is an absolute four-standard-error
 /// screen, and the pilot already spends the family-wise budget.
+///
+/// Records that all lie within 32 ulp of the larger of one and the largest
+/// record count as constant, and pass. A mean force that cancels to zero keeps
+/// the rounding of its terms, so this floor does not shrink with the records.
 pub fn equilibrate(
     values: &[f64],
     warmup_floor: usize,
@@ -110,8 +121,19 @@ pub fn equilibrate(
     let last = values.len().saturating_sub(minimum_tail);
     let step = (last / 128).max(1);
     let mut best = (0usize, 0.0, 0.5);
+    let roundoff = |tail: &[f64]| {
+        let peak = tail
+            .iter()
+            .fold(1.0_f64, |peak, value| peak.max(value.abs()));
+        32.0 * f64::EPSILON * peak
+    };
     let evaluate = |t0: usize| {
-        let tau = autocorr_time(&values[t0..]);
+        let tail = &values[t0..];
+        let tau = if is_flat(tail, roundoff(tail)) {
+            0.5
+        } else {
+            autocorr_time(tail)
+        };
         let g = (2.0 * tau).max(1.0);
         ((values.len() - t0) as f64 / g, tau)
     };
@@ -137,8 +159,8 @@ pub fn equilibrate(
     let (mean_b, error_b, _, _) = block_mean(halves[1], half_blocks);
     let drift = (mean_a - mean_b).abs();
     let error = error_a.hypot(error_b);
-    let roundoff = 32.0 * f64::EPSILON * mean_a.abs().max(mean_b.abs()).max(1.0);
-    let passed = drift <= (K * error).max(roundoff);
+    let roundoff = roundoff(tail);
+    let passed = is_flat(tail, roundoff) || drift <= (K * error).max(roundoff);
     let report = EquilibrationReport {
         discard: best.0,
         equilibration_steps: warmup_floor.saturating_add(best.0.saturating_mul(stride)),
@@ -208,9 +230,12 @@ pub fn block_mean(values: &[f64], blocks: usize) -> (f64, f64, f64, f64) {
 
 /// Sokal's integrated autocorrelation time, in samples. The sum stops at
 /// the first non-positive autocorrelation.
+///
+/// The time does not depend on the unit of `values`. A series whose records are
+/// all equal to rounding has the time of independent records, 0.5.
 pub fn autocorr_time(values: &[f64]) -> f64 {
     let n = values.len();
-    if n < 4 {
+    if n < 4 || is_flat(values, 64.0 * f64::EPSILON * values[0].abs()) {
         return 0.5;
     }
     let mean = values.iter().sum::<f64>() / n as f64;
@@ -220,7 +245,7 @@ pub fn autocorr_time(values: &[f64]) -> f64 {
         variance += d * d;
     }
     variance /= n as f64;
-    if variance < 1e-30 {
+    if variance == 0.0 {
         return 0.5;
     }
     let mut tau = 0.5;
@@ -347,6 +372,56 @@ mod tests {
         assert_eq!(report.equilibration_steps, relaxation as usize);
         assert!(report.tau > 5.0 && report.tau < 60.0, "tau={}", report.tau);
         assert!(report.drift_passed);
+    }
+
+    #[test]
+    fn the_unit_of_a_series_does_not_change_its_time() {
+        let series = thinned_ar1(0.9, 4_000, 1, 11);
+        let time = autocorr_time(&series);
+        assert!(time > 5.0, "time {time}");
+        for unit in [1e-20, 1e-12, 1e12, 1e20] {
+            let scaled: Vec<f64> = series.iter().map(|value| value * unit).collect();
+            let other = autocorr_time(&scaled);
+            assert!(
+                (other - time).abs() < 1e-9 * time,
+                "unit {unit:e}: {other} against {time}"
+            );
+        }
+    }
+
+    #[test]
+    fn equal_records_are_independent_and_equilibrated() {
+        for value in [0.0, 0.1, -0.7, 1.344, 1.344e-20, 1.344e20] {
+            for records in [40, 301, 2_000, 4_097] {
+                let mut values = vec![value; records];
+                assert_eq!(autocorr_time(&values), 0.5, "{records} of {value:e}");
+                equilibrate(&values, 0, 1, 8)
+                    .unwrap_or_else(|error| panic!("{records} of {value:e}: {error}"));
+                for value in values.iter_mut().step_by(3) {
+                    *value *= 1.0 + 4.0 * f64::EPSILON;
+                }
+                assert_eq!(autocorr_time(&values), 0.5, "{records} near {value:e}");
+            }
+        }
+    }
+
+    #[test]
+    fn rounding_of_a_cancelled_force_is_not_a_drift() {
+        let step = 4.0 * f64::EPSILON;
+        let mut values = vec![0.0; 14];
+        values[8..].fill(step);
+        let report = equilibrate(&values, 0, 1, 4).unwrap();
+        assert_eq!(report.tau, 0.5);
+        values[8..].fill(100.0 * step);
+        assert!(equilibrate(&values, 0, 1, 4).is_err());
+    }
+
+    #[test]
+    fn a_record_that_is_not_a_number_is_refused() {
+        let mut values = vec![1.0; 40];
+        values[39] = f64::NAN;
+        assert!(equilibrate(&values, 0, 1, 8).is_err());
+        assert!(equilibrate(&[f64::NAN; 40], 0, 1, 8).is_err());
     }
 
     #[test]
