@@ -87,7 +87,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_irc_create=. Purpose: Create an IRC session. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_create_from_surface=. Purpose: Same, but the launch mode is the lowest eigenvector of the mass-weighted Hessian, from Lanczos on the host surface. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_step=. Purpose: On error the session retains the last accepted outer point and its curvature model. Parameters: the declaration. Units: the caller's.
-- =rgsaddle_irc_trace=. Trace a branch on one fixed surface and pass each accepted point, energy and step report to the visitor.
+- =rgsaddle_irc_trace=. Purpose: Trace a branch on one fixed surface, visiting each accepted outer step. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_position=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_set_direction=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_set_lengths=. Purpose: Set the kick and the adaptive Morokuma bounds. Parameters: the declaration. Units: the caller's.
@@ -343,11 +343,11 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_hyperplane_emit_fn=. Purpose: Callback typedef in include/rgsaddle.h.
 - =rgsaddle_sample_hyperplane_fn=. Purpose: Callback typedef in include/rgsaddle.h.
 - =rgsaddle_surface_fn=. Purpose: Callback typedef in include/rgsaddle.h.
-- =rgsaddle_irc_sample_fn=. Read one accepted IRC sample within the callback.
 - =rgsaddle_solid_surface_fn=. Purpose: Callback typedef in include/rgsaddle.h.
 - =rgsaddle_point_surface_fn=. Purpose: Point-surface callback used by PAFI and OH-TST handles.
 - =rgsaddle_hessian_fn=. Purpose: Callback typedef in include/rgsaddle.h.
 - =rgsaddle_hessian_at_fn=. Purpose: Geometry-aware Hessian action, ABI minor 69.
+- =rgsaddle_irc_sample_fn=. Purpose: One accepted IRC point (ABI 2.84).
 - =rgsaddle_stencil_eval_fn=. Purpose: Callback typedef in include/rgsaddle.h.
 - =rgsaddle_geodesic_chart_fn=. Purpose: Redundant coordinate chart for geodesic interpolation.
 - =rgsaddle_dimer_image_fn=. Purpose: Energy and gradient at one dimer image.
