@@ -146,7 +146,8 @@ mod tests {
         }
         let x = unsafe { std::slice::from_raw_parts(req.positions, 3) };
         unsafe {
-            req.energies.write(x.iter().map(|t| t * t).sum::<f64>() / 2.0);
+            req.energies
+                .write(x.iter().map(|t| t * t).sum::<f64>() / 2.0);
             if !state.omit_force {
                 req.gradients.copy_from_nonoverlapping(x.as_ptr(), 3);
             }
@@ -210,7 +211,10 @@ mod tests {
         assert_eq!(report.status, 1);
         assert!(report.max_force < crate::relax::DEFAULT_FORCE_TOL);
         let report = relax(&controls(), &mut x, &mut state, &mut energy).unwrap();
-        assert_eq!((report.status, report.iteration, report.evaluations), (1, 0, 1));
+        assert_eq!(
+            (report.status, report.iteration, report.evaluations),
+            (1, 0, 1)
+        );
     }
 
     #[test]
@@ -239,17 +243,28 @@ mod tests {
     #[test]
     fn malformed_controls_never_call_the_surface() {
         let mut state = Well::default();
-        let mut invalid = |cfg: RgsaddleIrcRelaxConfig| {
-            relax(&cfg, &mut [0.0; 3], &mut state, &mut 0.0).err()
-        };
+        let mut invalid =
+            |cfg: RgsaddleIrcRelaxConfig| relax(&cfg, &mut [0.0; 3], &mut state, &mut 0.0).err();
         let mut cfg = controls();
         cfg.version.minor = 82;
         assert_eq!(invalid(cfg), Some(RGSADDLE_ABI_MISMATCH));
         for cfg in [
-            RgsaddleIrcRelaxConfig { flags: 1, ..controls() },
-            RgsaddleIrcRelaxConfig { max_steps: -1, ..controls() },
-            RgsaddleIrcRelaxConfig { force_tol: f64::NAN, ..controls() },
-            RgsaddleIrcRelaxConfig { memory: 0, ..controls() },
+            RgsaddleIrcRelaxConfig {
+                flags: 1,
+                ..controls()
+            },
+            RgsaddleIrcRelaxConfig {
+                max_steps: -1,
+                ..controls()
+            },
+            RgsaddleIrcRelaxConfig {
+                force_tol: f64::NAN,
+                ..controls()
+            },
+            RgsaddleIrcRelaxConfig {
+                memory: 0,
+                ..controls()
+            },
         ] {
             assert_eq!(invalid(cfg), Some(RGSADDLE_INVALID_PARAMETER));
         }
