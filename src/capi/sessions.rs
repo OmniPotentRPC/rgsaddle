@@ -851,11 +851,21 @@ mod irc_abi_tests {
             return RGSADDLE_SHAPE;
         }
         let step = unsafe { &*report };
-        branch.positions.push(unsafe { positions.cast::<[f64; 6]>().read() });
+        branch
+            .positions
+            .push(unsafe { positions.cast::<[f64; 6]>().read() });
         branch.samples.push((
-            n, energy, step.evaluations, step.version.major, step.version.minor,
+            n,
+            energy,
+            step.evaluations,
+            step.version.major,
+            step.version.minor,
         ));
-        if branch.stop { RGSADDLE_SURFACE_FAILED } else { RGSADDLE_OK }
+        if branch.stop {
+            RGSADDLE_SURFACE_FAILED
+        } else {
+            RGSADDLE_OK
+        }
     }
 
     #[test]
@@ -868,7 +878,10 @@ mod irc_abi_tests {
         };
         let cb = Some(count_well as RgsaddleSurfaceFn);
         let visit = Some(collect as RgsaddleIrcSampleFn);
-        assert_eq!(trace(std::ptr::null_mut(), cb, 5, visit), RGSADDLE_NULL_SESSION);
+        assert_eq!(
+            trace(std::ptr::null_mut(), cb, 5, visit),
+            RGSADDLE_NULL_SESSION
+        );
         assert_eq!(trace(sess, None, 5, visit), RGSADDLE_NULL_SURFACE);
         assert_eq!(trace(sess, cb, 5, None), RGSADDLE_INVALID_PARAMETER);
         for limit in [-1, 0] {
@@ -892,7 +905,10 @@ mod irc_abi_tests {
         assert_eq!(trace(sess, cb, 5, visit), RGSADDLE_SURFACE_FAILED);
         assert_eq!(branch.positions.len(), 6);
         let mut last = [0.0; 6];
-        assert_eq!(unsafe { rgsaddle_irc_position(sess, last.as_mut_ptr()) }, RGSADDLE_OK);
+        assert_eq!(
+            unsafe { rgsaddle_irc_position(sess, last.as_mut_ptr()) },
+            RGSADDLE_OK
+        );
         assert_eq!(last, branch.positions[5]);
         unsafe { rgsaddle_irc_free(sess) };
     }
