@@ -11,16 +11,16 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Added
 
-- =irc::launch_shift= computes one bounded correction for both branches from the measured force and normal modes. Rust, C, C++ and Fortran callers can recheck the shifted saddle before taking an IRC step.
+- `irc::launch_shift` computes one bounded correction for both branches from the measured force and normal modes. Rust, C, C++ and Fortran callers can recheck the shifted saddle before taking an IRC step.
 
 ### Developer
 
-- The upload to PyPI no longer waits for the install test of a wheel that GitHub finds no machine for. An install test that fails still stops it.
+- Wheel installation checks still block publication on failure. A missing runner for a smoke test does not block the upload.
 
 ### Changed
 
-- =IrcSession::trace= visits the accepted positions, energies and forces of an IRC branch.
-  On a fixed surface, =run= and =trace= carry the accepted gradient to the next sphere step.
+- `IrcSession::trace` visits the accepted positions, energies and forces of an IRC branch.
+  On a fixed surface, `run` and `trace` carry the accepted gradient to the next sphere step.
 
 
 ## [3.5.1] - 2026-12-28
@@ -47,7 +47,7 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Added
 
-- =rgsaddle_irc_relax= polishes an IRC endpoint with capped L-BFGS. The report pairs the accepted coordinates with their energy and maximum atom force. A callback error leaves the caller's outputs unchanged.
+- `rgsaddle_irc_relax` polishes an IRC endpoint with capped L-BFGS. The report pairs the accepted coordinates with their energy and maximum atom force. A callback error leaves the caller's outputs unchanged.
 
 ### Developer
 
