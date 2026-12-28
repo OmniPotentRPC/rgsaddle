@@ -2187,6 +2187,7 @@ dependencies = [
  "either",
  "faer",
  "flate2",
+ "libc",
  "libloading",
  "linkcell",
  "minimage",
