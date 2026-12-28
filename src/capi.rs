@@ -38,7 +38,7 @@ use crate::tangent::TangentKind;
 /// The RGSADDLE ABI MAJOR.
 pub const RGSADDLE_ABI_MAJOR: u32 = 2;
 /// The RGSADDLE ABI MINOR.
-pub const RGSADDLE_ABI_MINOR: u32 = 82;
+pub const RGSADDLE_ABI_MINOR: u32 = 83;
 
 /// A band, min-mode or OCI-NEB config of this minor or newer certifies
 /// the saddle index at convergence by default.
@@ -520,10 +520,13 @@ impl BandSurface for CSurface {
 
 impl PointSurface for CSurface {
     fn eval(&self, x: ndarray::ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
-        let flat: Vec<f64> = x.iter().copied().collect();
-        let mut e = vec![0.0; 1];
-        let mut g = vec![0.0; flat.len()];
-        self.call(1, -1, &flat, &mut e, &mut g)?;
+        let row = x.as_standard_layout();
+        let flat = row.as_slice().expect("standard layout is contiguous");
+        // A successful callback must fill every component. An unwritten
+        // component must not masquerade as a zero force.
+        let mut e = [f64::NAN];
+        let mut g = vec![f64::NAN; flat.len()];
+        self.call(1, -1, flat, &mut e, &mut g)?;
         Ok((e[0], Array1::from(g)))
     }
 }
@@ -3879,6 +3882,8 @@ mod sessions;
 pub use sessions::*;
 mod irc_endpoints;
 pub use irc_endpoints::*;
+mod irc_relax;
+pub use irc_relax::*;
 mod quickmin;
 pub use quickmin::*;
 mod fire;

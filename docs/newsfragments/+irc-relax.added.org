@@ -1,0 +1,1 @@
+=rgsaddle_irc_relax= polishes an IRC endpoint with capped L-BFGS. The report pairs the accepted coordinates with their energy and maximum atom force. A callback error leaves the caller's outputs unchanged.
