@@ -87,6 +87,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_irc_create=. Purpose: Create an IRC session. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_create_from_surface=. Purpose: Same, but the launch mode is the lowest eigenvector of the mass-weighted Hessian, from Lanczos on the host surface. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_step=. Purpose: On error the session retains the last accepted outer point and its curvature model. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_irc_launch_shift=. Purpose: Suggest a Cartesian shift for both branches (ABI 2.85). Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_trace=. Purpose: Trace a branch on one fixed surface, visiting each accepted outer step. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_position=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_set_direction=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
