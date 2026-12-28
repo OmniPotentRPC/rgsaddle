@@ -1,4 +1,0 @@
-The C handles =RgsaddleBand= and =RgsaddleMinMode= are =Send= and =Sync= in Rust
-again.
-They lost both when they began to keep the pointer of an analytic Hessian
-callback.
