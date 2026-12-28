@@ -445,7 +445,8 @@ requires
 where each standard error comes from correlation-length block means.  The
 factor four is a conservative four-sigma guard: it rejects visible drift
 without treating an ordinary finite-sample fluctuation as failed
-equilibration; a 32-ulp scale floor handles analytically constant series.
+equilibration.  A floor of 32 ulp of the larger of one and the largest record
+covers rounding, and a tail whose records all lie within it counts as constant.
 =EquilibrationReport= records the floor plus selected
 discard, \(\tau\), \(N_{\mathrm{eff}}\), drift, error, threshold, and
 pass/fail.  A failed guard returns =SaddleError::NotEquilibrated=; no plane
