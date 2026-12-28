@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 _Static_assert(RGSADDLE_ABI_MAJOR == 2u, "main ABI major");
-#define RGSADDLE_EXPECTED_ABI_MINOR 82u
+#define RGSADDLE_EXPECTED_ABI_MINOR 83u
 _Static_assert(RGSADDLE_ABI_MINOR == RGSADDLE_EXPECTED_ABI_MINOR, "ABI minor");
 _Static_assert(RGSADDLE_BAND_NO_MIN_MODE == (1ull << 3), "band flag bit 3");
 _Static_assert(RGSADDLE_BAND_SPLINE_REPARAM == (1ull << 4), "band flag bit 4");
@@ -1051,5 +1051,12 @@ typedef rgsaddle_status_t (*abi82_signature_rgsaddle_irc_match_endpoints)(
 _Static_assert(_Generic(&rgsaddle_irc_match_endpoints,
                         abi82_signature_rgsaddle_irc_match_endpoints: 1, default: 0),
                "rgsaddle_irc_match_endpoints signature");
+
+typedef rgsaddle_status_t (*abi83_signature_rgsaddle_irc_relax)(
+    const rgsaddle_irc_relax_config_t *, int64_t, double *, rgsaddle_surface_fn,
+    void *, double *, rgsaddle_report_t *);
+_Static_assert(_Generic(&rgsaddle_irc_relax,
+                        abi83_signature_rgsaddle_irc_relax: 1, default: 0),
+               "rgsaddle_irc_relax signature");
 
 #endif

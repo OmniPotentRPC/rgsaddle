@@ -4,7 +4,7 @@ module rgsaddle
   private
 
   integer(c_int), parameter, public :: RGSADDLE_ABI_MAJOR = 2_c_int
-  integer(c_int), parameter, public :: RGSADDLE_ABI_MINOR = 82_c_int
+  integer(c_int), parameter, public :: RGSADDLE_ABI_MINOR = 83_c_int
   integer(c_int), parameter, public :: RGSADDLE_OK = 0_c_int
   integer(c_int), parameter, public :: RGSADDLE_NULL_SESSION = -1_c_int
   integer(c_int), parameter, public :: RGSADDLE_NULL_BAND = -2_c_int
@@ -53,6 +53,13 @@ module rgsaddle
     real(c_double) :: rmsd(2,2), radii(2)
     integer(c_int32_t) :: graph_applicable, balls_applicable, graph, balls, assignment
   end type rgsaddle_irc_match_t
+
+  type, bind(C), public :: rgsaddle_irc_relax_config_t
+    type(rgsaddle_version_t) :: version
+    integer(c_int64_t) :: flags
+    real(c_double) :: force_tol, initial_step, max_atom_move
+    integer(c_int64_t) :: max_steps, memory
+  end type rgsaddle_irc_relax_config_t
 
   type, bind(C), public :: rgsaddle_surface_request_t
     type(rgsaddle_version_t) :: version
@@ -278,7 +285,7 @@ module rgsaddle
   public :: init_band_config, init_minmode_config, init_pafi_config, init_ohtst_config, &
     abi_stamp, status_name, surface_proc, point_surface_proc, uint64_bits
 
-  public :: covalent_radius, irc_match_endpoints
+  public :: covalent_radius, irc_match_endpoints, irc_relax
 
   interface
     function covalent_radius(z, radius) bind(C, name="rgsaddle_covalent_radius") result(status)
@@ -298,6 +305,19 @@ module rgsaddle
       type(c_ptr), value :: masks
       integer(c_int) :: status
     end function irc_match_endpoints
+
+    function irc_relax(config, n, positions, surface, user, energy, report) &
+        bind(C, name="rgsaddle_irc_relax") result(status)
+      import :: c_int64_t, c_double, c_int, c_ptr, c_funptr, rgsaddle_irc_relax_config_t, rgsaddle_report_t
+      type(rgsaddle_irc_relax_config_t), intent(in) :: config
+      integer(c_int64_t), value :: n
+      real(c_double), intent(inout) :: positions(*)
+      type(c_funptr), value :: surface
+      type(c_ptr), value :: user
+      real(c_double), intent(inout) :: energy
+      type(rgsaddle_report_t), intent(inout) :: report
+      integer(c_int) :: status
+    end function irc_relax
 
     function c_rgsaddle_abi_stamp(out) bind(C, name="rgsaddle_abi_stamp") result(status)
       import :: c_int, rgsaddle_version_t

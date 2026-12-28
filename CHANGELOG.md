@@ -7,6 +7,24 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 <!-- towncrier release notes start -->
 
+## [3.5.0] - 2026-12-28
+
+### Added
+
+- =rgsaddle_irc_relax= polishes an IRC endpoint with capped L-BFGS. The report pairs the accepted coordinates with their energy and maximum atom force. A callback error leaves the caller's outputs unchanged.
+
+### Developer
+
+- The copper comparison reads the dimer reference and checks each of the
+  ten rows. A rerun writes =ssneb_validate_cu.csv= in Cargo's test
+  directory and leaves the release data untouched.
+
+### Fixed
+
+- An IRC step that returns an error leaves the session at the last accepted outer point. Retrying the step repeats the surface calls from that point with the same arc length, step length and curvature model.
+- Relaxation rejects missing gradient components and nonfinite coordinates, energies or gradients. If a trial callback fails, the solver returns that error without calling the surface again.
+
+
 ## [3.4.0] - 2026-12-28
 
 ### Added
