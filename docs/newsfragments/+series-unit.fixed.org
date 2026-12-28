@@ -1,6 +1,0 @@
-=stats::autocorr_time= no longer depends on the unit of the series.
-It took a variance below 1e-30 for a constant series, so a correlated series in
-small units counted as independent.
-A long series of equal records could count as fully correlated, because its mean
-is rounded, and =stats::equilibrate= refused it.
-It now has the time 0.5 and passes.
