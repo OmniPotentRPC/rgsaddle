@@ -2,7 +2,9 @@
 
 use ndarray::{ArrayView1, ArrayView2};
 
-use super::{RGSADDLE_INVALID_PARAMETER, RGSADDLE_OK, RGSADDLE_SHAPE, f64_len, stencil, write_doubles};
+use super::{
+    RGSADDLE_INVALID_PARAMETER, RGSADDLE_OK, RGSADDLE_SHAPE, f64_len, stencil, write_doubles,
+};
 
 /// Compute a bounded shift for both IRC branches, or write a zero vector.
 ///
@@ -30,7 +32,12 @@ pub unsafe extern "C" fn rgsaddle_irc_launch_shift(
         if n_modes <= 0 || n_modes > dim as i64 || f64_len(&[n_modes, n_atoms, 3]).is_none() {
             return RGSADDLE_SHAPE;
         }
-        if masses.is_null() || forces.is_null() || curvatures.is_null() || modes.is_null() || shift.is_null() {
+        if masses.is_null()
+            || forces.is_null()
+            || curvatures.is_null()
+            || modes.is_null()
+            || shift.is_null()
+        {
             return RGSADDLE_INVALID_PARAMETER;
         }
         let count = n_modes as usize;
@@ -62,8 +69,14 @@ mod tests {
         let mut output = [42.; 3];
         let run = |modes, dx, out: &mut [f64; 3]| unsafe {
             rgsaddle_irc_launch_shift(
-                1, modes, [4.].as_ptr(), [-3., 2., 100.].as_ptr(), [-2., 4.].as_ptr(),
-                [1., 0., 0., 0., 1., 0.].as_ptr(), dx, out.as_mut_ptr(),
+                1,
+                modes,
+                [4.].as_ptr(),
+                [-3., 2., 100.].as_ptr(),
+                [-2., 4.].as_ptr(),
+                [1., 0., 0., 0., 1., 0.].as_ptr(),
+                dx,
+                out.as_mut_ptr(),
             )
         };
         assert_eq!(run(2, 1., &mut output), RGSADDLE_OK);
