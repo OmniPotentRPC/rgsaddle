@@ -1,7 +1,11 @@
 #+TITLE: Use the Fortran bindings
 #+OPTIONS: toc:nil num:nil author:nil
 
-The optional Fortran layer builds two Fortran 2008 modules over =include/rgsaddle.h= (ABI major 2, minor 81) using =iso_c_binding=: =rgsaddle=, and =rgsaddle_descriptor= for the band in descriptor space. See @@rst::doc:`the reference page <../reference>`@@ for the full symbol table of the modules.
+The optional Fortran layer builds two Fortran 2008 modules over =include/rgsaddle.h= (ABI major 2, minor 82) using =iso_c_binding=: =rgsaddle=, and =rgsaddle_descriptor= for the band in descriptor space. See @@rst::doc:`the reference page <../reference>`@@ for the full symbol table of the modules.
+=irc_match_endpoints= takes four arrays of Cartesian triples in reactant,
+product, forward and reverse order. In =rgsaddle_irc_match_t%rmsd(i,j)=,
+=i= selects the reference and =j= the branch. Pass =c_null_ptr= for the
+bond masks when the orientation alone suffices.
 
 * Build and link
 The feature is off by default in the top-level =meson.build=. Build the Rust C ABI library first, then configure and install the Fortran wrapper with meson:

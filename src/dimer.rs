@@ -20,6 +20,7 @@
 //! `atan2(|F|, |C|) / 2`. The session does not call these functions.
 
 use ndarray::{Array1, ArrayView1, ArrayView2};
+use rgsafemath_core::atan2_certified;
 
 use crate::error::SaddleError;
 use crate::vec3::{dot_slice, norm_slice};
@@ -203,7 +204,7 @@ pub fn dimer_trial_angle(rotational_force_norm: f64, curvature: f64) -> Result<f
     if !rotational_force_norm.is_finite() || !curvature.is_finite() {
         return Err(SaddleError::Invalid("dimer trial angle".into()));
     }
-    Ok(0.5 * (0.5 * rotational_force_norm).atan2(curvature.abs()))
+    Ok(0.5 * atan2_certified(0.5 * rotational_force_norm, curvature.abs()))
 }
 
 /// One force-Fourier rotation in the caller's L-BFGS plane.
@@ -429,7 +430,7 @@ where
     }
     // b1 = -0.5 * f0 <= 0; atan2(-b1, -a1) avoids b1/a1 division and signed-zero
     // underflow leaving the dimer at a curvature maximum when a1 > 0.
-    let omega = 0.5 * (-b1).atan2(-a1);
+    let omega = 0.5 * atan2_certified(-b1, -a1);
     if !omega.is_finite() {
         return Err(SaddleError::NonFinite("dimer rotation angle"));
     }

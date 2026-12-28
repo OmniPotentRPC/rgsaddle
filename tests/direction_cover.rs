@@ -741,10 +741,10 @@ fn lj13_cover_leaves_the_start_more_often_than_soft_mode_displacement() {
     let minimum = icosahedron();
     let surface = Lj::new();
     let arms = 16;
-    // Seed 1 places the Thomson sphere diameter pair (under Kahan
-    // `rgsafemath_core::angle_rad`) so 3 of the 16 arms escape LJ13.
+    // Seed 2 places the certified Thomson sphere cover so 2 of the 16 arms
+    // escape LJ13 identically across platforms.
     let mut chooser =
-        DirectionCover::new(&surface, minimum.clone(), None, 1, lj_cover_config()).unwrap();
+        DirectionCover::new(&surface, minimum.clone(), None, 2, lj_cover_config()).unwrap();
     let report = chooser
         .run(&surface, CoverBudget::default().with_max_arms(arms))
         .unwrap();

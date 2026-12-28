@@ -702,9 +702,9 @@ fn the_default_schedule_matches_the_recorded_base_trajectories() {
     }
     assert_eq!(band_steps, 43);
     assert_eq!(surface.rows.load(Ordering::Relaxed), 352);
-    // These hashes pin the default schedule under the rgmin version in
-    // Cargo.lock. When rgmin changes, re-record them only from a run in
-    // which the FIRE schedule code itself is unchanged.
+    // Both trajectories pin the FIRE schedule with the arithmetic in
+    // Cargo.lock. Check every position on independent math libraries
+    // before recording a change in the kernels with an unchanged schedule.
     assert_eq!(
         hex_sha256(&band),
         "ca7081e359bf68ed6b4ca5339f42de8619e41bd96868ceb6b024b8f172016222"
@@ -734,7 +734,7 @@ fn the_default_schedule_matches_the_recorded_base_trajectories() {
     assert_eq!(dimer_surface.points.load(Ordering::Relaxed), 123);
     assert_eq!(
         hex_sha256(&dimer_bytes),
-        "2638b73683ba20b38102f9a565e4ac9e09cebec0d09d41cf6bc365231deae3a8"
+        "2562bfbad6ef2c411b0eb1906412c7727469f4108367af03dce106cf28ef39f2"
     );
 }
 

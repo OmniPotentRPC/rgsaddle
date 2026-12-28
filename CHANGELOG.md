@@ -7,61 +7,75 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 <!-- towncrier release notes start -->
 
-## [Unreleased]
+## [3.4.0] - 2026-12-28
 
 ### Added
 
-- A reproducible build and test gate runs `ci/gate/plan.json` through
-  `ci/gate/run.py`. The pixi leg covers x86_64 and the EESSI leg covers
-  x86_64 and aarch64. `ci/gate/plan.ncl` is the source of the plan and of
-  `.github/workflows/gate.yml`.
-
-- C ABI minor 81 adds optional analytic Hessian vector products.
-  `BandSurface::hessian_vector` supplies Cartesian Hessian actions for
-  `BandRtr`. `rgsaddle_band_set_hvp` and `rgsaddle_minmode_set_hvp`
-  register those actions from C, and `Band::set_hvp` and `MinMode::set_hvp`
-  wrap them in C++.
-
-- C ABI minor 80 adds standard atomic mass lookup by atomic number or symbol
-  and mass weighted finite difference Vineyard prefactors through
-  `rgsaddle_atomic_mass`, `rgsaddle_atomic_mass_by_symbol`,
-  `rgsaddle_vineyard_config_default`, and `rgsaddle_vineyard_fd`.
-  `hessian_free` supplies matrix-free Hessian actions, Lanczos lowest modes
-  and stochastic Lanczos log-determinant ratios.
-  `vineyard_prefactor_weighted` requires exactly one more positive mode at
-  the minimum than at the saddle.
-
-- `berendsen_isotropic_scale` is one isotropic Berendsen step on the hydrostatic
-  tension from `finite_difference_cauchy_stress`.
+- `berendsen_isotropic_scale` applies one isotropic Berendsen step to the hydrostatic tension from `finite_difference_cauchy_stress`.
   `BerendsenIsotropic` is non-exhaustive.
-  Start from `Default` and use `with_max_strain_per_step` to cap the absolute
-  change of the volume factor.
-  The caller supplies that tension, and the function does not add the kinetic
-  pressure.
-  The scale multiplies every cell vector and every Cartesian position, including
-  the entries off the diagonal of a triclinic cell.
+  Start from `Default` and call `with_max_strain_per_step` to cap the absolute change of the volume factor.
+  The caller supplies the hydrostatic tension, and the function leaves out kinetic pressure.
+  The scale multiplies every cell vector and every Cartesian position, including off-diagonal entries of a triclinic cell.
+  Berendsen, Postma, van Gunsteren, DiNola, and Haak, J. Chem. Phys. 81, 3684 (1984), doi:10.1063/1.448118.
+- `irc::endpoints::match_irc_endpoints` compares relaxed Intrinsic Reaction Coordinate (IRC) endpoints against two labelled reference structures.
+  It reports both bond assignments and rigidly aligned distances.
+  Conformers with the same graph require two resolved displacement balls.
+  C Application Binary Interface (ABI) minor 82 adds `rgsaddle_irc_match_endpoints` and `rgsaddle_covalent_radius`.
+  The Fortran module exposes both functions.
+- C ABI minor 80 adds atomic mass lookup by number or symbol through `rgsaddle_atomic_mass` and `rgsaddle_atomic_mass_by_symbol`.
+  It also adds mass-weighted finite-difference Vineyard prefactors through `rgsaddle_vineyard_config_default` and `rgsaddle_vineyard_fd`.
+  The new wire structures are `rgsaddle_vineyard_config_t` and `rgsaddle_vineyard_report_t`.
+  The `hessian_free` module supplies matrix-free Hessian actions, Lanczos lowest modes, and stochastic Lanczos log-determinant ratios.
+- `BandSurface::hessian_vector` supplies Cartesian Hessian actions for `BandRtr`.
+  An ordinary image keeps the component perpendicular to the tangent, and the climbing image uses the reflected Hessian.
+  Net translation is removed with `rgmin`'s rigid translation projector when the band drops translation.
+  C ABI minor 81 adds `rgsaddle_band_set_hvp` and `rgsaddle_minmode_set_hvp` (`Band::set_hvp` and `MinMode::set_hvp` in C++).
+  A null callback clears the stored handler.
+  A length other than `3 * n_atoms` is rejected and leaves the stored callback unchanged.
+
+### Developer
+
+- Manual runs of `pypi.yml` for an existing tag now read `[tool.cibuildwheel]` from the branch that starts the workflow, so repaired wheel builds apply to tags cut before the repair.
+- The LAMMPS hyperplane sampler test imports `ArrayView1`, restoring compilation of the optional-features build.
+- The reproducible build and test suite runs `ci/gate/plan.json` through `ci/gate/run.py` on a portable pixi leg for `x86_64` and an EESSI leg for `x86_64` and `aarch64`, writing one Markdown report per leg.
+  `ci/gate/plan.ncl` is the single source of `ci/gate/plan.json` and `.github/workflows/gate.yml`; `pixi run --locked check-gate` fails without rewriting either file when they diverge.
+  The pixi environments include `capnp` for the all-features build, and the EESSI scripts preserve the caller's `PATH`.
+  Test summaries report passed, failed, ignored, and skipped counts for `cargo`, `pytest`, and Meson.
+  The Python check installs the project with its test extra and runs `pixi` with `--locked`.
+  The pixi cache key hashes `Cargo.lock`, every `Cargo.toml`, the Rust, C, and C++ sources of the editable extension, and the build scripts, so later commits with the same lockfile rebuild the extension.
+  All-features cargo builds set `CARGO_BUILD_JOBS` to `2` because four jobs peaked near 19 GiB on a 16 GiB runner.
+- The rustdoc for `frobenius_upper` links `sqrt_up` through `super::contour_band`, so the private-item documentation build succeeds.
+- The rustdoc for `pencil_window_limit` no longer links to a private constant.
 
 ### Changed
 
-- The C and Python stencil defaults for ART now come from `ArtNConfig`.
-  `RGSADDLE_STENCIL_KEY_ART_THRESHOLD` and `art_threshold` default to `-0.01`,
-  and `RGSADDLE_STENCIL_KEY_ART_PUSH` and `art_push` default to `3`.
+- The crate depends on `rgsafemath-core` 0.14.1.
+  Dimer trial and fitted rotation angles call `rgsafemath_core::atan2_certified`.
+  Direction covers call `exp_certified`, `ln_certified`, and algebraic sphere norms instead of host `libm`.
+  Generated covers now match bit for bit across platforms.
+  A direction cover or dimer search can differ in its last digits from 0.12.
+- The C and Python stencil defaults for Activation-Relaxation Technique (ART) searches now come from `ArtNConfig`.
+  `RGSADDLE_STENCIL_KEY_ART_THRESHOLD` and `art_threshold` default to `-0.01`, and `RGSADDLE_STENCIL_KEY_ART_PUSH` and `art_push` default to `3`.
 
 ### Fixed
 
-- The LAMMPS lambda path reads the live session potential when
-  `lammpc_session_md_potential_energy` is absent, and a lambda of one does
-  not require the mixing hook.
-  `LammpsHyperplaneSampler` reports `excluded_modes` as constrained
-  directions. The crystal identity check rejects a lattice translation.
-  Python maps `NOT_EQUILIBRATED` and `INSUFFICIENT_EFFECTIVE_SAMPLES` to
-  the C values.
-
-- A periodic atomic band keeps each neighbour-link image shift continuous
-  between steps, using minimage's Euclidean displacement. The simplified
-  string, the spline tangent, and the trust-region stepper use the same
-  stored shifts. Slabs and wires take their image translations from
-  linkcell. A nonfinite or dependent cell is rejected.
+- A periodic atomic band now keeps each neighbour-link image shift continuous between steps using `minimage`'s Euclidean displacement instead of rewrapping the link from scratch on every assembly.
+  The simplified string method, the spline tangent, and the trust-region stepper share those stored shifts.
+  Slabs and wires, including skewed slabs, take their image translations from `linkcell` and `minimage`.
+  Constructors reject non-finite or linearly dependent cells across bands, trust-region force assembly, growing strings, and AutoNEB.
+  Stored shifts refresh whenever zoom, Riemannian trust-region (RTR) steps, or minimum-mode refinement replace positions.
+  Keeping stored shifts prevents force sign flips at half-cell cuts and keeps host-wrapped handoffs and skewed links on the same physical image.
+- IRC bond graphs include the zero-distance end of the covalent cutoff.
+  The force matcher skips coincident pairs because a spring needs a direction.
+- The Fortran ABI checks use the Cargo toolchain on the caller's path, running with a module-provided compiler without modifying its installation.
+- The LAMMPS lambda path reads the live session potential when `lammpc_session_md_potential_energy` is absent, and a lambda of one runs without the mixing hook.
+  `LammpsHyperplaneSampler` reports `excluded_modes` as constrained directions, reducing `free_dimensions`.
+  The crystal identity check rejects lattice translations.
+  Python maps `NOT_EQUILIBRATED` and `INSUFFICIENT_EFFECTIVE_SAMPLES` to their C values.
+  `RGSADDLE_NON_FINITE` and `RGSADDLE_ABI_MISMATCH` are documented, with the ABI minor unchanged.
+  The minimum-mode position length comparison uses a single signed type.
+  The C++ `Band` wrapper closes `is_refining`, restoring compilation of the header.
+- `vineyard_prefactor_weighted` requires exactly one more positive mode at the minimum than at the saddle, keeping the prefactor in Hz.
 
 ## [3.3.0] - 2026-12-26
 

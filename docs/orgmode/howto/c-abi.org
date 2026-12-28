@@ -2,7 +2,7 @@
 #+OPTIONS: toc:nil num:nil
 
 ~include/rgsaddle.h~ declares the C application binary interface (ABI), major 2,
-minor 81.
+minor 82.
 It preserves the main band, minimum-mode and index-1 layouts and adds intrinsic
 reaction coordinate (IRC), Sella, constraint and geometry controls.
 Include this header rather than duplicating its structures.
@@ -300,6 +300,20 @@ ABI minor 80 adds ~rgsaddle_atomic_mass~, ~rgsaddle_atomic_mass_by_symbol~,
 ~rgsaddle_vineyard_config_default~ and ~rgsaddle_vineyard_fd~.
 The last call evaluates the mass-weighted Vineyard prefactor from dense
 finite-difference Hessians at a minimum and a saddle.
+
+ABI minor 82 adds ~rgsaddle_irc_match_endpoints~. After both traces stop,
+relax each end and both references on the same surface. A three atom example
+has nine Cartesian entries per structure. Keep the atom labels in file order.
+For the three pairs ~(0,1)~, ~(0,2)~ and ~(1,2)~, an optional three byte buffer
+records which of the four structures contain each bond. Bits 0 through 3
+stand for reactant, product, forward and reverse.
+
+Use ~rgsaddle_covalent_radius~ for coordinates in angstrom. Convert the radii
+if the structures use another unit. The ratio of force tolerance to the
+least resolved positive curvature must have the same length unit.
+An assignment of ~+1~ places the forward end at the reactant, ~-1~ at the
+product. Zero leaves the connection unresolved. Check the force, signed
+vibrational spectrum and energy along each branch separately.
 
 ABI minor 81 adds optional analytic Hessian vector products.
 ~rgsaddle_band_set_hvp~ registers one on a band, and

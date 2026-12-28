@@ -183,12 +183,12 @@ impl PointSurface for CbSurface {
     }
 }
 
-fn guard(body: impl FnOnce() -> i32) -> i32 {
+pub(super) fn guard(body: impl FnOnce() -> i32) -> i32 {
     clear_last_error();
     match std::panic::catch_unwind(AssertUnwindSafe(body)) {
         Ok(code) => code,
         Err(_) => {
-            set_last_error("stencil call panicked");
+            set_last_error("native call panicked");
             RGSADDLE_SOLVER
         }
     }

@@ -14,16 +14,16 @@ export CXX="${CXX:-g++}"
 
 cd "$root"
 
-rustup toolchain install stable --profile minimal
-
+# The caller selects the Rust toolchain. Use it for both libraries so
+# the feature comparison differs only in the descriptor symbols.
 # The module rgsaddle_descriptor needs the C functions of the feature
 # `descriptor`. Its programs link a copy of that library. Every other program
 # links the library with `capi` alone, which the second build leaves behind.
 descriptor_lib_dir="$work/descriptor-lib"
 mkdir -p "$descriptor_lib_dir"
-cargo +stable build --locked --features capi,descriptor
+cargo build --locked --features capi,descriptor
 cp target/debug/librgsaddle.so "$descriptor_lib_dir/"
-cargo +stable build --locked --features capi
+cargo build --locked --features capi
 case "$(nm -D --defined-only target/debug/librgsaddle.so)" in
   *rgsaddle_descriptor_band_create*)
     echo "the library built with capi alone exports the descriptor band" >&2
@@ -179,6 +179,7 @@ sources() {
     test_layout | test_descriptor_layout)
       echo "$test_dir/layout_support.f90" "$work/layout_probe.o"
       ;;
+    test_handles) echo "$test_dir/support.f90" "$work/allocated_bytes.o" ;;
     test_*assign*) ;;
     *) echo "$test_dir/support.f90" ;;
   esac
@@ -201,6 +202,8 @@ fi
 # Sizes and offsets of the C structures, for the two layout programs.
 "${CC:-gcc}" -std=c11 -Wall -Wextra -Werror -I"$root/include" \
   -c "$test_dir/layout_probe.c" -o "$work/layout_probe.o"
+"${CC:-gcc}" -std=c11 -Wall -Wextra -Werror \
+  -c "$test_dir/allocated_bytes.c" -o "$work/allocated_bytes.o"
 
 mkdir -p "$work/gfortran-mods"
 for name in "${tests[@]}"; do
@@ -305,6 +308,10 @@ executable('smoke', 'smoke.f90', dependencies: dep, link_args: ['-L$lib_dir'], b
 EOF
 cat >"$work/pkg-config-define-prefix" <<'EOF'
 #!/bin/sh
+# pkgconf 1.4 interprets --version with any option as --modversion.
+if [ "$#" = 1 ] && [ "$1" = --version ]; then
+  exec pkg-config --version
+fi
 exec pkg-config --define-prefix "$@"
 EOF
 chmod +x "$work/pkg-config-define-prefix"
