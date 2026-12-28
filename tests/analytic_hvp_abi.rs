@@ -63,3 +63,11 @@ fn analytic_hvp_c_abi() {
     );
     let _ = std::fs::remove_file(&out);
 }
+
+#[cfg(feature = "capi")]
+#[test]
+fn handles_with_a_callback_can_change_threads() {
+    fn movable_and_shareable<T: Send + Sync>() {}
+    movable_and_shareable::<rgsaddle::capi::RgsaddleBand>();
+    movable_and_shareable::<rgsaddle::capi::RgsaddleMinMode>();
+}
