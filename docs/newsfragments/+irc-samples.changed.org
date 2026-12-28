@@ -1,0 +1,2 @@
+=IrcSession::trace= visits the accepted positions, energies and forces of an IRC branch.
+On a fixed surface, =run= and =trace= carry the accepted gradient to the next sphere step.

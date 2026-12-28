@@ -29,6 +29,8 @@
 //! [`mod@crate::saddle_index`].
 
 pub mod endpoints;
+mod launch;
+pub use launch::launch_shift;
 
 use ndarray::{Array1, Array2, ArrayView1};
 use rgmin::vecops::{axpy, dot, nrm2, nrminf};
@@ -751,6 +753,14 @@ impl IrcSession {
     /// size and curvature model stay at the last accepted outer point. A
     /// retry repeats the surface calls, including the kick on the first move.
     pub fn step<S: PointSurface>(&mut self, surface: &S) -> Result<IrcReport, SaddleError> {
+        self.advance(surface, &mut None)
+    }
+
+    fn advance<S: PointSurface>(
+        &mut self,
+        surface: &S,
+        accepted: &mut Option<(f64, Array1<f64>)>,
+    ) -> Result<IrcReport, SaddleError> {
         if !self.x.iter().all(|v| v.is_finite()) {
             return Err(SaddleError::NonFinite("irc position"));
         }
@@ -773,7 +783,7 @@ impl IrcSession {
         let result = if self.config.kind == IrcKind::Morokuma {
             self.step_morokuma(surface)
         } else {
-            self.step_sphere(surface, &start, &mut model)
+            self.step_sphere(surface, &start, &mut model, accepted)
         };
         if result.is_err() {
             self.x = start;
@@ -794,6 +804,7 @@ impl IrcSession {
         surface: &S,
         x_from: &Array1<f64>,
         model: &mut Option<(BfgsModel, usize)>,
+        accepted: &mut Option<(f64, Array1<f64>)>,
     ) -> Result<IrcReport, SaddleError> {
         let kicked = self.first;
         let radius = self.config.dx;
@@ -806,7 +817,10 @@ impl IrcSession {
         }
         let x_start = kicked.then(|| self.x.clone());
 
-        let (energy0, g0) = surface.eval(self.x.view())?;
+        let (energy0, g0) = match accepted.take() {
+            Some(point) => point,
+            None => surface.eval(self.x.view())?,
+        };
         require_finite(energy0, &g0, self.metric.len())?;
         if !kicked && self.config.kind == IrcKind::Gs2 {
             self.d1 = self.pivot_offset(&g0)?;
@@ -911,6 +925,8 @@ impl IrcSession {
         // rejected still ends on an accepted point with this force.
         let at_minimum = self.sphere_minimum(surface, kicked, max_force, &g)?;
         self.last_outer = Some(outer);
+        // A rejected trial leaves x, energy and g at the same accepted point.
+        *accepted = Some((energy, g));
         Ok(IrcReport {
             energy,
             max_force,
@@ -1059,7 +1075,41 @@ impl IrcSession {
         })
     }
 
-    /// Convenience loop over [`IrcSession::step`]; nothing more.
+    /// Visit each accepted outer point on a fixed surface.
+    ///
+    /// The visitor borrows the Cartesian coordinates and the report for the
+    /// same point. Sphere steps carry the accepted energy and gradient into
+    /// the next step. The pair lives only for this call. An independent
+    /// [`Self::step`] or [`Self::trace`] evaluates its own starting point.
+    /// The step limit and stopping criterion are those of [`Self::run`].
+    ///
+    /// # Errors
+    ///
+    /// A surface error rolls back the failed step as in [`Self::step`].
+    /// A visitor error stops the trace at the point passed to the visitor.
+    pub fn trace<S, F>(
+        &mut self,
+        surface: &S,
+        max_steps: usize,
+        mut visit: F,
+    ) -> Result<IrcReport, SaddleError>
+    where
+        S: PointSurface,
+        F: FnMut(ArrayView1<'_, f64>, &IrcReport) -> Result<(), SaddleError>,
+    {
+        let mut accepted = None;
+        let mut remaining = max_steps.max(1);
+        loop {
+            let report = self.advance(surface, &mut accepted)?;
+            visit(self.position(), &report)?;
+            remaining -= 1;
+            if report.at_minimum || remaining == 0 {
+                return Ok(report);
+            }
+        }
+    }
+
+    /// Follow one branch on a fixed surface, keeping the last report.
     ///
     /// Calls `step` at least once and at most `max_steps` times (`0` still takes one
     /// step), stopping at the first report with [`IrcReport::at_minimum`] set. Returns
@@ -1073,13 +1123,7 @@ impl IrcSession {
         surface: &S,
         max_steps: usize,
     ) -> Result<IrcReport, SaddleError> {
-        let mut report = self.step(surface)?;
-        let mut n = 1;
-        while !report.at_minimum && n < max_steps {
-            report = self.step(surface)?;
-            n += 1;
-        }
-        Ok(report)
+        self.trace(surface, max_steps, |_, _| Ok(()))
     }
 }
 
@@ -1396,6 +1440,105 @@ mod tests {
     fn mw_radius(x: &Array1<f64>, center: &Array1<f64>, masses: &Array1<f64>) -> f64 {
         let s = x - center;
         IrcTrust::from_atom_masses(Array1::zeros(x.len()), masses.as_slice().unwrap(), 0.0).cons(&s)
+    }
+
+    #[test]
+    fn gs2_run_carries_the_accepted_gradient() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct CountedWell(AtomicUsize);
+
+        impl PointSurface for CountedWell {
+            fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Well.eval(x)
+            }
+        }
+
+        let branch = || {
+            let mut mode = Array1::zeros(6);
+            mode[0] = 1.0;
+            IrcSession::new(
+                IrcConfig::default().with_kind(IrcKind::Gs2),
+                Array1::zeros(6),
+                Array1::ones(2),
+                mode,
+                IrcDirection::Forward,
+            )
+            .unwrap()
+        };
+        let separate = CountedWell::default();
+        let mut reference = branch();
+        let mut steps = 0;
+        let expected = loop {
+            let point = reference.step(&separate).unwrap();
+            steps += 1;
+            if point.at_minimum || steps == 12 {
+                break point;
+            }
+        };
+        assert!(steps > 1);
+        let continuous = CountedWell::default();
+        let mut walk = branch();
+        let actual = walk.run(&continuous, 12).unwrap();
+        assert_eq!(actual.energy.to_bits(), expected.energy.to_bits());
+        assert_eq!(actual.max_force.to_bits(), expected.max_force.to_bits());
+        assert_eq!(actual.arc.to_bits(), expected.arc.to_bits());
+        assert_eq!(actual.at_minimum, expected.at_minimum);
+        assert_eq!(
+            walk.position().mapv(f64::to_bits),
+            reference.position().mapv(f64::to_bits)
+        );
+        assert_eq!(
+            continuous.0.load(Ordering::Relaxed) + steps - 1,
+            separate.0.load(Ordering::Relaxed)
+        );
+
+        let mut visited = branch();
+        let mut independent = branch();
+        let mut seen = 0;
+        visited
+            .trace(&Well, 12, |x, report| {
+                let point = independent.step(&Well)?;
+                seen += 1;
+                assert_eq!(
+                    x.mapv(f64::to_bits),
+                    independent.position().mapv(f64::to_bits)
+                );
+                assert_eq!(point.energy.to_bits(), report.energy.to_bits());
+                assert_eq!(point.max_force.to_bits(), report.max_force.to_bits());
+                assert_eq!(point.arc.to_bits(), report.arc.to_bits());
+                assert_eq!(point.inner_steps, report.inner_steps);
+                assert_eq!(point.at_minimum, report.at_minimum);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(seen, steps);
+    }
+
+    #[test]
+    fn a_trace_stops_at_the_visited_point_and_drops_its_sample() {
+        let mut walk = session(0.1, Array1::ones(2), Array1::zeros(6));
+        let mut saved = Array1::zeros(6);
+        let result = walk.trace(&Well, 5, |x, report| {
+            saved.assign(&x);
+            assert_eq!(Well.eval(x)?.0.to_bits(), report.energy.to_bits());
+            Err(SaddleError::Surface("stop".into()))
+        });
+        assert!(matches!(result, Err(SaddleError::Surface(_))));
+        assert_eq!(walk.position(), saved.view());
+
+        struct Changed(Array1<f64>);
+        impl PointSurface for Changed {
+            fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+                assert_eq!(x, self.0.view());
+                Err(SaddleError::Surface("new surface".into()))
+            }
+        }
+        let result = walk.run(&Changed(saved.clone()), 1);
+        assert!(matches!(result, Err(SaddleError::Surface(ref s)) if s == "new surface"));
+        assert_eq!(walk.position(), saved.view());
     }
 
     #[test]
