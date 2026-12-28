@@ -7,25 +7,23 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 <!-- towncrier release notes start -->
 
-## [3.4.1] - 2026-12-28
+## [3.5.0] - 2026-12-28
+
+### Added
+
+- =rgsaddle_irc_relax= polishes an IRC endpoint with capped L-BFGS. The report pairs the accepted coordinates with their energy and maximum atom force. A callback error leaves the caller's outputs unchanged.
 
 ### Developer
 
-- `pixi.lock` covers `linux-aarch64` in the default and python environments, as `pixi.toml` asks for, so `pixi install --locked` works again in the gate and the docs build.
-  The python environment installs the project as an editable path with its test extra and pins that extra and the build requirements in `pixi.lock`.
-  No task of the gate installs from the network.
+- The copper comparison reads the dimer reference and checks each of the
+  ten rows. A rerun writes =ssneb_validate_cu.csv= in Cargo's test
+  directory and leaves the release data untouched.
 
 ### Fixed
 
-- `stats::autocorr_time` no longer depends on the unit of the series.
-  It took a variance below 1e-30 for a constant series, so a correlated series in small units counted as independent.
-  A long series of equal records could count as fully correlated, because its mean is rounded, and `stats::equilibrate` refused it.
-  It now has the time 0.5 and passes.
-- `stats::equilibrate` no longer depends on the unit of the series.
-  Its floor for rounding was 32 ulp of at least one, so a drifting series in small units passed as constant.
-  The floor is now 32 ulp of the largest record.
-- The C handles `RgsaddleBand` and `RgsaddleMinMode` are `Send` and `Sync` in Rust again.
-  They lost both in 3.4.0, when they began to keep the pointer of an analytic Hessian callback.
+- An IRC step that returns an error leaves the session at the last accepted outer point. Retrying the step repeats the surface calls from that point with the same arc length, step length and curvature model.
+- Relaxation rejects missing gradient components and nonfinite coordinates, energies or gradients. If a trial callback fails, the solver returns that error without calling the surface again.
+
 
 ## [3.4.0] - 2026-12-28
 

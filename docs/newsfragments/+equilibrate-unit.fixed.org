@@ -1,0 +1,4 @@
+=stats::equilibrate= no longer depends on the unit of the series.
+Its floor for rounding was 32 ulp of at least one, so a drifting series in small
+units passed as constant.
+The floor is now 32 ulp of the largest record.

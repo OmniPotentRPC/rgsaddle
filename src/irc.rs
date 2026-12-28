@@ -285,7 +285,6 @@ pub struct IrcSession {
     direction: IrcDirection,
     first: bool,
     arc: f64,
-    last_step: Option<Array1<f64>>,
     last_outer: Option<Array1<f64>>,
 }
 
@@ -419,7 +418,6 @@ impl IrcSession {
             direction,
             first: true,
             arc: 0.0,
-            last_step: None,
             last_outer: None,
         };
         session.seed_ts_mode()?;
@@ -517,7 +515,6 @@ impl IrcSession {
         }
         self.first = true;
         self.arc = 0.0;
-        self.last_step = None;
         self.last_outer = None;
         self.hess.forget();
         self.hess_pairs = 0;
@@ -750,7 +747,9 @@ impl IrcSession {
     ///
     /// [`SaddleError::NonFinite`] when the gradient is not finite,
     /// [`SaddleError::Shape`] when a gradient length differs from the masses,
-    /// and the errors of `surface`.
+    /// and the errors of `surface`. On error, the position, arc length, step
+    /// size and curvature model stay at the last accepted outer point. A
+    /// retry repeats the surface calls, including the kick on the first move.
     pub fn step<S: PointSurface>(&mut self, surface: &S) -> Result<IrcReport, SaddleError> {
         if !self.x.iter().all(|v| v.is_finite()) {
             return Err(SaddleError::NonFinite("irc position"));
@@ -765,17 +764,39 @@ impl IrcSession {
                 "irc force_tol must be finite and non-negative".into(),
             ));
         }
-        if self.config.kind == IrcKind::Morokuma {
-            return self.step_morokuma(surface);
+        let start = self.x.clone();
+        let offset = self.d1.clone();
+        let (first, arc, dx) = (self.first, self.arc, self.config.dx);
+        // Morokuma and rejected sphere trials leave the model untouched.
+        // Save the dense matrix only at the first accepted secant update.
+        let mut model = None;
+        let result = if self.config.kind == IrcKind::Morokuma {
+            self.step_morokuma(surface)
+        } else {
+            self.step_sphere(surface, &start, &mut model)
+        };
+        if result.is_err() {
+            self.x = start;
+            self.d1 = offset;
+            self.first = first;
+            self.arc = arc;
+            self.config.dx = dx;
+            if let Some((hess, pairs)) = model {
+                self.hess = hess;
+                self.hess_pairs = pairs;
+            }
         }
-        self.step_sphere(surface)
+        result
     }
 
-    fn step_sphere<S: PointSurface>(&mut self, surface: &S) -> Result<IrcReport, SaddleError> {
+    fn step_sphere<S: PointSurface>(
+        &mut self,
+        surface: &S,
+        x_from: &Array1<f64>,
+        model: &mut Option<(BfgsModel, usize)>,
+    ) -> Result<IrcReport, SaddleError> {
         let kicked = self.first;
         let radius = self.config.dx;
-        let x_from = self.x.clone();
-        let d1_kick = self.d1.clone();
         if self.first {
             axpy(1.0, self.d1.view(), &mut self.x);
             if self.config.kind == IrcKind::Gs2 {
@@ -783,17 +804,10 @@ impl IrcSession {
             }
             self.first = false;
         }
-        let x_start = self.x.clone();
+        let x_start = kicked.then(|| self.x.clone());
 
         let (energy0, g0) = surface.eval(self.x.view())?;
-        if let Err(err) = require_finite(energy0, &g0, self.metric.len()) {
-            if kicked {
-                self.x = x_from.clone();
-                self.d1 = d1_kick;
-                self.first = true;
-            }
-            return Err(err);
-        }
+        require_finite(energy0, &g0, self.metric.len())?;
         if !kicked && self.config.kind == IrcKind::Gs2 {
             self.d1 = self.pivot_offset(&g0)?;
         }
@@ -804,6 +818,7 @@ impl IrcSession {
         let mut g = g0;
         let mut max_force = max_force0;
         let mut rejected = false;
+        let mut last_step: Option<Array1<f64>> = None;
         for _ in 0..self.config.max_inner {
             inner_steps += 1;
             let spectrum = self.model_spectrum()?;
@@ -827,7 +842,6 @@ impl IrcSession {
                     && self.sphere_minimum(surface, kicked, max_force, &g)?
                 {
                     self.d1.fill(0.0);
-                    self.last_step = None;
                     return Ok(IrcReport {
                         energy,
                         max_force,
@@ -837,15 +851,14 @@ impl IrcSession {
                     });
                 }
             }
-            if let Some(prev) = &self.last_step
+            if let Some(prev) = &last_step
                 && spectrum.posdef
                 && self.arc > 8.0 * self.config.dx
                 && dot(prev.view(), s.view()) < 0.0
                 && self.sphere_minimum(surface, kicked, max_force, &g)?
             {
                 self.d1.fill(0.0);
-                self.last_step = None;
-                self.extend_arc(&x_from, radius)?;
+                self.extend_arc(x_from, radius)?;
                 return Ok(IrcReport {
                     energy,
                     max_force,
@@ -854,30 +867,24 @@ impl IrcSession {
                     at_minimum: true,
                 });
             }
-            self.last_step = Some(s.clone());
-            let from = (self.x.clone(), self.d1.clone());
-            axpy(1.0, s.view(), &mut self.d1);
-            axpy(1.0, s.view(), &mut self.x);
-            let ev = surface.eval(self.x.view())?;
-            // A quasi-Newton displacement cannot raise the IRC energy beyond the tolerance.
-            // A refused trial restores the stored point: `x + s - s` can
-            // differ from `x` in the last bit, and the energy belongs to `x`.
-            if let Err(err) = require_finite(ev.0, &ev.1, self.metric.len()) {
-                (self.x, self.d1) = from;
-                self.last_step = None;
-                return Err(err);
-            }
+            // A rejected displacement must leave the accepted coordinates
+            // bitwise intact. Subtracting the step can round differently.
+            let mut trial = self.x.clone();
+            axpy(1.0, s.view(), &mut trial);
+            let ev = surface.eval(trial.view())?;
+            require_finite(ev.0, &ev.1, self.metric.len())?;
             if ev.0 > energy + 1.0e-8 {
-                (self.x, self.d1) = from;
                 self.config.dx = (self.config.dx * 0.5).max(1.0e-4);
-                self.last_step = None;
                 rejected = true;
                 break;
             }
+            self.x = trial;
+            axpy(1.0, s.view(), &mut self.d1);
             energy = ev.0;
             let y = &ev.1 - &g;
             let s_mw = self.metric.multiply_sqrt(s.view())?;
             let y_mw = self.metric.divide_sqrt(y.view())?;
+            model.get_or_insert_with(|| (self.hess.clone(), self.hess_pairs));
             self.update_model(&s_mw, &y_mw);
             g = ev.1;
             max_force = self.force_scalar(g.view());
@@ -889,13 +896,12 @@ impl IrcSession {
             {
                 break;
             }
+            last_step = Some(s);
         }
         let mut outer = self.x.clone();
-        axpy(-1.0, x_start.view(), &mut outer);
-        self.last_outer = Some(outer);
+        axpy(-1.0, x_start.as_ref().unwrap_or(x_from).view(), &mut outer);
         self.d1.fill(0.0);
-        self.last_step = None;
-        self.extend_arc(&x_from, radius)?;
+        self.extend_arc(x_from, radius)?;
         if !rejected {
             self.config.dx = (2.0 * self.config.dx).min(self.dx_target);
         }
@@ -904,6 +910,7 @@ impl IrcSession {
         // at or below fmax beside the saddle. A step whose last trial was
         // rejected still ends on an accepted point with this force.
         let at_minimum = self.sphere_minimum(surface, kicked, max_force, &g)?;
+        self.last_outer = Some(outer);
         Ok(IrcReport {
             energy,
             max_force,
@@ -918,20 +925,13 @@ impl IrcSession {
     /// `x_pred = x - h g/|g|`, then `x += -h g_avg/|g_avg|`.
     fn step_morokuma<S: PointSurface>(&mut self, surface: &S) -> Result<IrcReport, SaddleError> {
         let kicked = self.first;
-        let x_before = self.x.clone();
         if self.first {
             axpy(1.0, self.d1.view(), &mut self.x);
             self.first = false;
         }
 
         let (energy0, g0) = surface.eval(self.x.view())?;
-        if let Err(err) = require_finite(energy0, &g0, self.metric.len()) {
-            if kicked {
-                self.x = x_before;
-                self.first = true;
-            }
-            return Err(err);
-        }
+        require_finite(energy0, &g0, self.metric.len())?;
         let max_force0 = self.force_scalar(g0.view());
         if !kicked && max_force0 <= self.config.force_tol {
             return Ok(IrcReport {
@@ -1008,10 +1008,7 @@ impl IrcSession {
             }
             axpy(1.0, step.view(), &mut self.x);
             let ev = surface.eval(self.x.view())?;
-            if let Err(err) = require_finite(ev.0, &ev.1, self.metric.len()) {
-                axpy(-1.0, step.view(), &mut self.x);
-                return Err(err);
-            }
+            require_finite(ev.0, &ev.1, self.metric.len())?;
             if self.adaptive {
                 self.config.dx = (0.5 * h).max(self.min_step);
                 if self.min_step <= self.max_step {
@@ -1047,10 +1044,7 @@ impl IrcSession {
         // of the basin the length update is still walking toward.
         axpy(1.0, s.view(), &mut self.x);
         let ev = surface.eval(self.x.view())?;
-        if let Err(err) = require_finite(ev.0, &ev.1, self.metric.len()) {
-            axpy(-1.0, s.view(), &mut self.x);
-            return Err(err);
-        }
+        require_finite(ev.0, &ev.1, self.metric.len())?;
         let max_force = self.force_scalar(ev.1.view());
         self.last_outer = Some(s);
         self.d1.fill(0.0);
@@ -1402,6 +1396,88 @@ mod tests {
     fn mw_radius(x: &Array1<f64>, center: &Array1<f64>, masses: &Array1<f64>) -> f64 {
         let s = x - center;
         IrcTrust::from_atom_masses(Array1::zeros(x.len()), masses.as_slice().unwrap(), 0.0).cons(&s)
+    }
+
+    #[test]
+    fn failed_outer_step_retries_from_the_same_point_and_model() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Bend {
+            calls: AtomicUsize,
+            fail: usize,
+            nonfinite: bool,
+        }
+
+        impl PointSurface for Bend {
+            fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+                let call = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
+                let (mut energy, mut gradient) = Well.eval(x)?;
+                let bend = x[1] - 3.0 * x[0] * x[0];
+                energy += 2.0 * bend * bend;
+                gradient[0] -= 24.0 * x[0] * bend;
+                gradient[1] = 4.0 * bend;
+                if call == self.fail {
+                    if !self.nonfinite {
+                        return Err(SaddleError::NonFinite("surface error"));
+                    }
+                    gradient[0] = f64::NAN;
+                }
+                Ok((energy, gradient))
+            }
+        }
+
+        let surface = |fail, nonfinite| Bend {
+            calls: AtomicUsize::new(0),
+            fail,
+            nonfinite,
+        };
+        for kind in [IrcKind::Gs2, IrcKind::SellaSphere, IrcKind::Morokuma] {
+            let start = || {
+                IrcSession::new(
+                    IrcConfig::default().with_kind(kind).with_force_tol(1e-6),
+                    Array1::from(vec![0.0, -0.0, 0.0]),
+                    Array1::ones(1),
+                    Array1::from(vec![1.0, 0.0, 0.0]),
+                    IrcDirection::Forward,
+                )
+                .unwrap()
+            };
+            let mut clean = start();
+            for step in 0..2 {
+                let reference = surface(0, false);
+                let expected = clean.step(&reference).unwrap();
+                let calls = reference.calls.load(Ordering::Relaxed);
+                assert!(calls >= 2, "{kind:?} did not evaluate a trial");
+                for fail in 1..=calls {
+                    for nonfinite in [false, true] {
+                        let mut retry = start();
+                        for _ in 0..step {
+                            retry.step(&surface(0, false)).unwrap();
+                        }
+                        let position = retry.x.mapv(f64::to_bits);
+                        let offset = retry.d1.mapv(f64::to_bits);
+                        let arc = retry.arc.to_bits();
+                        let model = retry.hess.hessian().mapv(f64::to_bits);
+                        assert!(retry.step(&surface(fail, nonfinite)).is_err());
+                        assert_eq!(retry.x.mapv(f64::to_bits), position, "{kind:?} call {fail}");
+                        assert_eq!(retry.d1.mapv(f64::to_bits), offset);
+                        assert_eq!(retry.arc.to_bits(), arc);
+                        assert_eq!(retry.hess.hessian().mapv(f64::to_bits), model);
+                        let again = surface(0, false);
+                        let report = retry.step(&again).unwrap();
+                        assert_eq!(again.calls.load(Ordering::Relaxed), calls);
+                        assert_eq!(report.energy.to_bits(), expected.energy.to_bits());
+                        assert_eq!(report.max_force.to_bits(), expected.max_force.to_bits());
+                        assert_eq!(report.arc.to_bits(), expected.arc.to_bits());
+                        assert_eq!(report.at_minimum, expected.at_minimum);
+                        assert_eq!(report.inner_steps, expected.inner_steps);
+                        assert_eq!(retry.x.mapv(f64::to_bits), clean.x.mapv(f64::to_bits));
+                        assert_eq!(retry.hess_pairs, clean.hess_pairs);
+                        assert_eq!(retry.hess.hessian(), clean.hess.hessian());
+                    }
+                }
+            }
+        }
     }
 
     #[test]

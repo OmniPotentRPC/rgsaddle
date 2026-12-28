@@ -131,6 +131,23 @@ pub fn relax_to_tolerance<S: PointSurface>(
     cell: M3,
     config: &RelaxConfig,
 ) -> Result<Relaxation, SaddleError> {
+    let (point, status) = relax_until_stop(surface, positions, cell, config)?;
+    if point.max_force >= config.force_tol {
+        return Err(SaddleError::Solver(format!(
+            "relaxation not converged: largest atom force {:.3e} is not below {:.1e} after {} of {} steps ({status:?})",
+            point.max_force, config.force_tol, point.steps, config.max_steps
+        )));
+    }
+    Ok(point)
+}
+
+/// The C endpoint walker also needs the accepted point at a finite step cap.
+pub(crate) fn relax_until_stop<S: PointSurface>(
+    surface: &S,
+    positions: Array1<f64>,
+    cell: M3,
+    config: &RelaxConfig,
+) -> Result<(Relaxation, rgmin::Status), SaddleError> {
     config.check()?;
     if positions.is_empty() || !positions.len().is_multiple_of(3) {
         return Err(SaddleError::Shape(
@@ -138,18 +155,35 @@ pub fn relax_to_tolerance<S: PointSurface>(
         ));
     }
     let flat = m3_to_row9(cell);
-    let (energy, gradient) = surface.eval_in_cell(positions.view(), &flat)?;
-    if !energy.is_finite() {
-        return Err(SaddleError::NonFinite("relaxation start energy"));
-    }
+    let dim = positions.len();
+    let checked = |x: ArrayView1<f64>| {
+        if x.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("relaxation positions"));
+        }
+        let (energy, gradient) = surface.eval_in_cell(x, &flat)?;
+        if gradient.len() != dim {
+            return Err(SaddleError::Shape(format!(
+                "relaxation gradient has {} elements, expected {dim}",
+                gradient.len()
+            )));
+        }
+        if !energy.is_finite() || gradient.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("relaxation energy or gradient"));
+        }
+        Ok((energy, gradient))
+    };
+    let (energy, gradient) = checked(positions.view())?;
     let start_force = max_atom_force(gradient.view());
     if start_force < config.force_tol {
-        return Ok(Relaxation {
-            positions,
-            energy,
-            max_force: start_force,
-            steps: 0,
-        });
+        return Ok((
+            Relaxation {
+                positions,
+                energy,
+                max_force: start_force,
+                steps: 0,
+            },
+            rgmin::Status::Tolerance,
+        ));
     }
     let mut solver = Solver::new(
         config.method.clone(),
@@ -161,29 +195,36 @@ pub fn relax_to_tolerance<S: PointSurface>(
         positions.len(),
     );
     solver.set_atom_maxmove(config.max_atom_move);
-    let dim = positions.len();
+    // The solver callback returns values. Keep the first error across any
+    // retries and stop invoking a surface whose state may be invalid.
+    let failure = std::sync::OnceLock::new();
     let eval = |x: ArrayView1<f64>| {
-        surface
-            .eval_in_cell(x, &flat)
-            .unwrap_or_else(|_| (f64::NAN, Array1::from_elem(x.len(), f64::NAN)))
+        if failure.get().is_none() {
+            match checked(x) {
+                Ok(point) => return point,
+                Err(error) => {
+                    let _ = failure.set(error);
+                }
+            }
+        }
+        (f64::NAN, Array1::from_elem(dim, f64::NAN))
     };
     let mut positions = positions;
-    let report = crate::solver_run_dyn(&mut solver, dim, &mut positions, &eval)
-        .map_err(|error| SaddleError::Solver(error.to_string()))?;
-    let (energy, gradient) = surface.eval_in_cell(positions.view(), &flat)?;
-    let max_force = max_atom_force(gradient.view());
-    if !(energy.is_finite() && max_force < config.force_tol) {
-        return Err(SaddleError::Solver(format!(
-            "relaxation not converged: largest atom force {max_force:.3e} is not below {:.1e} after {} of {} steps ({:?})",
-            config.force_tol, report.steps, config.max_steps, report.status
-        )));
+    let result = crate::solver_run_dyn(&mut solver, dim, &mut positions, &eval);
+    if let Some(error) = failure.into_inner() {
+        return Err(error);
     }
-    Ok(Relaxation {
-        positions,
-        energy,
-        max_force,
-        steps: report.steps,
-    })
+    let report = result.map_err(|error| SaddleError::Solver(error.to_string()))?;
+    let (energy, gradient) = checked(positions.view())?;
+    Ok((
+        Relaxation {
+            positions,
+            energy,
+            max_force: max_atom_force(gradient.view()),
+            steps: report.steps,
+        },
+        report.status,
+    ))
 }
 
 #[cfg(test)]
@@ -295,6 +336,44 @@ mod tests {
                 Err(SaddleError::Invalid(_))
             ));
         }
+    }
+
+    #[test]
+    fn malformed_or_missing_gradients_never_certify_a_minimum() {
+        struct Broken(usize, f64);
+        impl PointSurface for Broken {
+            fn eval(&self, _: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+                Ok((0.0, Array1::from_elem(self.0, self.1)))
+            }
+        }
+        let relax = |surface: Broken| {
+            relax_to_tolerance(&surface, Array1::zeros(3), cell(), &RelaxConfig::default())
+        };
+        assert!(matches!(relax(Broken(0, 0.0)), Err(SaddleError::Shape(_))));
+        assert!(matches!(
+            relax(Broken(3, f64::NAN)),
+            Err(SaddleError::NonFinite(_))
+        ));
+    }
+
+    #[test]
+    fn a_trial_failure_preserves_the_surface_diagnostic() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Interrupt(AtomicUsize);
+        impl PointSurface for Interrupt {
+            fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+                if self.0.fetch_add(1, Ordering::Relaxed) >= 1 {
+                    return Err(SaddleError::Surface("missing force".into()));
+                }
+                Ok((0.5 * x.dot(&x), x.to_owned()))
+            }
+        }
+        let surface = Interrupt(AtomicUsize::new(0));
+        let config = RelaxConfig::default().with_method(Method::lbfgs());
+        let result = relax_to_tolerance(&surface, Array1::ones(3), cell(), &config);
+        assert!(matches!(result, Err(SaddleError::Surface(ref s)) if s == "missing force"));
+        assert_eq!(surface.0.load(Ordering::Relaxed), 2);
     }
 
     #[test]

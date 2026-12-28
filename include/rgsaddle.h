@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 #define RGSADDLE_ABI_MAJOR 2u
-#define RGSADDLE_ABI_MINOR 82u
+#define RGSADDLE_ABI_MINOR 83u
 
 /**
  * Band config flags bit 0. When set, each evaluation calls the surface
@@ -1379,6 +1379,8 @@ RgsaddleIrc *rgsaddle_irc_create_from_surface(
     const rgsaddle_irc_config_t *config, int64_t n_atoms,
     const double *saddle, const double *masses, const double *seed,
     rgsaddle_surface_fn surface, void *user);
+/** On error the session retains the last accepted outer point and its
+ * curvature model. Retrying repeats the surface calls. */
 rgsaddle_status_t rgsaddle_irc_step(RgsaddleIrc *session, rgsaddle_surface_fn surface,
                       void *user, rgsaddle_report_t *out);
 rgsaddle_status_t rgsaddle_irc_position(const RgsaddleIrc *session, double *out);
@@ -1431,6 +1433,32 @@ rgsaddle_status_t rgsaddle_irc_match_endpoints(
     const double *reactant, const double *product, const double *forward,
     const double *reverse, double force_tolerance, double lambda_reactant,
     double lambda_product, rgsaddle_irc_match_t *out, uint8_t *bond_masks);
+
+/** Controls for one Cartesian IRC endpoint, ABI 2.83. Set version with
+ * RGSADDLE_VERSION_INIT and flags to zero. A zero force_tol or max_steps
+ * selects the shared relaxation default (1e-3 or 10000). All other fields
+ * are positive. Length and force use the surface's units. */
+typedef struct {
+  rgsaddle_version_t version;
+  uint64_t flags;
+  double force_tol;
+  double initial_step;
+  double max_atom_move;
+  int64_t max_steps;
+  int64_t memory;
+} rgsaddle_irc_relax_config_t;
+
+/** Polish the 3 * n_atoms coordinates in place by capped L-BFGS.
+ * The surface fills one energy and one complete Cartesian gradient.
+ * On RGSADDLE_OK, positions, energy and out->max_force describe the same
+ * accepted point. Only RGSADDLE_STATUS_CONVERGED certifies a force strictly
+ * below the tolerance. RGSADDLE_STATUS_RUNNING leaves the accepted point
+ * available for inspection. iteration counts optimizer steps and evaluations
+ * counts callback rows. Errors leave the three outputs untouched.
+ * The buffers must be disjoint and valid throughout the call. */
+rgsaddle_status_t rgsaddle_irc_relax(
+    const rgsaddle_irc_relax_config_t *config, int64_t n_atoms, double *positions,
+    rgsaddle_surface_fn surface, void *user, double *energy, rgsaddle_report_t *out);
 
 typedef struct RgsaddleSellaMin RgsaddleSellaMin;
 typedef struct RgsaddleConstraints RgsaddleConstraints;

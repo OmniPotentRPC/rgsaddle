@@ -798,6 +798,7 @@ program test_callbacks
   use rgsaddle_fortran_callback_forwarders
   implicit none
 
+  call check_irc_endpoint()
   call check_band_user_forwarding()
   call check_minmode_user_forwarding()
   call check_pafi_user_forwarding()
@@ -810,6 +811,40 @@ program test_callbacks
   write(*, '(a)') 'PASS callbacks and re-entrancy'
 
 contains
+
+  subroutine check_irc_endpoint()
+    type(surface_ctx), target :: ctx
+    type(rgsaddle_irc_relax_config_t) :: config
+    type(rgsaddle_report_t) :: report
+    real(c_double) :: x(3), energy
+    integer(c_int) :: status
+
+    ! At x = 1 the shifted well is harmonic in y and z.
+    ctx%magic = SURFACE_CTX_MAGIC
+    ctx%self_ptr = c_loc(ctx)
+    ctx%scale = 0.25_c_double
+    ctx%calls = 0_c_int64_t
+    config%version = rgsaddle_version_t(RGSADDLE_ABI_MAJOR, RGSADDLE_ABI_MINOR)
+    config%flags = 0_c_int64_t
+    config%force_tol = 0.0_c_double
+    config%initial_step = 1.0_c_double
+    config%max_atom_move = 0.2_c_double
+    config%max_steps = 1_c_int64_t
+    config%memory = 5_c_int64_t
+    x = [1.0_c_double, 0.6_c_double, 0.8_c_double]
+    energy = -1.0_c_double
+    status = irc_relax(config, 1_c_int64_t, x, c_funloc(c_shifted_surface), c_loc(ctx), energy, report)
+    call check_status("IRC endpoint", status)
+    if (report%status /= RGSADDLE_STATUS_RUNNING .or. report%iteration /= 1) error stop "IRC step cap"
+    if (int(report%evaluations, c_int64_t) /= ctx%calls) error stop "IRC callback count"
+    if (maxval(abs(x - [1.0_c_double, 0.48_c_double, 0.64_c_double])) > 1e-14_c_double) error stop "IRC point"
+    if (abs(energy - 0.32_c_double) > 1e-14_c_double) error stop "IRC energy"
+    if (abs(report%max_force - 0.8_c_double) > 1e-14_c_double) error stop "IRC force"
+    config%max_steps = 0_c_int64_t
+    status = irc_relax(config, 1_c_int64_t, x, c_funloc(c_shifted_surface), c_loc(ctx), energy, report)
+    call check_status("IRC relaxation", status)
+    if (report%status /= RGSADDLE_STATUS_CONVERGED .or. report%max_force >= 0.001_c_double) error stop "IRC minimum"
+  end subroutine check_irc_endpoint
 
   subroutine check_band_user_forwarding()
     integer, parameter :: n_images = 9
