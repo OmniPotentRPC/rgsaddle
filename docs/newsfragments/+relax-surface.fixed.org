@@ -1,1 +1,0 @@
-Relaxation rejects missing gradient components and nonfinite coordinates, energies or gradients. If a trial callback fails, the solver returns that error without calling the surface again.
