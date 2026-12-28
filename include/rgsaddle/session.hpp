@@ -480,7 +480,7 @@ public:
         check(rgsaddle_minmode_set_kappa(handle_, config));
     }
 
-    // Analytic Hessian vector product, ABI minor 47. nullptr clears it.
+    // Analytic Hessian vector product, ABI minor 81. nullptr clears it.
     void set_hvp(rgsaddle_minmode_hvp_fn hvp, void* user) {
         check(rgsaddle_minmode_set_hvp(handle_, hvp, user, 3 * n_atoms_));
     }
