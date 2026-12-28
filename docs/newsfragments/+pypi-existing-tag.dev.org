@@ -1,3 +1,0 @@
-A manual run of ~pypi.yml~ for an existing tag takes the ~[tool.cibuildwheel]~
-table from the branch that starts it, so a repaired wheel build reaches a tag
-cut before the repair.

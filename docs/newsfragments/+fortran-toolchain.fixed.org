@@ -1,2 +1,0 @@
-The Fortran ABI checks use the Cargo toolchain on the caller's path.
-They run with a module-provided compiler and leave its installation alone.

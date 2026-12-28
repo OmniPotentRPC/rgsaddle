@@ -1,2 +1,0 @@
-IRC bond graphs include the zero-distance end of the covalent cutoff.
-The force matcher skips coincident pairs because a spring needs a direction.

@@ -1,1 +1,0 @@
-The rustdoc for =pencil_window_limit= no longer links to a private constant.

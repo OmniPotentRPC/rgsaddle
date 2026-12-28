@@ -1,2 +1,0 @@
-The rustdoc for =frobenius_upper= links =sqrt_up= through =super::contour_band=,
-so the private-item docs build succeeds.

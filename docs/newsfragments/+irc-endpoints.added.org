@@ -1,6 +1,0 @@
-=irc::endpoints::match_irc_endpoints= compares relaxed IRC ends with
-two labelled reference structures. It reports both bond assignments
-and rigidly aligned distances. For conformers with the same graph it
-requires two resolved displacement balls.
-C ABI minor 82 adds =rgsaddle_irc_match_endpoints= and
-=rgsaddle_covalent_radius=. The Fortran module exposes both functions.
