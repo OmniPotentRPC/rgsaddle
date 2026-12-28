@@ -96,9 +96,9 @@ fn is_flat(values: &[f64], tol: f64) -> bool {
 /// is left in place: the threshold is an absolute four-standard-error
 /// screen, and the pilot already spends the family-wise budget.
 ///
-/// Records that all lie within 32 ulp of the larger of one and the largest
-/// record count as constant, and pass. A mean force that cancels to zero keeps
-/// the rounding of its terms, so this floor does not shrink with the records.
+/// Records that all lie within 32 ulp of the largest one count as constant,
+/// and pass. The rounding that a mean force keeps from larger terms that
+/// cancel does not show in the records, so it is judged as a signal.
 pub fn equilibrate(
     values: &[f64],
     warmup_floor: usize,
@@ -124,7 +124,7 @@ pub fn equilibrate(
     let roundoff = |tail: &[f64]| {
         let peak = tail
             .iter()
-            .fold(1.0_f64, |peak, value| peak.max(value.abs()));
+            .fold(0.0_f64, |peak, value| peak.max(value.abs()));
         32.0 * f64::EPSILON * peak
     };
     let evaluate = |t0: usize| {
@@ -406,14 +406,31 @@ mod tests {
     }
 
     #[test]
-    fn rounding_of_a_cancelled_force_is_not_a_drift() {
-        let step = 4.0 * f64::EPSILON;
-        let mut values = vec![0.0; 14];
-        values[8..].fill(step);
-        let report = equilibrate(&values, 0, 1, 4).unwrap();
-        assert_eq!(report.tau, 0.5);
-        values[8..].fill(100.0 * step);
-        assert!(equilibrate(&values, 0, 1, 4).is_err());
+    fn equilibration_does_not_depend_on_the_unit() {
+        let mut rng = Rng::new(3);
+        let noise: Vec<f64> = (0..400).map(|_| rng.normal()).collect();
+        for unit in [1e-20, 1e-12, 1.0, 1e12, 1e20] {
+            let steady: Vec<f64> = noise.iter().map(|value| value * unit).collect();
+            assert!(equilibrate(&steady, 0, 1, 8).is_ok(), "unit {unit:e}");
+            let drifting: Vec<f64> = noise
+                .iter()
+                .enumerate()
+                .map(|(i, value)| (0.05 * i as f64 + value) * unit)
+                .collect();
+            assert!(equilibrate(&drifting, 0, 1, 8).is_err(), "unit {unit:e}");
+        }
+    }
+
+    #[test]
+    fn a_step_counts_as_rounding_only_against_the_size_of_the_records() {
+        for size in [1e-20, 1.0, 1e20] {
+            let mut values = vec![size; 14];
+            values[8..].fill(size * (1.0 + 4.0 * f64::EPSILON));
+            let report = equilibrate(&values, 0, 1, 4).unwrap();
+            assert_eq!(report.tau, 0.5);
+            values[8..].fill(size * (1.0 + 400.0 * f64::EPSILON));
+            assert!(equilibrate(&values, 0, 1, 4).is_err());
+        }
     }
 
     #[test]
