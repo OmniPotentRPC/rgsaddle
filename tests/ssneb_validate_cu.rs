@@ -1625,9 +1625,12 @@ fn ssneb_validates_the_copper_dimer() {
         n as f64 * 3.615
     );
     let mut reference = include_str!("../benchmarks/solid_dimer_cu.csv").lines();
-    assert!(reference.next().unwrap().starts_with(
-        "shear,method,calls,steps,barrier_eV,enthalpy_barrier_eV,"
-    ));
+    assert!(
+        reference
+            .next()
+            .unwrap()
+            .starts_with("shear,method,calls,steps,barrier_eV,enthalpy_barrier_eV,")
+    );
     let mut failures = Vec::new();
     let mut lines = Vec::new();
     lines.push(
