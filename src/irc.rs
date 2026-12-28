@@ -1399,6 +1399,60 @@ mod tests {
     }
 
     #[test]
+    fn gs2_run_carries_the_accepted_gradient() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct CountedWell(AtomicUsize);
+
+        impl PointSurface for CountedWell {
+            fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Well.eval(x)
+            }
+        }
+
+        let branch = || {
+            let mut mode = Array1::zeros(6);
+            mode[0] = 1.0;
+            IrcSession::new(
+                IrcConfig::default().with_kind(IrcKind::Gs2),
+                Array1::zeros(6),
+                Array1::ones(2),
+                mode,
+                IrcDirection::Forward,
+            )
+            .unwrap()
+        };
+        let separate = CountedWell::default();
+        let mut reference = branch();
+        let mut steps = 0;
+        let expected = loop {
+            let point = reference.step(&separate).unwrap();
+            steps += 1;
+            if point.at_minimum || steps == 12 {
+                break point;
+            }
+        };
+        assert!(steps > 1);
+        let continuous = CountedWell::default();
+        let mut walk = branch();
+        let actual = walk.run(&continuous, 12).unwrap();
+        assert_eq!(actual.energy.to_bits(), expected.energy.to_bits());
+        assert_eq!(actual.max_force.to_bits(), expected.max_force.to_bits());
+        assert_eq!(actual.arc.to_bits(), expected.arc.to_bits());
+        assert_eq!(actual.at_minimum, expected.at_minimum);
+        assert_eq!(
+            walk.position().mapv(f64::to_bits),
+            reference.position().mapv(f64::to_bits)
+        );
+        assert_eq!(
+            continuous.0.load(Ordering::Relaxed) + steps - 1,
+            separate.0.load(Ordering::Relaxed)
+        );
+    }
+
+    #[test]
     fn failed_outer_step_retries_from_the_same_point_and_model() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
