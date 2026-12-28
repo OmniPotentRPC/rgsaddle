@@ -520,8 +520,14 @@ impl BandSurface for CSurface {
 
 impl PointSurface for CSurface {
     fn eval(&self, x: ndarray::ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
-        let row = x.as_standard_layout();
-        let flat = row.as_slice().expect("standard layout is contiguous");
+        let packed;
+        let flat = match x.as_slice() {
+            Some(values) => values,
+            None => {
+                packed = x.to_vec();
+                &packed
+            }
+        };
         // A successful callback must fill every component. An unwritten
         // component must not masquerade as a zero force.
         let mut e = [f64::NAN];
