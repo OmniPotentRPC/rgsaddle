@@ -705,9 +705,19 @@ impl PointSurface for PointHvp<'_> {
     }
 }
 
+/// A callback that a handle keeps between calls, with the host's pointer.
+struct StoredHvp<F> {
+    hvp: F,
+    user: *mut c_void,
+}
+
+// SAFETY: the host owns the thread safety of its pointer. The handle hands it
+// to the callback only on the thread that entered the call.
+unsafe impl<F: Send> Send for StoredHvp<F> {}
+unsafe impl<F: Sync> Sync for StoredHvp<F> {}
+
 fn store_hvp<F>(
-    slot: &mut Option<F>,
-    user_slot: &mut *mut c_void,
+    slot: &mut Option<StoredHvp<F>>,
     hvp: Option<F>,
     user: *mut c_void,
     n_dof: i64,
@@ -715,7 +725,6 @@ fn store_hvp<F>(
 ) -> i32 {
     let Some(hvp) = hvp else {
         *slot = None;
-        *user_slot = std::ptr::null_mut();
         return RGSADDLE_OK;
     };
     let Some(expected) = n_atoms.checked_mul(3) else {
@@ -724,8 +733,7 @@ fn store_hvp<F>(
     if n_dof != expected {
         return RGSADDLE_SHAPE;
     }
-    *slot = Some(hvp);
-    *user_slot = user;
+    *slot = Some(StoredHvp { hvp, user });
     RGSADDLE_OK
 }
 
@@ -736,16 +744,14 @@ pub struct RgsaddleBand {
     n_atoms: i64,
     per_image: bool,
     climbing_request: bool,
-    hvp: Option<RgsaddleBandHvpFn>,
-    hvp_user: *mut c_void,
+    hvp: Option<StoredHvp<RgsaddleBandHvpFn>>,
 }
 
 /// The RgsaddleMinMode.
 pub struct RgsaddleMinMode {
     session: MinModeSession,
     n_atoms: i64,
-    hvp: Option<RgsaddleMinmodeHvpFn>,
-    hvp_user: *mut c_void,
+    hvp: Option<StoredHvp<RgsaddleMinmodeHvpFn>>,
 }
 
 fn method_of(v: i32, memory: i64) -> Method {
@@ -1150,7 +1156,6 @@ unsafe fn band_from_parts(
                 per_image,
                 climbing_request,
                 hvp: None,
-                hvp_user: std::ptr::null_mut(),
             }))
         }
         Err(_) => std::ptr::null_mut(),
@@ -1437,11 +1442,11 @@ pub unsafe extern "C" fn rgsaddle_band_step(
         climbing_request: band.climbing_request,
         rows: Default::default(),
     };
-    let stepped = if let Some(hvp) = band.hvp {
+    let stepped = if let Some(stored) = &band.hvp {
         let wrapped = BandHvp {
             inner: &cs,
-            hvp,
-            user: band.hvp_user,
+            hvp: stored.hvp,
+            user: stored.user,
         };
         band.session.step(&wrapped)
     } else {
@@ -1618,14 +1623,7 @@ pub unsafe extern "C" fn rgsaddle_band_set_hvp(
         return RGSADDLE_NULL_BAND;
     }
     let band = unsafe { &mut *band };
-    store_hvp(
-        &mut band.hvp,
-        &mut band.hvp_user,
-        hvp,
-        user,
-        n_dof,
-        band.n_atoms,
-    )
+    store_hvp(&mut band.hvp, hvp, user, n_dof, band.n_atoms)
 }
 
 /// # Safety
@@ -1726,7 +1724,6 @@ pub unsafe extern "C" fn rgsaddle_minmode_create(
             session,
             n_atoms,
             hvp: None,
-            hvp_user: std::ptr::null_mut(),
         })),
         Err(_) => std::ptr::null_mut(),
     }
@@ -1752,11 +1749,11 @@ pub unsafe extern "C" fn rgsaddle_minmode_step(
     };
     let session = unsafe { &mut *session };
     let cs = CSurface::point(f, user, session.n_atoms);
-    let stepped = if let Some(hvp) = session.hvp {
+    let stepped = if let Some(stored) = &session.hvp {
         let wrapped = PointHvp {
             inner: &cs,
-            hvp,
-            user: session.hvp_user,
+            hvp: stored.hvp,
+            user: stored.user,
         };
         session.session.step(&wrapped)
     } else {
@@ -1803,11 +1800,11 @@ pub unsafe extern "C" fn rgsaddle_minmode_estimate(
     };
     let session = unsafe { &mut *session };
     let cs = CSurface::point(f, user, session.n_atoms);
-    let estimated = if let Some(hvp) = session.hvp {
+    let estimated = if let Some(stored) = &session.hvp {
         let wrapped = PointHvp {
             inner: &cs,
-            hvp,
-            user: session.hvp_user,
+            hvp: stored.hvp,
+            user: stored.user,
         };
         session.session.push_estimate(&wrapped)
     } else {
@@ -1850,14 +1847,7 @@ pub unsafe extern "C" fn rgsaddle_minmode_set_hvp(
         return RGSADDLE_NULL_SESSION;
     }
     let session = unsafe { &mut *session };
-    store_hvp(
-        &mut session.hvp,
-        &mut session.hvp_user,
-        hvp,
-        user,
-        n_dof,
-        session.n_atoms,
-    )
+    store_hvp(&mut session.hvp, hvp, user, n_dof, session.n_atoms)
 }
 
 /// xtsci name of [`rgsaddle_minmode_estimate`].
