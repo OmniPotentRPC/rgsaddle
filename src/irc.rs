@@ -1405,6 +1405,88 @@ mod tests {
     }
 
     #[test]
+    fn failed_outer_step_retries_from_the_same_point_and_model() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Bend {
+            calls: AtomicUsize,
+            fail: usize,
+            nonfinite: bool,
+        }
+
+        impl PointSurface for Bend {
+            fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+                let call = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
+                let (mut energy, mut gradient) = Well.eval(x)?;
+                let bend = x[1] - 3.0 * x[0] * x[0];
+                energy += 2.0 * bend * bend;
+                gradient[0] -= 24.0 * x[0] * bend;
+                gradient[1] = 4.0 * bend;
+                if call == self.fail {
+                    if !self.nonfinite {
+                        return Err(SaddleError::NonFinite("surface error"));
+                    }
+                    gradient[0] = f64::NAN;
+                }
+                Ok((energy, gradient))
+            }
+        }
+
+        let surface = |fail, nonfinite| Bend {
+            calls: AtomicUsize::new(0),
+            fail,
+            nonfinite,
+        };
+        for kind in [IrcKind::Gs2, IrcKind::SellaSphere, IrcKind::Morokuma] {
+            let start = || {
+                IrcSession::new(
+                    IrcConfig::default().with_kind(kind).with_force_tol(1e-6),
+                    Array1::from(vec![0.0, -0.0, 0.0]),
+                    Array1::ones(1),
+                    Array1::from(vec![1.0, 0.0, 0.0]),
+                    IrcDirection::Forward,
+                )
+                .unwrap()
+            };
+            let mut clean = start();
+            for step in 0..2 {
+                let reference = surface(0, false);
+                let expected = clean.step(&reference).unwrap();
+                let calls = reference.calls.load(Ordering::Relaxed);
+                assert!(calls >= 2, "{kind:?} did not evaluate a trial");
+                for fail in 1..=calls {
+                    for nonfinite in [false, true] {
+                        let mut retry = start();
+                        for _ in 0..step {
+                            retry.step(&surface(0, false)).unwrap();
+                        }
+                        let position = retry.x.mapv(f64::to_bits);
+                        let offset = retry.d1.mapv(f64::to_bits);
+                        let arc = retry.arc.to_bits();
+                        let model = retry.hess.hessian().mapv(f64::to_bits);
+                        assert!(retry.step(&surface(fail, nonfinite)).is_err());
+                        assert_eq!(retry.x.mapv(f64::to_bits), position, "{kind:?} call {fail}");
+                        assert_eq!(retry.d1.mapv(f64::to_bits), offset);
+                        assert_eq!(retry.arc.to_bits(), arc);
+                        assert_eq!(retry.hess.hessian().mapv(f64::to_bits), model);
+                        let again = surface(0, false);
+                        let report = retry.step(&again).unwrap();
+                        assert_eq!(again.calls.load(Ordering::Relaxed), calls);
+                        assert_eq!(report.energy.to_bits(), expected.energy.to_bits());
+                        assert_eq!(report.max_force.to_bits(), expected.max_force.to_bits());
+                        assert_eq!(report.arc.to_bits(), expected.arc.to_bits());
+                        assert_eq!(report.at_minimum, expected.at_minimum);
+                        assert_eq!(report.inner_steps, expected.inner_steps);
+                        assert_eq!(retry.x.mapv(f64::to_bits), clean.x.mapv(f64::to_bits));
+                        assert_eq!(retry.hess_pairs, clean.hess_pairs);
+                        assert_eq!(retry.hess.hessian(), clean.hess.hessian());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn default_kind_is_the_sella_sphere() {
         assert_eq!(IrcConfig::default().kind, IrcKind::SellaSphere);
     }
