@@ -69,5 +69,7 @@ The focused Cu benchmark is:
 cargo +1.89 test --release --test ssneb_validate_cu -- --ignored --nocapture
 ```
 
-The stored CSV marks each of those ten rows passed. This file is the
-record of that comparison.
+The test reads the ten rows from `benchmarks/solid_dimer_cu.csv` and checks
+each fixed and variable cell. It writes `ssneb_validate_cu.csv` under Cargo's
+test directory (`target/tmp` by default). The copy in `benchmarks/` records
+the release comparison.

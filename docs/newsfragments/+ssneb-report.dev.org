@@ -1,0 +1,3 @@
+The copper comparison reads the dimer reference and checks each of the
+ten rows. A rerun writes =ssneb_validate_cu.csv= in Cargo's test
+directory and leaves the release data untouched.

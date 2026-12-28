@@ -1,0 +1,1 @@
+An IRC step that returns an error leaves the session at the last accepted outer point. Retrying the step repeats the surface calls from that point with the same arc length, step length and curvature model.

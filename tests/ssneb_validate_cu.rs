@@ -1624,18 +1624,14 @@ fn ssneb_validates_the_copper_dimer() {
         along_100.len() / 3,
         n as f64 * 3.615
     );
-    let published = [
-        (0.0, false, 0.473923553294469, 0.473923553294469),
-        (0.0, true, 0.33255761943240714, 0.34700116860756225),
-        (0.02, false, 0.24355187208260531, 0.24355187208260531),
-        (0.02, true, 0.3132135232119708, 0.16276484378391842),
-        (0.03, false, 0.14828663803587006, 0.14828663803587006),
-        (0.03, true, 0.286042584261736, 0.08811246942076423),
-        (0.04, false, 0.06783472088164899, 0.06783472088164899),
-        (0.04, true, 0.2433784024096326, 0.027289676167981725),
-        (0.05, false, 0.007772911164806828, 0.007772911164806828),
-        (0.05, true, 0.2815321237455919, 0.9152325828545145),
-    ];
+    let mut reference = include_str!("../benchmarks/solid_dimer_cu.csv").lines();
+    assert!(
+        reference
+            .next()
+            .unwrap()
+            .starts_with("shear,method,calls,steps,barrier_eV,enthalpy_barrier_eV,")
+    );
+    let mut failures = Vec::new();
     let mut lines = Vec::new();
     lines.push(
         "shear,cell,product,benchmark_row,e_dimer_csv,h_dimer_csv,e_dimer_rerun,h_dimer_rerun,dimer_curvature,dimer_max_force,dimer_final_shear,dimer_stress_xy,e_ci,h_ci,e_ci_common_cell,e_barrier,h_barrier,de_eV,dh_eV,ci_index,neb_steps,neb_max_force,neb_converged,final_shear,volume,stress_xy,angle_100,angle_110,axis_x,axis_y,axis_z,n_neg,lowest_eigenvalue,spectrum,rms_atom_A,max_atom_A,rms_cell_A,max_cell_A,geom_A,invariant_geom_A,stay_status,stay_force,stay_curvature,stay_disp_A,stay_steps,near_0p021_eV,near_0p021_force,n_neg_dimer,dimer_lowest,enthalpy_profile,energy_profile,force_profile,pass,reason"
@@ -1797,12 +1793,13 @@ fn ssneb_validates_the_copper_dimer() {
                 dimer,
                 product_name,
             );
-            let (e_csv, h_csv) = published
-                .iter()
-                .find(|row| row.0 == gamma && row.1 != frozen)
-                .map(|row| (row.2, row.3))
-                .expect("published row");
-            let benchmark = true;
+            let row = reference.next().expect("missing copper dimer row");
+            let mut fields = row.split(',');
+            assert_eq!(fields.next().unwrap().parse::<f64>().unwrap(), gamma);
+            assert_eq!(fields.next(), Some(label));
+            let e_csv = fields.nth(2).unwrap().parse::<f64>().unwrap();
+            let h_csv = fields.next().unwrap().parse::<f64>().unwrap();
+            assert!(e_csv.is_finite() && h_csv.is_finite());
             let comparable_barrier = neb.comparable_energy - e_min;
             let de = (comparable_barrier - dimer.barrier).abs();
             let dh = (neb.h_barrier - dimer.enthalpy_barrier).abs();
@@ -1847,7 +1844,7 @@ fn ssneb_validates_the_copper_dimer() {
                         neb.n_neg
                     ));
                 }
-            } else if benchmark {
+            } else {
                 if dimer.rejected || dimer.negative_modes != Some(1) {
                     reasons.push(format!("dimer rejected index {:?}", dimer.negative_modes));
                 }
@@ -1891,25 +1888,14 @@ fn ssneb_validates_the_copper_dimer() {
                     near_force = *force;
                 }
             }
-            let pass = if dimer.unstable {
-                reasons.is_empty()
+            let pass = reasons.is_empty();
+            let reason = if !pass {
+                failures.push(format!("shear {gamma} {label}: {}", reasons.join(" | ")));
+                reasons.join(" | ")
+            } else if dimer.unstable {
+                "no barrier / reactant unstable".to_string()
             } else {
-                benchmark && reasons.is_empty()
-            };
-            let reason = if dimer.unstable {
-                if reasons.is_empty() {
-                    "no barrier / reactant unstable".to_string()
-                } else {
-                    format!("no barrier / reactant unstable | {}", reasons.join(" | "))
-                }
-            } else if benchmark {
-                if reasons.is_empty() {
-                    "ok".to_string()
-                } else {
-                    reasons.join(" | ")
-                }
-            } else {
-                "resolution path, not the published dimer row".to_string()
+                "ok".to_string()
             };
             eprintln!(
                 "CI shear={gamma:.2} cell={label} product={product_name} E={} H={} dE={de} dH={dh} geom={geom} n_neg={} stay_disp={} pass={pass} {reason}",
@@ -1919,7 +1905,7 @@ fn ssneb_validates_the_copper_dimer() {
                 gamma.to_string(),
                 label.to_string(),
                 neb.product.clone(),
-                benchmark.to_string(),
+                "true".to_string(),
                 e_csv.to_string(),
                 h_csv.to_string(),
                 dimer.barrier.to_string(),
@@ -1973,14 +1959,16 @@ fn ssneb_validates_the_copper_dimer() {
             ];
             lines.push(fields.join(","));
         }
-        let path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("benchmarks/ssneb_validate_cu.csv");
-        let mut file = File::create(&path).expect("create csv");
-        for line in &lines {
-            writeln!(file, "{line}").expect("write csv");
-        }
-        eprintln!("wrote {} rows to {}", lines.len() - 1, path.display());
     }
+    assert!(reference.next().is_none(), "unmatched copper dimer row");
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ssneb_validate_cu.csv");
+    let mut file = File::create(&path).expect("create csv");
+    for line in &lines {
+        writeln!(file, "{line}").expect("write csv");
+    }
+    eprintln!("wrote {} rows to {}", lines.len() - 1, path.display());
+    assert_eq!(lines.len() - 1, 10);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
