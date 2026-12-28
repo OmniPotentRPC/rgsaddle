@@ -531,6 +531,17 @@ private:
 
 class Irc {
 public:
+    /// One row per mass-weighted mode. Recheck a shifted origin before tracing.
+    static std::vector<double> launch_shift(std::int64_t n_atoms, std::int64_t n_modes,
+                                            const double* masses, const double* forces,
+                                            const double* curvatures, const double* modes,
+                                            double dx) {
+        std::vector<double> shift(checked_count(n_atoms, 3));
+        check(rgsaddle_irc_launch_shift(n_atoms, n_modes, masses, forces, curvatures,
+                                        modes, dx, shift.data()));
+        return shift;
+    }
+
     Irc(rgsaddle_irc_config_t const& config, std::int64_t n_atoms,
         double const* saddle, double const* masses, double const* mode)
         : n_atoms_(n_atoms) {
@@ -566,6 +577,11 @@ public:
         rgsaddle_report_t out{};
         check(rgsaddle_irc_step(handle_, surface, user, &out));
         return Report::from_c(out);
+    }
+
+    void trace(rgsaddle_surface_fn surface, void* user, std::int64_t max_steps,
+               rgsaddle_irc_sample_fn visit, void* visit_user) {
+        check(rgsaddle_irc_trace(handle_, surface, user, max_steps, visit, visit_user));
     }
 
     void reset() { check(rgsaddle_irc_reset(handle_)); }

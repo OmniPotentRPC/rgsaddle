@@ -1,1 +1,0 @@
-The upload to PyPI no longer waits for the install test of a wheel that GitHub finds no machine for. An install test that fails still stops it.
