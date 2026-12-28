@@ -213,11 +213,11 @@ pub unsafe extern "C" fn rgsaddle_band_step_solid(
         n_images: band.n_images,
         per_image: band.per_image,
     };
-    let stepped = if let Some(hvp) = band.hvp {
+    let stepped = if let Some(stored) = &band.hvp {
         let wrapped = BandHvp {
             inner: &cs,
-            hvp,
-            user: band.hvp_user,
+            hvp: stored.hvp,
+            user: stored.user,
         };
         band.session.step(&wrapped)
     } else {

@@ -1,6 +1,6 @@
 project(
     'rgsaddle',
-    version: '3.5.0',
+    version: '3.5.1',
     license: 'MIT',
     meson_version: '>=0.63.0',
 )
