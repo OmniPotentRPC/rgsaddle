@@ -1,1 +1,0 @@
-=irc::launch_shift= computes one bounded correction for both branches from the measured force and normal modes. Rust, C, C++ and Fortran callers can recheck the shifted saddle before taking an IRC step.
