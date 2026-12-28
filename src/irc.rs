@@ -1500,7 +1500,10 @@ mod tests {
             .trace(&Well, 12, |x, report| {
                 let point = independent.step(&Well)?;
                 seen += 1;
-                assert_eq!(x.mapv(f64::to_bits), independent.position().mapv(f64::to_bits));
+                assert_eq!(
+                    x.mapv(f64::to_bits),
+                    independent.position().mapv(f64::to_bits)
+                );
                 assert_eq!(point.energy.to_bits(), report.energy.to_bits());
                 assert_eq!(point.max_force.to_bits(), report.max_force.to_bits());
                 assert_eq!(point.arc.to_bits(), report.arc.to_bits());
