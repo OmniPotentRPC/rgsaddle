@@ -14,7 +14,6 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - `pixi.lock` covers `linux-aarch64` in the default and python environments, as `pixi.toml` asks for, so `pixi install --locked` works again in the gate and the docs build.
   The python environment installs the project as an editable path with its test extra and pins that extra and the build requirements in `pixi.lock`.
   No task of the gate installs from the network.
-- The upload to PyPI no longer waits for the install test of a wheel that GitHub finds no machine for. An install test that fails still stops it.
 
 ### Fixed
 
