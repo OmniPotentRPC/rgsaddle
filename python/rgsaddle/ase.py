@@ -1740,7 +1740,7 @@ def _effective_force(forces: Float64, mode: Float64, curvature: float) -> Float6
         eff = flat - 2.0 * parallel * tau
     else:
         eff = -parallel * tau
-    return eff.reshape(forces.shape)
+    return np.asarray(eff, dtype=np.float64).reshape(forces.shape)
 
 
 class DimerControl:

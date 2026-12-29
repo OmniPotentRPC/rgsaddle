@@ -1,0 +1,3 @@
+The ASE dimer adapter returns a double precision array with the force
+shape on both sides of the curvature test. Strict type checks now
+recognize the array returned by NumPy.
