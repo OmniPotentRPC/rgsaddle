@@ -5,8 +5,8 @@
 //! `H v` (or mass-weighted products `M^{-1/2} H M^{-1/2} v`) rather than
 //! assembling a dense `3N x 3N` matrix:
 //!
-//! - [`lanczos_lowest_modes`] extracts the `k` lowest Ritz pairs by
-//!   full-reorthogonalization Lanczos;
+//! - [`lanczos_lowest_modes`] extracts the `k` lowest eigenpairs, from the
+//!   full matrix where it is small and by a Lanczos search above;
 //! - [`slq_logdet_ratio`] estimates `logdet H_a - logdet H_b` using common
 //!   Rademacher probe vectors across both operators (Ubaru, Chen, and Saad,
 //!   SIAM J. Matrix Anal. Appl. 38, 1075 (2017));
@@ -14,11 +14,12 @@
 //!   directions to unit eigenvalue `+1.0`, computing `logdet'` without changing
 //!   the positive-mode contributions.
 
-use ndarray::{Array1, Array2, ArrayView1};
+use ndarray::{Array1, Array2, ArrayView1, s};
 
 use crate::eigensolve::exact_eigh;
 use crate::error::SaddleError;
 use crate::minmode::{FiniteDifference, PointSurface};
+use crate::sparse_hessian::{LowestSearch, Unfinished};
 
 /// Matrix-free symmetric linear operator `y = H x`.
 pub trait HessianAction {
@@ -369,7 +370,7 @@ impl<A: HessianAction> HessianAction for DeflatedAction<A> {
     }
 }
 
-/// Lowest Ritz eigenpairs extracted by full-reorthogonalization Lanczos.
+/// Lowest eigenpairs from [`lanczos_lowest_modes`].
 #[derive(Clone, Debug)]
 pub struct LanczosSpectrum {
     /// Ascending Ritz eigenvalues of length `k`.
@@ -410,8 +411,31 @@ fn rademacher_unit(n: usize, seed: u64) -> Array1<f64> {
     v / (n as f64).sqrt()
 }
 
-/// Extract the `k` lowest eigenpairs of a symmetric operator via block Lanczos
-/// with full two-pass Gram-Schmidt reorthogonalization.
+/// The full matrix is built without a search at or below this dimension when
+/// the limit of products allows it. The search needs about as many there.
+const FULL_MATRIX_MAX: usize = 256;
+
+/// Up to this dimension the full matrix is the way out for a search that is
+/// not finished. Above, its memory and time count more than the products.
+const FULL_MATRIX_LAST: usize = 2048;
+
+/// Extract the `k` lowest eigenpairs of a symmetric operator.
+///
+/// A Lanczos search with full reorthogonalization runs until every residual
+/// is at most `tol`. It is finished only when another search, from a fresh
+/// vector orthogonal to the `k` pairs, has found nothing lower. A `tol` below
+/// the accuracy of the products, which rounding or finite differences set,
+/// counts as that accuracy.
+///
+/// Up to dimension 2048 a `max_iters` of at least the dimension is always
+/// enough: that many products are kept back, and the full matrix is built from
+/// them if the search is not finished with the others. At dimension 256 or
+/// below the full matrix is built at once.
+///
+/// A search cut short by `max_iters` returns the lowest pairs found
+/// so far, with [`LanczosSpectrum::n_applies`] equal to `max_iters` or up to
+/// `k + 4` below it. A lower mode can then be missing, also when the
+/// residuals are small.
 ///
 /// `max_iters` must be at least `k`. A smaller limit returns
 /// [`SaddleError::Invalid`]. `k` above the operator dimension returns
@@ -423,6 +447,18 @@ pub fn lanczos_lowest_modes(
     tol: f64,
     seed: u64,
 ) -> Result<LanczosSpectrum, SaddleError> {
+    Ok(lowest_modes(op, k, max_iters, tol, seed)?.0)
+}
+
+/// The spectrum of [`lanczos_lowest_modes`], and what was left open when the
+/// limit of products ended the search.
+pub(crate) fn lowest_modes(
+    op: &mut dyn HessianAction,
+    k: usize,
+    max_iters: usize,
+    tol: f64,
+    seed: u64,
+) -> Result<(LanczosSpectrum, Option<Unfinished>), SaddleError> {
     let n = op.dim();
     if k == 0 || n == 0 || k > n {
         return Err(SaddleError::Shape(format!(
@@ -439,102 +475,86 @@ pub fn lanczos_lowest_modes(
             "Lanczos iteration limit {max_iters} is smaller than requested mode count {k}"
         )));
     }
-    let m_max = max_iters.min(n);
-    let mut basis: Vec<Array1<f64>> = Vec::with_capacity(m_max);
-    let mut hv_cache: Vec<Array1<f64>> = Vec::with_capacity(m_max);
-    let mut block = Vec::with_capacity(k);
-    for col in 0..k {
-        let mut v = rademacher_unit(
-            n,
-            seed.wrapping_add((col as u64).wrapping_mul(0xD1B5_4A32_D192_ED03)),
-        );
-        if orthonormalize_against(&mut v, &block) > 1.0e-14 {
-            block.push(v);
+    let mut apply = |v: ArrayView1<f64>| {
+        let hv = op.apply(v)?;
+        if hv.len() != n {
+            return Err(SaddleError::Shape(format!(
+                "operator returned length {}, expected {n}",
+                hv.len()
+            )));
         }
+        if hv.iter().any(|x| !x.is_finite()) {
+            return Err(SaddleError::NonFinite("HessianAction output"));
+        }
+        Ok(hv)
+    };
+    let kept_back = if n <= FULL_MATRIX_LAST && max_iters >= n {
+        n
+    } else {
+        0
+    };
+    let mut searched = 0;
+    if kept_back == 0 || (n > FULL_MATRIX_MAX && max_iters - n >= k) {
+        let found = search_modes(&mut apply, n, k, max_iters - kept_back, tol, seed)?;
+        if kept_back == 0 || found.1.is_none() {
+            return Ok(found);
+        }
+        searched = found.0.n_applies;
     }
+    let mut matrix = Array2::zeros((n, n));
     for col in 0..n {
-        if block.len() == k {
-            break;
-        }
-        let mut v = Array1::<f64>::zeros(n);
-        v[col] = 1.0;
-        if orthonormalize_against(&mut v, &block) > 1.0e-14 {
-            block.push(v);
-        }
+        let mut unit = Array1::zeros(n);
+        unit[col] = 1.0;
+        matrix.column_mut(col).assign(&apply(unit.view())?);
     }
-    let mut n_applies = 0usize;
-    let mut best: Option<LanczosSpectrum> = None;
+    // `exact_eigh` symmetrises it.
+    let (values, vectors) = exact_eigh(matrix.view())?;
+    let eigenvalues = values.slice(s![..k]).to_owned();
+    let eigenvectors = vectors.slice(s![.., ..k]).to_owned();
+    let rest = matrix.dot(&eigenvectors) - &eigenvectors * &eigenvalues;
+    let spectrum = LanczosSpectrum {
+        eigenvalues,
+        eigenvectors,
+        residuals: rest
+            .columns()
+            .into_iter()
+            .map(|r| r.dot(&r).sqrt())
+            .collect(),
+        n_applies: searched + n,
+    };
+    Ok((spectrum, None))
+}
 
-    while !block.is_empty() && basis.len() < m_max {
-        block.truncate(m_max - basis.len());
-        let block_len = block.len();
-        let mut next = Vec::with_capacity(block.len());
-        for v in block {
-            let hv = op.apply(v.view())?;
-            if hv.len() != n {
-                return Err(SaddleError::Shape(format!(
-                    "operator returned length {}, expected {n}",
-                    hv.len()
-                )));
-            }
-            if hv.iter().any(|x| !x.is_finite()) {
-                return Err(SaddleError::NonFinite("HessianAction output"));
-            }
-            n_applies += 1;
-            basis.push(v);
-            hv_cache.push(hv);
-        }
-        for hv in &hv_cache[(hv_cache.len() - block_len)..] {
-            let mut w = hv.clone();
-            if orthonormalize_against(&mut w, &basis) > 1.0e-14
-                && orthonormalize_against(&mut w, &next) > 1.0e-14
-            {
-                next.push(w);
-            }
-        }
-        let m = basis.len();
-        if m >= k {
-            let mut t = Array2::<f64>::zeros((m, m));
-            for i in 0..m {
-                for j in 0..m {
-                    t[(i, j)] = basis[i].dot(&hv_cache[j]);
-                }
-            }
-            let (evals, evecs) = exact_eigh(t.view())?;
-            let mut eigenvalues = Array1::<f64>::zeros(k);
-            let mut eigenvectors = Array2::<f64>::zeros((n, k));
-            let mut residuals = Array1::<f64>::zeros(k);
-
-            for col in 0..k {
-                let theta = evals[col];
-                let mut ritz = Array1::<f64>::zeros(n);
-                let mut hres = Array1::<f64>::zeros(n);
-                for i in 0..m {
-                    let c = evecs[(i, col)];
-                    ritz.scaled_add(c, &basis[i]);
-                    hres.scaled_add(c, &hv_cache[i]);
-                }
-                let diff = &hres - &(&ritz * theta);
-                let res = diff.dot(&diff).sqrt();
-                eigenvalues[col] = theta;
-                eigenvectors.column_mut(col).assign(&ritz);
-                residuals[col] = res;
-            }
-            let converged = residuals.iter().all(|&r| r < tol);
-            best = Some(LanczosSpectrum {
-                eigenvalues,
-                eigenvectors,
-                residuals,
-                n_applies,
-            });
-            if converged {
-                break;
-            }
-        }
-        block = next;
+/// The search of `lowest_eigenpairs`, without restarts: `max_iters` bounds
+/// the vectors held, and a restart costs products.
+fn search_modes(
+    apply: impl FnMut(ArrayView1<f64>) -> Result<Array1<f64>, SaddleError>,
+    n: usize,
+    k: usize,
+    max_iters: usize,
+    tol: f64,
+    seed: u64,
+) -> Result<(LanczosSpectrum, Option<Unfinished>), SaddleError> {
+    let search = LowestSearch {
+        k,
+        cap: max_iters,
+        cycle: max_iters,
+        first_test: 2 * k + 8,
+        tol: Some(tol),
+        random: seed,
+    };
+    let found = search.run(apply, rademacher_unit(n, seed))?;
+    let mut eigenvectors = Array2::zeros((n, k));
+    for (column, pair) in found.pairs.iter().enumerate() {
+        eigenvectors.column_mut(column).assign(&pair.1);
     }
-
-    best.ok_or_else(|| SaddleError::Solver("Lanczos did not reach minimum subspace rank".into()))
+    let spectrum = LanczosSpectrum {
+        eigenvalues: found.pairs.iter().map(|pair| pair.0).collect(),
+        eigenvectors,
+        residuals: found.pairs.iter().map(|pair| pair.2).collect(),
+        n_applies: found.products,
+    };
+    Ok((spectrum, found.unfinished))
 }
 
 /// Stochastic Lanczos quadrature estimate of `logdet H_a - logdet H_b`.
@@ -793,6 +813,139 @@ mod tests {
                 );
             }
             other => panic!("expected Invalid, got {other}"),
+        }
+    }
+
+    /// Springs between the sites of a ring that depend on their distance
+    /// along it. All curvatures but one or two come in pairs.
+    fn ring(n: usize, springs: &[f64]) -> Array2<f64> {
+        let mut matrix = Array2::zeros((n, n));
+        for i in 0..n {
+            for j in 0..i {
+                let apart = (i - j).min(n - (i - j));
+                let spring = springs.get(apart - 1).copied().unwrap_or(0.0);
+                matrix[(i, i)] += spring;
+                matrix[(j, j)] += spring;
+                matrix[(i, j)] -= spring;
+                matrix[(j, i)] -= spring;
+            }
+        }
+        matrix
+    }
+
+    fn assert_lowest(matrix: &Array2<f64>, spectrum: &LanczosSpectrum, what: &str) {
+        let exact = exact_eigh(matrix.view()).unwrap().0;
+        let k = spectrum.eigenvalues.len();
+        let y = &spectrum.eigenvectors;
+        for c in 0..k {
+            let gap = (spectrum.eigenvalues[c] - exact[c]).abs();
+            assert!(gap < 1e-8, "{what}: curvature {c} is off by {gap:e}");
+        }
+        let rest = matrix.dot(y) - y * &spectrum.eigenvalues;
+        assert!(rest.iter().all(|v| v.abs() < 1e-7), "{what}: residual");
+        let gram = y.t().dot(y) - Array2::<f64>::eye(k);
+        assert!(gram.iter().all(|v| v.abs() < 1e-10), "{what}: overlap");
+    }
+
+    #[test]
+    fn every_start_gives_the_lowest_modes_of_a_small_ring() {
+        let matrix = ring(6, &[0.8, 0.8, 0.9]);
+        for start in 0..200 {
+            for k in 1..=6 {
+                let mut op = MatrixOp {
+                    matrix: matrix.clone(),
+                };
+                let found = lanczos_lowest_modes(&mut op, k, 6, 1e-10, start).unwrap();
+                assert_lowest(&matrix, &found, &format!("full matrix, {k} from {start}"));
+                let apply = |v: ArrayView1<f64>| Ok(matrix.dot(&v));
+                let (found, open) = search_modes(apply, 6, k, 600, 1e-10, start).unwrap();
+                assert!(open.is_none());
+                assert_lowest(&matrix, &found, &format!("search, {k} from {start}"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_limit_of_the_dimension_is_enough_above_the_full_matrix_size() {
+        let n = 280;
+        let mut matrix = ring(n, &[1.0, 0.3]);
+        matrix.diag_mut().mapv_inplace(|v| v - 0.5);
+        for k in [1, 3, 4] {
+            for limit in [n, n + n / 2, 20 * n] {
+                let mut op = MatrixOp {
+                    matrix: matrix.clone(),
+                };
+                let (found, open) = lowest_modes(&mut op, k, limit, 1e-10, 3).unwrap();
+                assert!(open.is_none() && found.n_applies <= limit);
+                assert_lowest(&matrix, &found, &format!("{k} modes, limit {limit}"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_search_cut_short_says_what_is_open() {
+        let matrix = ring(40, &[1.0, 0.3]);
+        for limit in [3, 10, 25, 39] {
+            let mut op = MatrixOp {
+                matrix: matrix.clone(),
+            };
+            let (found, open) = lowest_modes(&mut op, 3, limit, 1e-10, 5).unwrap();
+            let open = open.expect("fewer products than the search needs");
+            assert_eq!(found.eigenvalues.len(), 3);
+            assert!(found.n_applies <= limit && found.n_applies + 7 >= limit);
+            assert!(open.checking || open.residual > 1e-10);
+        }
+    }
+
+    #[test]
+    fn a_tolerance_below_the_error_of_the_products_can_be_met() {
+        let n = 260;
+        let mut matrix = ring(n, &[1.0]);
+        for i in 0..n {
+            matrix[(i, i)] += i as f64;
+        }
+        let mut op = FdHessianAction::new(
+            Array1::from_elem(n, 0.7),
+            |x| Ok(matrix.dot(&x)),
+            1e-3,
+            FiniteDifference::Central,
+        )
+        .unwrap();
+        let (found, open) = lowest_modes(&mut op, 2, n - 1, 0.0, 9).unwrap();
+        assert!(open.is_none());
+        assert!(found.n_applies < n);
+        assert_lowest(&matrix, &found, "finite differences");
+    }
+
+    #[test]
+    fn a_large_limit_takes_no_memory_before_it_is_used() {
+        let n = 200_000;
+        let vals = Array1::from_shape_fn(n, |i| if i == 7 { -3.0 } else { 1.0 + (i % 5) as f64 });
+        let mut op = DiagOp { vals };
+        let (found, open) = lowest_modes(&mut op, 1, usize::MAX, 1e-8, 2).unwrap();
+        assert!(open.is_none() && found.n_applies < 60);
+        assert!((found.eigenvalues[0] + 3.0).abs() < 1e-8);
+    }
+
+    #[test]
+    fn an_error_of_the_operator_ends_the_search() {
+        for (n, limit) in [(6, 6), (300, 100)] {
+            let mut left = 4;
+            let mut op = FdHessianAction::new(
+                Array1::zeros(n),
+                |x: ArrayView1<f64>| {
+                    left -= 1;
+                    if left == 0 {
+                        return Err(SaddleError::Solver("no energy".into()));
+                    }
+                    Ok(x.to_owned())
+                },
+                1e-3,
+                FiniteDifference::Central,
+            )
+            .unwrap();
+            let error = lanczos_lowest_modes(&mut op, 1, limit, 1e-8, 1).unwrap_err();
+            assert!(error.to_string().contains("no energy"), "{error}");
         }
     }
 }
