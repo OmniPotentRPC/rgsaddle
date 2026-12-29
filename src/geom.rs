@@ -50,32 +50,48 @@ impl SellaGeom {
     ///
     /// QN / P-RFO run in this chart (`U^T H U`, `U^T g`) and the
     /// increment maps back as `U s_free`.
+    ///
+    /// Each column starts from the Cartesian axis with the longest part
+    /// outside the columns before it. With `r` directions left, the
+    /// squares of those lengths add up to `r`, so the longest square is at
+    /// least `r / n`. One below `1 / (2n)` therefore means that none is
+    /// left, and no column is made of rounding.
     pub fn ufree(&self, x: &Array1<f64>) -> Array2<f64> {
-        use rgmin::vecops::{axpy, dot, nrm2};
         let n = x.len();
-        let mut cols: Vec<Array1<f64>> = Vec::new();
-        for i in 0..n {
+        let mut axes = Array2::zeros((n, n));
+        for (i, mut row) in axes.rows_mut().into_iter().enumerate() {
             let mut e = Array1::zeros(n);
             e[i] = 1.0;
-            let mut v = self.project(x, &e);
-            for b in &cols {
-                let c = dot(v.view(), b.view());
-                axpy(-c, b.view(), &mut v);
-            }
-            let nn = nrm2(v.view());
-            if nn > 1e-10 {
-                v.mapv_inplace(|a| a / nn);
-                cols.push(v);
-            }
+            row.assign(&self.project(x, &e));
         }
-        let k = cols.len();
-        let mut u = Array2::zeros((n, k));
-        for (j, col) in cols.into_iter().enumerate() {
-            for i in 0..n {
-                u[(i, j)] = col[i];
+        let mut squares: Vec<f64> = axes.rows().into_iter().map(|v| v.dot(&v)).collect();
+        let mut cols = Array2::zeros((n, n));
+        let mut k = 0;
+        while k < n {
+            let mut longest = 0;
+            for (i, square) in squares.iter().enumerate() {
+                if *square > squares[longest] {
+                    longest = i;
+                }
             }
+            if squares[longest] * 2.0 * (n as f64) < 1.0 {
+                break;
+            }
+            let mut v = axes.row(longest).to_owned();
+            for _ in 0..2 {
+                for b in cols.rows().into_iter().take(k) {
+                    let c = b.dot(&v);
+                    v.scaled_add(-c, &b);
+                }
+            }
+            v /= v.dot(&v).sqrt();
+            for (square, part) in squares.iter_mut().zip(axes.dot(&v)) {
+                *square -= part * part;
+            }
+            cols.row_mut(k).assign(&v);
+            k += 1;
         }
-        u
+        Array2::from_shape_fn((n, k), |(i, j)| cols[(j, i)])
     }
 }
 
@@ -380,6 +396,77 @@ mod tests {
             let (rho, radius) = accepted_trust(0.4, predicted, 1.0, 0.2, &sch);
             assert_eq!(rho.to_bits(), 0.0_f64.to_bits());
             assert_eq!(radius.to_bits(), 0.4_f64.to_bits());
+        }
+    }
+
+    /// `atoms` turned by `angle` about an axis off every coordinate axis.
+    fn turned(atoms: &[[f64; 3]], angle: f64) -> Array1<f64> {
+        let u = [2.0 / 7.0, 3.0 / 7.0, 6.0 / 7.0];
+        let (sin, cos) = angle.sin_cos();
+        atoms
+            .iter()
+            .flat_map(|p| {
+                let along = u[0] * p[0] + u[1] * p[1] + u[2] * p[2];
+                std::array::from_fn::<f64, 3, _>(|k| {
+                    let (a, b) = ((k + 1) % 3, (k + 2) % 3);
+                    p[k] * cos + (u[a] * p[b] - u[b] * p[a]) * sin + u[k] * along * (1.0 - cos)
+                })
+            })
+            .collect()
+    }
+
+    /// Shifts along the axes and turns about them, each of unit length.
+    /// A turn that moves no atom is left out.
+    fn shifts_and_turns(x: &Array1<f64>) -> Vec<Array1<f64>> {
+        let atoms = x.len() / 3;
+        let mut out = Vec::new();
+        for axis in 0..3 {
+            let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+            let mut shift = Array1::zeros(x.len());
+            let mut turn = Array1::zeros(x.len());
+            for i in 0..atoms {
+                shift[3 * i + axis] = 1.0;
+                turn[3 * i + b] = x[3 * i + a];
+                turn[3 * i + a] = -x[3 * i + b];
+            }
+            for motion in [shift, turn] {
+                let length = nrm2(motion.view());
+                if length > 1e-3 {
+                    out.push(motion / length);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn ufree_of_a_slightly_turned_molecule_has_no_shift_or_turn() {
+        let s = 1.3 / 3.0_f64.sqrt();
+        let straight = vec![[0.0, 0.0, -1.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.3]];
+        let tetrahedron = vec![[0.0; 3], [s, s, s], [s, -s, -s], [-s, s, -s], [-s, -s, s]];
+        let octahedron = vec![
+            [0.0; 3],
+            [1.4, 0.0, 0.0],
+            [-1.4, 0.0, 0.0],
+            [0.0, 1.4, 0.0],
+            [0.0, -1.4, 0.0],
+            [0.0, 0.0, 1.4],
+            [0.0, 0.0, -1.4],
+        ];
+        for (atoms, rigid) in [(straight, 5), (tetrahedron, 6), (octahedron, 6)] {
+            let n = 3 * atoms.len();
+            let angles = (0..=56).map(|i| 10.0_f64.powf(-16.0 + 0.25 * f64::from(i)));
+            for angle in std::iter::once(0.0).chain(angles) {
+                let x = turned(&atoms, angle);
+                let u = SellaGeom::cartesian(n).ufree(&x);
+                assert_eq!(u.ncols(), n - rigid, "{n} coordinates, turn {angle:e}");
+                let gram = u.t().dot(&u) - Array2::<f64>::eye(u.ncols());
+                assert!(gram.iter().all(|v| v.abs() < 1e-13), "turn {angle:e}");
+                for motion in shifts_and_turns(&x) {
+                    let overlap = nrm2(u.t().dot(&motion).view());
+                    assert!(overlap < 1e-12, "turn {angle:e}: overlap {overlap:e}");
+                }
+            }
         }
     }
 }
