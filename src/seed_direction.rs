@@ -790,6 +790,18 @@ mod tests {
     }
 
     #[test]
+    fn soft_mode_directions_of_forty_atoms_use_the_whole_spectrum() {
+        let dof = 120;
+        let surface = DenseQuadratic(dense_symmetric(dof));
+        let origin = Array1::zeros(dof);
+        let plan = soft_mode_then_full_directions(&surface, origin.view(), 3, 7).unwrap();
+        assert_eq!(plan.directions.len(), 6);
+        assert_eq!(plan.eigenvalues.len(), dof);
+        let trace: f64 = (0..dof).map(|i| surface.0[(i, i)]).sum();
+        assert!((plan.eigenvalues.sum() - trace).abs() < 1.0e-5 * trace);
+    }
+
+    #[test]
     fn the_all_pairs_pattern_needs_no_colouring_search() {
         // The sweep recovers the Hessian with one colour per atom. That has
         // to be the partition distance-2 colouring finds on a complete
