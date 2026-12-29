@@ -29,7 +29,7 @@
 //! same matrix through [`SparseHessian::to_dense`]. The matrix is frozen
 //! at the recovery point.
 
-use ndarray::{Array1, Array2, ArrayView1, s};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, s};
 use rgmin::ApplyHessian;
 use rgmin::vecops::axpy;
 
@@ -1733,157 +1733,288 @@ fn lanczos_full(
     })
 }
 
-/// Restarted Lanczos search for the `k` lowest pairs.
-///
-/// A converged pair is not proof that it is among the lowest: the first
-/// one to converge can lie at the upper end of the spectrum, and one start
-/// vector finds a repeated eigenvalue only once. So a pair is accepted only
-/// when every lower one of its search has been. With `k` accepted pairs a
-/// new search starts from a fresh vector orthogonal to them. The answer is
-/// returned when the lowest pair of that search has converged and does not
-/// lie below the highest accepted one. Otherwise it takes that one's place
-/// and the next fresh search begins.
 fn lanczos_thick(
     apply: &impl Fn(ArrayView1<f64>) -> Array1<f64>,
     n: usize,
     k: usize,
     cap: usize,
 ) -> Result<LowestEigenpairs, SaddleError> {
-    let cycle = (k + k.max(32)).min(n);
-    let keep = k + 4;
-    let mut matvecs = 0usize;
-    let mut norm_est = 0.0f64;
-    let mut accepted: Vec<f64> = Vec::new();
-    let mut vectors: Vec<Array1<f64>> = Vec::new();
-    let mut random = 0u64;
-    let mut seed = vec![lanczos_start(n)];
-
-    while vectors.len() < n {
-        let checking = accepted.len() == k;
-        let m = cycle.min(n - vectors.len());
-        let mut basis: Vec<Array1<f64>> = Vec::new();
-        for mut next in seed.drain(..) {
-            let before = fixed_dot(next.view(), next.view()).sqrt();
-            let norm = orthogonalize_against_both(&mut next, &vectors, &basis);
-            if norm > 1e-8 * before && basis.len() < m {
-                next.mapv_inplace(|value| value / norm);
-                basis.push(next);
-            }
-        }
-        if basis.is_empty() {
-            basis.push(fresh_direction(&mut random, &vectors, &basis, n)?);
-        }
-        let mut applied: Vec<Array1<f64>> = Vec::with_capacity(m);
-        while applied.len() < m {
-            if applied.len() == basis.len() {
-                let mut direction = applied[basis.len() - 1].clone();
-                let beta = orthogonalize_against_both(&mut direction, &vectors, &basis);
-                if beta <= 1e-12 * norm_est {
-                    basis.push(fresh_direction(&mut random, &vectors, &basis, n)?);
-                } else {
-                    direction.mapv_inplace(|value| value / beta);
-                    basis.push(direction);
-                }
-            }
-            if matvecs >= cap {
-                return Err(SaddleError::Solver(format!(
-                    "the lowest {k} eigenpairs are not certain after {cap} Hessian products"
-                )));
-            }
-            let image = apply(basis[applied.len()].view());
-            matvecs += 1;
-            if image.len() != n {
-                return Err(SaddleError::Shape("Hessian action length changed".into()));
-            }
-            norm_est = norm_est.max(fixed_dot(image.view(), image.view()).sqrt());
-            applied.push(image);
-        }
-        let mut projected = Array2::zeros((m, m));
-        for j in 0..m {
-            for i in 0..m {
-                projected[(i, j)] = fixed_dot(basis[i].view(), applied[j].view());
-            }
-        }
-        // `exact_eigh` symmetrises it.
-        let (_, vecs) = exact_eigh(projected.view())?;
-        let wanted = if checking { 1 } else { k - accepted.len() };
-        let mut found: Vec<(f64, Array1<f64>)> = Vec::new();
-        for r in 0..m {
-            if found.len() == wanted || seed.len() == keep {
-                break;
-            }
-            let mut y = Array1::zeros(n);
-            let mut hy = Array1::zeros(n);
-            for i in 0..m {
-                axpy(vecs[(i, r)], basis[i].view(), &mut y);
-                axpy(vecs[(i, r)], applied[i].view(), &mut hy);
-            }
-            let norm = fixed_dot(y.view(), y.view()).sqrt();
-            y.mapv_inplace(|value| value / norm);
-            hy.mapv_inplace(|value| value / norm);
-            let value = fixed_dot(y.view(), hy.view());
-            axpy(-value, y.view(), &mut hy);
-            orthogonalize_against(&mut hy, &vectors);
-            let residual = fixed_dot(hy.view(), hy.view()).sqrt();
-            if seed.is_empty() && residual <= LANCZOS_TOL * norm_est {
-                found.push((value, y));
-            } else {
-                seed.push(y);
-            }
-        }
-        for (value, y) in found {
-            if checking {
-                let mut highest = 0;
-                for (i, other) in accepted.iter().enumerate() {
-                    if *other > accepted[highest] {
-                        highest = i;
-                    }
-                }
-                if value >= accepted[highest] - LANCZOS_TOL * norm_est {
-                    return Ok(ascending(apply, &accepted, &vectors, n));
-                }
-                accepted.swap_remove(highest);
-                vectors.swap_remove(highest);
-            }
-            accepted.push(value);
-            vectors.push(y);
-            if accepted.len() == k {
-                seed.clear();
-            }
-        }
-        if !seed.is_empty() {
-            // The next vector of the finished cycle. The residual of a kept
-            // vector points the same way, but is short once it converges.
-            let mut next = applied.swap_remove(m - 1);
-            if orthogonalize_against_both(&mut next, &vectors, &basis) > 1e-12 * norm_est {
-                seed.push(next);
-            }
-        }
-        #[cfg(test)]
-        RESTARTS.with(|count| count.set(count.get() + 1));
+    let cycle = k + k.max(32);
+    let search = LowestSearch {
+        k,
+        cap,
+        cycle,
+        first_test: cycle,
+        tol: None,
+        random: 0,
+    };
+    let found = search.run(|v| Ok(apply(v)), lanczos_start(n))?;
+    if found.unfinished.is_some() {
+        return Err(SaddleError::Solver(format!(
+            "the lowest {k} eigenpairs are not certain after {cap} Hessian products"
+        )));
     }
-    Ok(ascending(apply, &accepted, &vectors, n))
-}
-
-fn ascending(
-    apply: &impl Fn(ArrayView1<f64>) -> Array1<f64>,
-    values: &[f64],
-    found: &[Array1<f64>],
-    n: usize,
-) -> LowestEigenpairs {
-    let mut order: Vec<usize> = (0..values.len()).collect();
-    order.sort_by(|&i, &j| values[i].total_cmp(&values[j]));
-    let mut vectors = Array2::zeros((n, order.len()));
-    let mut residuals = Array1::zeros(order.len());
-    for (column, &i) in order.iter().enumerate() {
-        vectors.column_mut(column).assign(&found[i]);
-        residuals[column] = residual_length(apply, values[i], found[i].view());
+    let mut vectors = Array2::zeros((n, k));
+    let mut residuals = Array1::zeros(k);
+    for (column, (value, y, _)) in found.pairs.iter().enumerate() {
+        vectors.column_mut(column).assign(y);
+        residuals[column] = residual_length(apply, *value, y.view());
     }
-    LowestEigenpairs {
-        values: order.iter().map(|&i| values[i]).collect(),
+    Ok(LowestEigenpairs {
+        values: found.pairs.iter().map(|pair| pair.0).collect(),
         vectors,
         residuals,
+    })
+}
+
+/// Restarted Lanczos search for the `k` lowest pairs of an operator that is
+/// known by its products only.
+///
+/// A converged pair is not proof that it is among the lowest: the first
+/// one to converge can lie at the upper end of the spectrum, and one start
+/// vector finds a repeated eigenvalue only once. So a pair is accepted only
+/// when every lower one of its search has been. With `k` accepted pairs a
+/// new search starts from a fresh vector orthogonal to them. The answer is
+/// certain when the lowest pair of that search has converged and does not
+/// lie below the highest accepted one. Otherwise it takes that one's place
+/// and the next fresh search begins.
+pub(crate) struct LowestSearch {
+    pub(crate) k: usize,
+    /// Products before the search gives up.
+    pub(crate) cap: usize,
+    /// Vectors held before a restart.
+    pub(crate) cycle: usize,
+    /// Vectors at the first test of a cycle. The next tests follow after
+    /// `k` or an eighth more, whichever is more.
+    pub(crate) first_test: usize,
+    /// Largest residual of an accepted pair, raised to the accuracy of the
+    /// products. `None` is `LANCZOS_TOL` times an estimate of `||H||`.
+    pub(crate) tol: Option<f64>,
+    /// State of the pseudorandom fresh vectors.
+    pub(crate) random: u64,
+}
+
+/// Eigenvalue, unit eigenvector and `||H y - theta y||`.
+pub(crate) type Pair = (f64, Array1<f64>, f64);
+
+pub(crate) struct LowestFound {
+    /// The `k` lowest pairs found, ascending.
+    pub(crate) pairs: Vec<Pair>,
+    pub(crate) products: usize,
+    /// Set when the search gave up. A lower pair can then be missing.
+    pub(crate) unfinished: Option<Unfinished>,
+}
+
+pub(crate) struct Unfinished {
+    /// Largest residual of the `k` pairs and, when one was looked for, of the
+    /// lowest candidate below them.
+    pub(crate) residual: f64,
+    /// All `k` pairs had converged, and the search for a lower one was open.
+    pub(crate) checking: bool,
+}
+
+impl LowestSearch {
+    pub(crate) fn run(
+        &self,
+        mut apply: impl FnMut(ArrayView1<f64>) -> Result<Array1<f64>, SaddleError>,
+        start: Array1<f64>,
+    ) -> Result<LowestFound, SaddleError> {
+        let (n, k, cap) = (start.len(), self.k, self.cap);
+        let cycle = self.cycle.min(n);
+        let keep = k + 4;
+        let mut products = 0usize;
+        let mut norm_est = 0.0f64;
+        let mut accepted: Vec<Pair> = Vec::new();
+        let mut vectors: Vec<Array1<f64>> = Vec::new();
+        let mut random = self.random;
+        let mut seed = vec![start];
+
+        while vectors.len() < n {
+            let checking = accepted.len() == k;
+            let wanted = if checking { 1 } else { k - accepted.len() };
+            let longest = cycle.min(n - vectors.len());
+            let mut m = self.first_test.max(wanted).min(longest);
+            let mut basis: Vec<Array1<f64>> = Vec::new();
+            for mut next in seed.drain(..) {
+                let before = fixed_dot(next.view(), next.view()).sqrt();
+                let norm = orthogonalize_against_both(&mut next, &vectors, &basis);
+                if norm > 1e-8 * before && basis.len() < longest {
+                    next.mapv_inplace(|value| value / norm);
+                    basis.push(next);
+                }
+            }
+            if basis.is_empty() {
+                basis.push(fresh_direction(&mut random, &vectors, &basis, n)?);
+            }
+            m = m.max(basis.len());
+            let mut applied: Vec<Array1<f64>> = Vec::with_capacity(m);
+            let mut projected = Array2::zeros((m, m));
+            let mut projected_to = 0usize;
+            loop {
+                while applied.len() < m && products < cap {
+                    if applied.len() == basis.len() {
+                        let mut direction = applied[basis.len() - 1].clone();
+                        let beta = orthogonalize_against_both(&mut direction, &vectors, &basis);
+                        if beta <= 1e-12 * norm_est {
+                            basis.push(fresh_direction(&mut random, &vectors, &basis, n)?);
+                        } else {
+                            direction.mapv_inplace(|value| value / beta);
+                            basis.push(direction);
+                        }
+                    }
+                    let image = apply(basis[applied.len()].view())?;
+                    products += 1;
+                    if image.len() != n {
+                        return Err(SaddleError::Shape("Hessian action length changed".into()));
+                    }
+                    norm_est = norm_est.max(fixed_dot(image.view(), image.view()).sqrt());
+                    applied.push(image);
+                }
+                m = applied.len();
+                if m > projected.nrows() {
+                    let size = (2 * m).min(longest);
+                    let mut larger = Array2::zeros((size, size));
+                    larger
+                        .slice_mut(s![..projected_to, ..projected_to])
+                        .assign(&projected.slice(s![..projected_to, ..projected_to]));
+                    projected = larger;
+                }
+                for j in 0..m {
+                    for i in (if j < projected_to { projected_to } else { 0 })..m {
+                        projected[(i, j)] = fixed_dot(basis[i].view(), applied[j].view());
+                    }
+                }
+                projected_to = m;
+                let block = projected.slice(s![..m, ..m]);
+                let limit = match self.tol {
+                    Some(tol) => tol.max(product_accuracy(block, norm_est, n)),
+                    None => LANCZOS_TOL * norm_est,
+                };
+                // `exact_eigh` symmetrises it.
+                let vecs = if m == 0 {
+                    Array2::zeros((0, 0))
+                } else {
+                    exact_eigh(block)?.1
+                };
+                // The pair, and the part of its residual outside `vectors`.
+                let ritz = |r: usize| -> (Pair, f64) {
+                    let mut y = Array1::zeros(n);
+                    let mut hy = Array1::zeros(n);
+                    for i in 0..m {
+                        axpy(vecs[(i, r)], basis[i].view(), &mut y);
+                        axpy(vecs[(i, r)], applied[i].view(), &mut hy);
+                    }
+                    let norm = fixed_dot(y.view(), y.view()).sqrt();
+                    y.mapv_inplace(|value| value / norm);
+                    hy.mapv_inplace(|value| value / norm);
+                    let value = fixed_dot(y.view(), hy.view());
+                    axpy(-value, y.view(), &mut hy);
+                    let residual = fixed_dot(hy.view(), hy.view()).sqrt();
+                    orthogonalize_against(&mut hy, &vectors);
+                    let open = fixed_dot(hy.view(), hy.view()).sqrt();
+                    ((value, y, residual), open)
+                };
+                // With the accepted pairs the basis then spans the space.
+                let spans = m == n - vectors.len();
+                let mut found: Vec<Pair> = Vec::new();
+                for r in 0..m {
+                    if found.len() == wanted || seed.len() == keep {
+                        break;
+                    }
+                    let (pair, open) = ritz(r);
+                    if seed.is_empty() && (open <= limit || spans) {
+                        found.push(pair);
+                    } else if m < longest && products < cap {
+                        break;
+                    } else {
+                        seed.push(pair.1);
+                    }
+                }
+                let complete = found.len() == wanted;
+                if !complete && m < longest && products < cap {
+                    m = (m + k.max(m / 8)).min(longest);
+                    continue;
+                }
+                if checking && complete {
+                    let mut highest = 0;
+                    for (i, other) in accepted.iter().enumerate() {
+                        if other.0 > accepted[highest].0 {
+                            highest = i;
+                        }
+                    }
+                    if found[0].0 >= accepted[highest].0 - limit {
+                        return Ok(LowestFound::new(accepted, products, None));
+                    }
+                    accepted.swap_remove(highest);
+                    vectors.swap_remove(highest);
+                } else if products + seed.len() >= cap && !(complete && spans) {
+                    // Too few products are left to test again.
+                    let mut residual = accepted.iter().fold(0.0f64, |a, pair| a.max(pair.2));
+                    for r in 0..wanted.min(m) {
+                        residual = residual.max(ritz(r).0.2);
+                    }
+                    let unfinished = Unfinished {
+                        residual,
+                        checking: checking || complete,
+                    };
+                    accepted.extend((0..k.min(m)).map(|r| ritz(r).0));
+                    let mut found = LowestFound::new(accepted, products, Some(unfinished));
+                    found.pairs.truncate(k);
+                    return Ok(found);
+                }
+                for pair in found {
+                    vectors.push(pair.1.clone());
+                    accepted.push(pair);
+                }
+                if complete {
+                    seed.clear();
+                    if spans && !checking {
+                        return Ok(LowestFound::new(accepted, products, None));
+                    }
+                }
+                if !seed.is_empty() {
+                    // The next vector of the finished cycle. The residual of a
+                    // kept vector points the same way, but is short once it
+                    // converges.
+                    let mut next = applied.swap_remove(m - 1);
+                    let norm = orthogonalize_against_both(&mut next, &vectors, &basis);
+                    if norm > 1e-12 * norm_est {
+                        seed.push(next);
+                    }
+                }
+                break;
+            }
+            #[cfg(test)]
+            RESTARTS.with(|count| count.set(count.get() + 1));
+        }
+        Ok(LowestFound::new(accepted, products, None))
     }
+}
+
+impl LowestFound {
+    fn new(mut pairs: Vec<Pair>, products: usize, unfinished: Option<Unfinished>) -> Self {
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Self {
+            pairs,
+            products,
+            unfinished,
+        }
+    }
+}
+
+/// Residual that more products cannot reduce: rounding, and the error of
+/// each product as the asymmetry of `V^T H V` shows it.
+fn product_accuracy(projected: ArrayView2<f64>, norm: f64, n: usize) -> f64 {
+    let m = projected.nrows();
+    let mut sum = 0.0;
+    for i in 0..m {
+        for j in 0..i {
+            sum += (projected[(i, j)] - projected[(j, i)]).powi(2);
+        }
+    }
+    let pairs = (m * m.saturating_sub(1) / 2).max(1) as f64;
+    let entry = (sum / pairs).sqrt();
+    4.0 * entry * (n as f64).sqrt() + 16.0 * f64::EPSILON * norm
 }
 
 /// `||H y - theta y||`.

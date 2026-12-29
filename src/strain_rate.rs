@@ -53,7 +53,9 @@ use crate::elastic::{
     LocalField, Quadrupole, quadrupole_energy, rotate_quadrupole as rotate_moment,
 };
 use crate::error::SaddleError;
-use crate::hessian_free::{DeflatedAction, HessianAction, lanczos_lowest_modes, slq_logdet_ratio};
+use crate::hessian_free::{
+    DeflatedAction, HessianAction, lanczos_lowest_modes, lowest_modes, slq_logdet_ratio,
+};
 use crate::json::{Json, obj_get, parse_json, required_f64, required_matrix, required_str};
 use crate::minmode::{FiniteDifference, MinModeConfig, MinModeStatus, PointSurface};
 use crate::solid_dimer::{IndexCheck, SolidDimer, SolidDimerConfig};
@@ -1696,8 +1698,18 @@ pub fn vineyard_prefactor_lanczos(
 /// Hessians on the subspace orthogonal to any unstable mode (the unstable mode
 /// of `sad_op` is extracted and deflated automatically).
 ///
+/// The unstable mode comes from [`lanczos_lowest_modes`] with the limit
+/// `saddle_mode_iters` and the tolerance `saddle_mode_tol`. A limit of at
+/// least the dimension is always enough up to dimension 2048.
+///
 /// The returned [`VineyardReport::std_err`] measures probe variance only and
 /// excludes truncation bias from the finite Lanczos quadrature.
+///
+/// # Errors
+///
+/// [`SaddleError::Solver`] when the search for the unstable mode is not
+/// finished within its limit. The message names the limit, the products
+/// used, the error reached and the tolerance.
 #[allow(clippy::too_many_arguments)]
 pub fn vineyard_prefactor_slq<A: HessianAction, B: HessianAction>(
     min_op: &mut A,
@@ -1722,13 +1734,26 @@ pub fn vineyard_prefactor_slq<A: HessianAction, B: HessianAction>(
         ));
     }
     let k_check = n.min(2);
-    let sad_low = lanczos_lowest_modes(
+    let (sad_low, unfinished) = lowest_modes(
         &mut sad_op,
         k_check,
         saddle_mode_iters,
         saddle_mode_tol,
         seed,
     )?;
+    if let Some(open) = unfinished {
+        let missing = if open.checking {
+            "the check for a lower mode is not finished"
+        } else {
+            "a mode has not converged"
+        };
+        return Err(SaddleError::Solver(format!(
+            "the saddle's unstable mode is not certain: {missing} after {} Hessian products, \
+             limit `saddle_mode_iters` {saddle_mode_iters}; error reached {:.1e}, tolerance \
+             `saddle_mode_tol` {saddle_mode_tol:.1e}",
+            sad_low.n_applies, open.residual
+        )));
+    }
     let unstable = sad_low.eigenvalues[0];
     if unstable >= -negative_tol {
         return Err(SaddleError::Solver(format!(
