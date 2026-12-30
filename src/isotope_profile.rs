@@ -120,7 +120,6 @@ fn frexp_pos(x: f64) -> (f64, i32) {
     let bits = x.to_bits();
     let exp_bits = ((bits >> 52) & 0x7ff) as i32;
     if exp_bits == 0 {
-        // Subnormal: scale into normal range by exact 2^54.
         let scaled = x * f64::from_bits((1023 + 54) << 52);
         let sbits = scaled.to_bits();
         let sexp = ((sbits >> 52) & 0x7ff) as i32 - 1022 - 54;
@@ -294,7 +293,6 @@ fn upper_product(a: &[f64], b: &[f64], n: usize) -> Result<Vec<f64>, SaddleError
 /// The proposal itself is untrusted: [`certify_lifted_logdet`] independently
 /// checks full rank and `||B^T A B - I||_inf < 1`.
 fn propose_upper_cholesky_inverse(a: &[f64], n: usize) -> Option<Vec<f64>> {
-    // Lower Cholesky factor L with L L^T = A.
     let l: Vec<f64> = {
         #[cfg(feature = "faer")]
         {
@@ -336,7 +334,6 @@ fn propose_upper_cholesky_inverse(a: &[f64], n: usize) -> Option<Vec<f64>> {
         }
     };
 
-    // Upper triangular R = L^T -> invert R into upper triangular B (R B = I).
     let mut b = vec![0.0_f64; n * n];
     for j in 0..n {
         let diag_j = l[j * n + j];
@@ -347,7 +344,6 @@ fn propose_upper_cholesky_inverse(a: &[f64], n: usize) -> Option<Vec<f64>> {
         for i in (0..j).rev() {
             let mut acc = 0.0_f64;
             for k in (i + 1)..=j {
-                // R[i, k] = L[k, i]
                 acc += l[k * n + i] * b[k * n + j];
             }
             let diag_i = l[i * n + i];
@@ -1124,7 +1120,6 @@ impl CertifiedIsotopeProfile {
         let h_sad = anchored_model_hessian(k_sad)?;
         let (x0, _lambda0) = propose_lowest_generalized_mode(h_sad.view(), base_dof_masses)?;
 
-        // Propose rank-one lift direction u = L^T x0 / ||L^T x0||_2 on K_sad.
         let mut u = Array1::zeros(r);
         let mut norm2 = 0.0_f64;
         for i in 0..r {
@@ -1282,7 +1277,6 @@ impl CertifiedIsotopeProfile {
         masses[a + 1] = new_mass;
         masses[a + 2] = new_mass;
 
-        // 1. O(n) spectator check reusing the cached baseline action (H_sad x0, err0).
         if let Ok(cert) = certify_negative_mode_from_action(
             &masses,
             self.x0.view(),
@@ -1293,7 +1287,6 @@ impl CertifiedIsotopeProfile {
             return self.finish_substitution(atom, cert, 0, false);
         }
 
-        // 2. Cached shifted inverse + 3x3 Woodbury inverse iteration.
         let delta = new_mass - self.base_masses[a];
         let mut mode_cert: Option<NegativeModeCert> = None;
         let mut iterations = 0_usize;
@@ -1368,7 +1361,6 @@ impl CertifiedIsotopeProfile {
             return self.finish_substitution(atom, cert, iterations, false);
         }
 
-        // 3. Dense eigensolver proposal fallback + identical original-model certificate.
         let (x_fb, _) = propose_lowest_generalized_mode(self.h_sad.view(), &masses)?;
         let (h_fb, he_fb) =
             anchored_action_bound(self.k_sad.view(), self.k_sad_abs.view(), x_fb.view())?;
@@ -1451,7 +1443,6 @@ mod tests {
     use crate::strain_rate::{VineyardConfig, vineyard_prefactor_dense_matrices};
 
     fn synthetic_min_and_sad() -> (Array2<f64>, Array2<f64>) {
-        // 3 atoms (1 anchor + 2 non-anchor => r = 6, n = 9).
         let mut k_min = Array2::zeros((6, 6));
         let mut k_sad = Array2::zeros((6, 6));
         for i in 0..6 {
@@ -1462,7 +1453,6 @@ mod tests {
                 2.2 + 0.3 * (i as f64)
             };
         }
-        // Symmetric off-diagonal couplings keeping K_min SPD and K_sad index-1.
         for &(i, j, v) in &[
             (0, 1, 0.25),
             (1, 2, -0.18),
