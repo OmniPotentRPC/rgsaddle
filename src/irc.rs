@@ -1443,6 +1443,47 @@ mod tests {
     }
 
     #[test]
+    fn stalled_gs2_step_uses_the_downhill_chord_of_the_requested_sphere() {
+        // Near the saddle, a stiff transverse spring makes the local model
+        // overshoot even at the smallest radius.
+        struct Valley;
+        impl PointSurface for Valley {
+            fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+                let (e, mut g) = Well.eval(x)?;
+                g[1] = 200.0 * x[1];
+                Ok((e + 100.0 * x[1] * x[1], g))
+            }
+        }
+
+        for sign in [1.0, -1.0] {
+            let mut walk = session(0.01, Array1::ones(2), Array1::zeros(6));
+            walk.config.kind = IrcKind::Gs2;
+            walk.config.force_tol = 0.05;
+            if sign < 0.0 {
+                walk.set_direction(IrcDirection::Reverse);
+            }
+            walk.first = false;
+            walk.config.dx = 1.0e-4;
+            walk.arc = 1.0e-4;
+            walk.x[0] = sign * 1.0e-4;
+            walk.x[1] = 5.0e-6;
+            let start = walk.x.clone();
+            let (initial, g) = Valley.eval(start.view()).unwrap();
+            let radius = 0.5 * walk.dx_target;
+            let pivot = &start - &(&g * (radius / nrm2(g.view())));
+            let report = walk.step(&Valley).unwrap();
+            assert!(!report.at_minimum);
+            assert!(report.energy < initial);
+            assert_eq!(report.energy.to_bits(), Valley.eval(walk.x.view()).unwrap().0.to_bits());
+            assert_eq!(report.inner_steps, 2);
+            assert!(sign * (walk.x[0] - start[0]) > 0.0);
+            assert_eq!(walk.x[1].to_bits(), start[1].to_bits());
+            assert!((nrm2((&walk.x - &pivot).view()) - radius).abs() < 1.0e-14);
+            assert!((report.arc - 1.0e-4 - nrm2((&walk.x - start).view())).abs() < 1.0e-14);
+        }
+    }
+
+    #[test]
     fn gs2_run_carries_the_accepted_gradient() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
