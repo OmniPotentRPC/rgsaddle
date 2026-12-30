@@ -149,7 +149,21 @@ mod tests {
             .unwrap()
         };
         assert_eq!(apply(0.5, 0.0), None);
-        assert_eq!(apply(0.75, 1.0), None);
+        // Scaling (-0.75, 1) to one kick leaves a residual of 0.15.
+        // Reversing the unstable force must reflect the same correction.
+        let shifted = apply(0.75, 1.0).unwrap();
+        let reflected = apply(-0.75, 1.0).unwrap();
+        let length = blue_norm2(shifted.as_slice().unwrap());
+        assert!(length <= 1.0 && length >= 1.0 - 4.0 * f64::EPSILON);
+        assert!((shifted[0] + 0.6).abs() <= 2.0 * f64::EPSILON);
+        assert!((shifted[1] - 0.8).abs() <= 2.0 * f64::EPSILON);
+        assert_eq!(reflected, array![-shifted[0], shifted[1], 0.0]);
+        for direction in [-1.0, 1.0] {
+            let residual = 0.75 + shifted[0];
+            assert!(-direction * residual - 0.5 < 0.0);
+        }
+        // A larger transverse component leaves one uphill branch.
+        assert_eq!(apply(0.75, 3.0), None);
         assert_eq!(apply(-1.1, 0.0), None);
         assert_eq!(apply(1.0, 0.0).unwrap(), array![-1., 0., 0.]);
     }
