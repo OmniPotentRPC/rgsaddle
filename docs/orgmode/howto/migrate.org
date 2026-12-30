@@ -3,6 +3,25 @@
 
 The Rust sessions are the source of the mechanics. The Python classes in ~rgsaddle.ase~ follow the call shape of ASE's nudged elastic band, minimum-mode atoms, and Sella's ~run(fmax, steps)~. Where the numbers differ, the difference is the one the tests lock in.
 
+* From 3.8 to 4.0
+A crate that hands types of a dependency to this one, or takes them from it, needs the same version of that dependency.
+The table lists the versions that moved.
+
+| Crate | 3.8 | 4.0 |
+|-------+-----+-----|
+| rgmin | 2.2.1 | 2.3.4 or later |
+| eindir-core | 0.6 | 0.8.1 |
+| linkcell | 0.8.9 | 0.9.0 |
+| rgdesc-core, rgdesc-conf | 0.4 | 0.5.3 |
+| rgconf | 0.6 to 0.8 | 0.10 |
+| rgpot-core | 3.8 | 4.1 |
+
+~rgsaddle::mic::Cell~ is the linkcell 0.9 cell.
+The ~descriptor~ feature exchanges rgdesc 0.5 types, and ~conf~ exchanges rgconf 0.10 types.
+The C library exports the eindir-core 0.8 ABI, which reports objective layout 3.
+~cargo cinstall~ installs the shared library as ~librgsaddle.so.4~, so a program linked with ~librgsaddle.so.3~ has to be linked again.
+The crate needs Rust 1.91.1 or newer.
+
 * From 2.1 to 3.0
 For a free energy profile, start with the [[https://rgflux.rgoswami.me/tutorials/pafi][PAFI example in rgflux]].
 For a rate on an optimized dividing plane, follow the [[https://rgflux.rgoswami.me/tutorials/oh-tst][OH-TST example]].
