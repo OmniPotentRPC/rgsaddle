@@ -7,8 +7,8 @@ from pathlib import Path
 project = "rgsaddle"
 copyright = "2026, Rohit Goswami"
 author = "Rohit Goswami"
-release = "3.7.1"
-version = "3.7.1"
+release = "4.0.0"
+version = "4.0.0"
 
 extensions = [
     "sphinxcontrib.bibtex",

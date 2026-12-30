@@ -2114,7 +2114,7 @@ dependencies = [
 
 [[package]]
 name = "rgsaddle"
-version = "3.7.1"
+version = "4.0.0"
 dependencies = [
  "approx",
  "capnp",
