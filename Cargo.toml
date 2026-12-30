@@ -7,6 +7,7 @@ resolver = "3"
 
 [workspace.dependencies]
 ndarray = "0.17"
+rgmin = "2.4.0"
 
 [package]
 name = "rgsaddle"
@@ -70,7 +71,7 @@ readcon-db = { version = "0.4.1", optional = true }
 # terminal image through its LevelSetConstraint, the dimer rotation memory
 # uses LbfgsPairs::push_positive, connect steps with Sqnm, and the conjugate
 # translation of the minimum mode measures its length with bb1_length.
-rgmin = "2.4.0"
+rgmin.workspace = true
 eindir-core = "0.8.1"
 ndarray.workspace = true
 rgsafemath-core = { version = "0.20.7", features = ["ndarray"] }

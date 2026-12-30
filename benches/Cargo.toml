@@ -7,6 +7,7 @@ edition = "2024"
 [dependencies]
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 ndarray.workspace = true
+rgmin.workspace = true
 rgsaddle = { path = ".." }
 
 [[bench]]
