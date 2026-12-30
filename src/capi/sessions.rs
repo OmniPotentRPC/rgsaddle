@@ -177,9 +177,9 @@ pub struct RgsaddleSellaMin {
 
 /// The RgsaddleSellaSaddle.
 pub struct RgsaddleSellaSaddle {
-    session: SellaSaddleSession,
-    n_atoms: i64,
-    hvp: Option<StoredHvp<RgsaddleMinmodeHvpFn>>,
+    pub(super) session: SellaSaddleSession,
+    pub(super) n_atoms: i64,
+    pub(super) hvp: Option<StoredHvp<RgsaddleMinmodeHvpFn>>,
 }
 
 #[repr(C)]
