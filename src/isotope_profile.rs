@@ -251,8 +251,8 @@ fn cholesky_3x3_solve(s: [[f64; 3]; 3], rhs: [f64; 3]) -> Option<[f64; 3]> {
     let mut y = [0.0_f64; 3];
     for i in 0..3 {
         let mut sum = rhs[i];
-        for k in 0..i {
-            sum -= l[i][k] * y[k];
+        for (&l_ik, &y_k) in l[i][..i].iter().zip(y[..i].iter()) {
+            sum -= l_ik * y_k;
         }
         y[i] = sum / l[i][i];
     }
@@ -1151,11 +1151,11 @@ impl CertifiedIsotopeProfile {
                 && self.base_masses[a] == self.base_masses[a + 2])
         {
             let mut s = [[0.0_f64; 3]; 3];
-            for i in 0..3 {
-                for j in 0..3 {
-                    s[i][j] = self.shifted_inv[(a + i) * n + (a + j)];
+            for (i, row) in s.iter_mut().enumerate() {
+                for (j, entry) in row.iter_mut().enumerate() {
+                    *entry = self.shifted_inv[(a + i) * n + (a + j)];
                 }
-                s[i][i] += 1.0 / (self.shift * delta);
+                row[i] += 1.0 / (self.shift * delta);
             }
             if delta < 0.0 {
                 for row in &mut s {
