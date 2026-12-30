@@ -353,9 +353,11 @@ The not-a-knot reparametrization solves the spline's tridiagonal
 second-moment equations in linear work per coordinate.  Its cost
 therefore grows as the number of images times the number of Cartesian
 coordinates, rather than cubically in the image count.
-~cargo bench --bench band_scaling~ is a small regression smoke check for
-one preconditioned band step and a 64-image spline; campaign-scale timing
-belongs to BenchBot.
+Run ~cargo bench --locked -p rgsaddle-benches --bench band_scaling~ to
+time a preconditioned band step and a 64-image spline. Select
+~--bench irc_mass~ to time the two descent directions. Both benchmarks
+use the workspace lockfile. The library and its examples build without
+the timing harness.
 
 ~examples/band_scaling.rs~ times a climbing-image band with FIRE on an
 adatom hop of an all-pairs Lennard-Jones cluster (the sites of a

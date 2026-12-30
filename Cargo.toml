@@ -1,5 +1,16 @@
+# Criterion changes the feature set of crates behind rgmin. Keep the
+# benchmarks on the same lockfile but out of library and doctest builds.
+[workspace]
+members = ["benches"]
+default-members = ["."]
+resolver = "3"
+
+[workspace.dependencies]
+ndarray = "0.17"
+
 [package]
 name = "rgsaddle"
+autobenches = false
 version = "3.7.1"
 edition = "2024"
 rust-version = "1.91.1"
@@ -61,20 +72,14 @@ readcon-db = { version = "0.4.1", optional = true }
 # translation of the minimum mode measures its length with bb1_length.
 rgmin = "2.4.0"
 eindir-core = "0.8.1"
-ndarray = "0.17"
+ndarray.workspace = true
 rgsafemath-core = { version = "0.20.7", features = ["ndarray"] }
 faer = { version = "0.24.4", optional = true, default-features = false, features = ["std", "linalg"] }
 rayon = "1.12"
 thiserror = "2"
-# Not used by this crate. The dev-dependency criterion turns on std for
-# either and derive for zerocopy under `cargo test`, which would otherwise
-# rebuild rgmin with other features than a plain `cargo build --lib`. The
-# two copies of rgmin then differ as types and the doctests of this crate
-# fail to compile. Enabling the same features here keeps one copy. On
-# aarch64 the dev-dependency sha2 does the same to libc.
-either = { version = "1", features = ["use_std"] }
+# On aarch64 the test dependency sha2 enables libc's default features.
+# Keep types from rgmin identical in the library and the doctests.
 libc = "0.2"
-zerocopy = { version = "0.8", features = ["derive"] }
 # linkcell and this crate share one minimage, so the two move together.
 # Only the Rust API of both is used. Without default features neither
 # exports its C functions from this library.
@@ -101,19 +106,10 @@ rgpot-rev = "97ebba0b062128b7dc4637501c4b70ed4944ae9d"
 [dev-dependencies]
 flate2 = "1"
 approx = "0.5"
-criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 faer = { version = "0.24.4", default-features = false, features = ["std", "linalg"] }
 sha2 = "0.10"
 # Use the same pair kernels and directed arithmetic as the potential library.
 rgpot-pair = "4.1.1"
-
-[[bench]]
-name = "band_scaling"
-harness = false
-
-[[bench]]
-name = "irc_mass"
-harness = false
 
 [profile.dev.package.faer]
 opt-level = 3
@@ -132,14 +128,6 @@ opt-level = 3
 # at opt-level 0, 9 and 10 at opt-level 3.
 [profile.dev.package.linkcell]
 opt-level = 3
-
-# Without a debug level of its own, a crate that a build script needs takes
-# the one of the tests as soon as the tests need that crate too. cbindgen in
-# the build script of eindir-core shares crates with criterion, so
-# `cargo test` would build eindir-core and rgmin a second time, and the
-# doctests that pass a type of rgmin to this crate would not compile.
-[profile.dev.build-override]
-debug = false
 
 # cargo test inherits dev and would compile this crate at opt-level 0.
 # colour_block_strong_scaling_on_vacancy_cells recovers a 10975-atom

@@ -1,0 +1,20 @@
+[package]
+name = "rgsaddle-benches"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[dependencies]
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+ndarray.workspace = true
+rgsaddle = { path = ".." }
+
+[[bench]]
+name = "band_scaling"
+path = "band_scaling.rs"
+harness = false
+
+[[bench]]
+name = "irc_mass"
+path = "irc_mass.rs"
+harness = false

@@ -36,6 +36,8 @@ jobs:
         run: cargo test --features capi --verbose
       - name: Clippy
         run: cargo clippy --all-targets --features capi -- -D warnings
+      - name: Check the band and IRC benchmarks
+        run: cargo clippy --locked -p rgsaddle-benches --benches -- -D warnings
       - name: Format
         run: cargo fmt --check
       - name: Public items are documented
@@ -227,6 +229,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
       - name: Clippy (capi)
         run: cargo clippy --locked --all-targets --features capi -- -D warnings
+      - name: Clippy (benchmarks)
+        run: cargo clippy --locked -p rgsaddle-benches --benches -- -D warnings
       - name: Clippy (readcon)
         run: cargo clippy --locked --all-targets --features readcon -- -D warnings
       - name: Clippy (readcon,readcon-db)
