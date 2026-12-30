@@ -308,8 +308,9 @@ struct LinkcellStencil {
     partners: i64,
 }
 
-/// Bin edge of linkcell 0.8: `cutoff / k` with `k` in 1..=6 from the
-/// ideal-gas occupancy, then the shortest cell width.
+/// Bin edge of linkcell 0.9: `default_edge` is `cutoff / k` with `k` in
+/// 1..=6 from the ideal-gas occupancy, then `target_edge` clamps it to
+/// the shortest cell width.
 fn linkcell_bin_edge(widths: [f64; 3], n: usize, cutoff: f64) -> f64 {
     const VISIT_COST: f64 = 8.0;
     let mut per = n as f64;
