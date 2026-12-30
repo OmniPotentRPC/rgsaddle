@@ -1270,6 +1270,20 @@ pub fn angular_scale_rad_s() -> f64 {
     (ELEMENTARY_CHARGE_C / (ATOMIC_MASS_KG * ANGSTROM2_M2)).sqrt()
 }
 
+/// Convert a mass-weighted mode to Hz, including rounding of the SI constants.
+pub(crate) fn frequency_scale_hz_interval() -> rgsafemath_core::Interval {
+    use rgsafemath_core::Interval;
+    use rgsafemath_core::outward::{div_down, div_up, sqrt_down, sqrt_up};
+
+    let charge = Interval::widen(ELEMENTARY_CHARGE_C);
+    let inertia = Interval::widen(ATOMIC_MASS_KG) * Interval::widen(ANGSTROM2_M2);
+    let turn = Interval::widen(std::f64::consts::TAU);
+    Interval {
+        lo: div_down(sqrt_down(div_down(charge.lo, inertia.hi)), turn.hi),
+        hi: div_up(sqrt_up(div_up(charge.hi, inertia.lo)), turn.lo),
+    }
+}
+
 /// Vineyard prefactor in Hz from positive mass-weighted Hessian eigenvalues
 /// in eV/(u Å²).
 ///

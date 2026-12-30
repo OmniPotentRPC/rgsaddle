@@ -129,6 +129,9 @@ per site, including the anchor.
 Each =IsotopeSubstitutionCert= gives the frequency ratio to the original
 system and the absolute Vineyard prefactor in Hz.
 The interval covers arithmetic on the supplied model.
+=rgsafemath= bounds the logarithms of the two determinants and the
+negative mode. It encloses the exponential of half their log ratio and
+the conversion to Hz. An exact unit determinant contributes zero width.
 Uncertainty in the Hessians and the choice of saddle require separate checks.
 
 The minimum and saddle share the same mass factor.

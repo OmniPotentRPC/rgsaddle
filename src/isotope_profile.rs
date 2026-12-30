@@ -34,19 +34,18 @@
 //!    screening, 3x3 Woodbury inverse iteration, and dense fallback certified
 //!    by the same original-model enclosure.
 
-use std::f64::consts::{LN_2, PI};
-
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use rgsafemath_core::outward::{
+    add_down, add_up, div_down, div_up, mul_down, mul_up, sqrt_down, sqrt_up, sub_down, sub_up,
+};
+use rgsafemath_core::{Interval, gamma};
 
 use crate::eigensolve::exact_eigh;
 use crate::error::SaddleError;
-use crate::strain_rate::{angular_scale_rad_s, mass_weight_hessian};
+use crate::strain_rate::{frequency_scale_hz_interval, mass_weight_hessian};
 
 /// Smallest positive IEEE 754 binary64 subnormal (`2^-1074`).
 const MIN_SUBNORMAL: f64 = f64::from_bits(1);
-
-/// Half unit roundoff (`2^-53`) for IEEE 754 binary64.
-const HALF_EPS: f64 = 0.5 * f64::EPSILON;
 
 /// Verify that IEEE gradual underflow is active (not FTZ/DAZ).
 fn check_gradual_underflow() -> Result<(), SaddleError> {
@@ -59,8 +58,6 @@ fn check_gradual_underflow() -> Result<(), SaddleError> {
     Ok(())
 }
 
-use rgsafemath_core::outward::{add_up, div_up, mul_up, sub_down};
-
 /// Outward lower bound on `max(0, a - b)` for finite `a, b`.
 #[inline]
 fn sub_down_pos(a: f64, b: f64) -> f64 {
@@ -69,127 +66,13 @@ fn sub_down_pos(a: f64, b: f64) -> f64 {
 
 /// Higham outward `gamma_m = m u / (1 - m u)`.
 fn gamma_up(m: usize) -> Result<f64, SaddleError> {
-    let x = mul_up(m as f64, HALF_EPS);
-    let den = sub_down_pos(1.0, x);
-    if den.is_nan() || den <= 0.0 {
-        return Err(SaddleError::Invalid(
-            "matrix dimension exceeds binary64 gamma bound".into(),
-        ));
-    }
-    let g = div_up(x, den);
+    let g = gamma(m);
     if !g.is_finite() || g >= 1.0 {
         return Err(SaddleError::Invalid(
             "matrix dimension exceeds binary64 gamma bound".into(),
         ));
     }
     Ok(g)
-}
-
-/// Exact IEEE 754 decomposition `x = f * 2^e` with `0.5 <= f < 1.0` for finite `x > 0`.
-fn frexp_pos(x: f64) -> (f64, i32) {
-    let bits = x.to_bits();
-    let exp_bits = ((bits >> 52) & 0x7ff) as i32;
-    if exp_bits == 0 {
-        let scaled = x * f64::from_bits((1023 + 54) << 52);
-        let sbits = scaled.to_bits();
-        let sexp = ((sbits >> 52) & 0x7ff) as i32 - 1022 - 54;
-        let mant = f64::from_bits((sbits & 0x000f_ffff_ffff_ffff) | (1022_u64 << 52));
-        (mant, sexp)
-    } else {
-        let exp = exp_bits - 1022;
-        let mant = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | (1022_u64 << 52));
-        (mant, exp)
-    }
-}
-
-/// Outward binary64 enclosure `[lo, hi]` of `ln(x)` for finite `x > 0`.
-///
-/// Decomposes `x = f * 2^e` with `f in [0.5, 1)` and evaluates
-/// `-ln(f) = 2 atanh((1 - f) / (1 + f))` by a 24-term positive series plus a
-/// geometric tail.
-fn log_interval_pos(x: f64) -> Result<(f64, f64), SaddleError> {
-    if !(x > 0.0 && x.is_finite()) {
-        return Err(SaddleError::NonFinite("log_interval_pos"));
-    }
-    let (f, e) = frexp_pos(x);
-    let t_lo = if f >= 1.0 {
-        0.0
-    } else {
-        let num = (1.0 - f).next_down().max(0.0);
-        let den = (1.0 + f).next_up();
-        (num / den).next_down().max(0.0)
-    };
-    let t_hi = if f >= 1.0 {
-        0.0
-    } else {
-        let num = (1.0 - f).next_up();
-        let den = (1.0 + f).next_down();
-        div_up(num, den)
-    };
-
-    let t2_lo = (t_lo * t_lo).next_down().max(0.0);
-    let t2_hi = mul_up(t_hi, t_hi);
-    let mut p_lo = t_lo;
-    let mut p_hi = t_hi;
-    let mut s_lo = 0.0_f64;
-    let mut s_hi = 0.0_f64;
-    let mut j = 1_u32;
-    while j <= 47 {
-        let jf = f64::from(j);
-        let term_lo = if p_lo == 0.0 {
-            0.0
-        } else {
-            (p_lo / jf).next_down().max(0.0)
-        };
-        s_lo = (s_lo + term_lo).next_down().max(0.0);
-        s_hi = add_up(s_hi, div_up(p_hi, jf));
-        p_lo = if p_lo == 0.0 || t2_lo == 0.0 {
-            0.0
-        } else {
-            (p_lo * t2_lo).next_down().max(0.0)
-        };
-        p_hi = mul_up(p_hi, t2_hi);
-        j += 2;
-    }
-    let tail_den = sub_down_pos(1.0, t2_hi);
-    if tail_den.is_nan() || tail_den <= 0.0 {
-        return Err(SaddleError::NonFinite("log_interval_pos tail"));
-    }
-    let tail_hi = div_up(div_up(p_hi, 49.0), tail_den);
-    let neg_log_f_lo = (2.0 * s_lo).next_down().max(0.0);
-    let neg_log_f_hi = mul_up(2.0, add_up(s_hi, tail_hi));
-
-    let ln2_lo = LN_2.next_down();
-    let ln2_hi = LN_2.next_up();
-    let ef = f64::from(e);
-    let (e_lo, e_hi) = if e == 0 {
-        (0.0, 0.0)
-    } else if e > 0 {
-        ((ef * ln2_lo).next_down(), (ef * ln2_hi).next_up())
-    } else {
-        ((ef * ln2_hi).next_down(), (ef * ln2_lo).next_up())
-    };
-    let lo = (e_lo - neg_log_f_hi).next_down();
-    let hi = (e_hi - neg_log_f_lo).next_up();
-    if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
-        return Err(SaddleError::NonFinite("log_interval_pos result"));
-    }
-    Ok((lo, hi))
-}
-
-/// Outward binary64 enclosure `[lo, hi]` of `exp(x)` via `std::f64::exp` with a
-/// conservative 4-ulp safety halo.
-fn exp_interval(x_lo: f64, x_hi: f64) -> Result<(f64, f64), SaddleError> {
-    let mut lo = x_lo.exp();
-    let mut hi = x_hi.exp();
-    for _ in 0..4 {
-        lo = lo.next_down().max(0.0);
-        hi = hi.next_up();
-    }
-    if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
-        return Err(SaddleError::NonFinite("exp_interval"));
-    }
-    Ok((lo, hi))
 }
 
 /// Dense row-major `n x n` matrix product `C = A * B`.
@@ -391,8 +274,7 @@ fn cholesky_3x3_solve(s: [[f64; 3]; 3], rhs: [f64; 3]) -> Option<[f64; 3]> {
 /// Certify inertia and `log|det C|` for an exact symmetric matrix enclosed by `c +/- err`.
 fn diagonal_ledger(c: &[f64], err: &[f64], n: usize) -> Result<(usize, f64, f64), SaddleError> {
     let mut negative = 0_usize;
-    let mut log_lo = 0.0_f64;
-    let mut log_hi = 0.0_f64;
+    let mut log_det = Interval::point(0.0);
     let mut q = 0.0_f64;
     let mut td = 0.0_f64;
 
@@ -419,24 +301,22 @@ fn diagonal_ledger(c: &[f64], err: &[f64], n: usize) -> Result<(usize, f64, f64)
             off = add_up(off, add_up(c[i * n + j].abs(), err[i * n + j]));
         }
         q = q.max(div_up(off, diag));
-        let (a, b) = log_interval_pos(diag)?;
-        log_lo = (log_lo + a).next_down();
-        log_hi = (log_hi + b).next_up();
+        log_det = log_det + Interval::point(diag).ln();
     }
     if q.is_nan() || q >= 1.0 {
         return Err(SaddleError::Solver(format!(
             "diagonal_ledger: off-diagonal ratio q={q:.6e} is not below 1"
         )));
     }
-    let den = (2.0 * sub_down_pos(1.0, q)).next_down();
+    let den = mul_down(2.0, sub_down_pos(1.0, q));
     if den.is_nan() || den <= 0.0 {
         return Err(SaddleError::Solver(
             "diagonal_ledger: 1 - q denominator underflowed".into(),
         ));
     }
     let rad = add_up(td, div_up(mul_up(n as f64, mul_up(q, q)), den));
-    let lo = (log_lo - rad).next_down();
-    let hi = (log_hi + rad).next_up();
+    let lo = sub_down(log_det.lo, rad);
+    let hi = add_up(log_det.hi, rad);
     if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
         return Err(SaddleError::NonFinite("diagonal_ledger logdet"));
     }
@@ -483,7 +363,11 @@ impl NegativeModeCert {
         if self.mu_lo.is_nan() || self.mu_lo <= 0.0 {
             return f64::INFINITY;
         }
-        div_up((self.mu_hi - self.mu_lo).next_up().max(0.0), self.mu_lo)
+        div_up(sub_up(self.mu_hi, self.mu_lo).max(0.0), self.mu_lo)
+    }
+
+    fn meets_tolerance(&self, rel_tol: f64) -> bool {
+        sub_up(self.mu_hi, self.mu_lo) <= mul_down(rel_tol, self.mu_lo)
     }
 }
 
@@ -648,8 +532,8 @@ pub fn certify_lifted_logdet(
         let mut off = 0.0_f64;
         for j in 0..n {
             if i == j {
-                let d = (c[i * n + j] - 1.0).abs();
-                let d_up = if d == 0.0 { 0.0 } else { d.next_up() };
+                let x = c[i * n + j];
+                let d_up = sub_up(x.max(1.0), x.min(1.0));
                 off = add_up(off, add_up(d_up, er[i * n + j]));
             } else {
                 off = add_up(off, add_up(c[i * n + j].abs(), er[i * n + j]));
@@ -670,15 +554,11 @@ pub fn certify_lifted_logdet(
         ));
     }
 
-    let mut s0 = 0.0_f64;
-    let mut s1 = 0.0_f64;
+    let mut log_b = Interval::point(0.0);
     for i in 0..n {
-        let (x0, x1) = log_interval_pos(b[i * n + i].abs())?;
-        s0 = (s0 + x0).next_down();
-        s1 = (s1 + x1).next_up();
+        log_b = log_b + Interval::point(b[i * n + i].abs()).ln();
     }
-    let mut log_lo = (l0 - (2.0 * s1).next_up()).next_down();
-    let mut log_hi = (l1 - (2.0 * s0).next_down()).next_up();
+    let mut log_det = Interval { lo: l0, hi: l1 } - Interval::point(2.0) * log_b;
 
     let mut negative_eigenvalues = 0_usize;
     let mut delta_lo = 1.0_f64;
@@ -702,37 +582,29 @@ pub fn certify_lifted_logdet(
             let ye = add_up(mul_up(g, div_up(add_up(yai, under), den_g)), under);
             let yl = sub_down_pos(yi.abs(), ye);
             let yh = add_up(yi.abs(), ye);
-            let sq_lo = if yl == 0.0 {
-                0.0
-            } else {
-                (yl * yl).next_down().max(0.0)
-            };
-            norm_lo = (norm_lo + sq_lo).next_down().max(0.0);
+            norm_lo = add_down(norm_lo, mul_down(yl, yl));
             norm_hi = add_up(norm_hi, mul_up(yh, yh));
         }
-        let quad_lo = (norm_lo / (1.0 + q_close).next_up()).next_down().max(0.0);
+        let quad_lo = div_down(norm_lo, add_up(1.0, q_close));
         let quad_hi = div_up(norm_hi, sub_down_pos(1.0, q_close));
-        delta_lo = (1.0 - mul_up(alpha, quad_hi)).next_down();
-        delta_hi = (1.0 - (alpha * quad_lo).next_down().max(0.0)).next_up();
+        delta_lo = sub_down(1.0, mul_up(alpha, quad_hi));
+        delta_hi = sub_up(1.0, mul_down(alpha, quad_lo));
         if !(delta_hi < 0.0 && delta_lo.is_finite() && delta_lo <= delta_hi) {
             return Err(SaddleError::Solver(format!(
                 "rank-one downdate failed to prove negative delta: [{delta_lo:.6e}, {delta_hi:.6e}]"
             )));
         }
         negative_eigenvalues = 1;
-        let (x0, _) = log_interval_pos(-delta_hi)?;
-        let (_, x1) = log_interval_pos(-delta_lo)?;
-        log_lo = (log_lo + x0).next_down();
-        log_hi = (log_hi + x1).next_up();
+        log_det = log_det + Interval::new(-delta_hi, -delta_lo).ln();
     }
 
-    if !(log_lo.is_finite() && log_hi.is_finite() && log_lo <= log_hi) {
+    if !log_det.is_finite() || log_det.lo > log_det.hi {
         return Err(SaddleError::NonFinite("lifted logdet interval"));
     }
     Ok(LiftedLogDetCert {
         negative_eigenvalues,
-        log_abs_det_lo: log_lo,
-        log_abs_det_hi: log_hi,
+        log_abs_det_lo: log_det.lo,
+        log_abs_det_hi: log_det.hi,
         q_close,
         delta_lo,
         delta_hi,
@@ -942,10 +814,8 @@ pub fn certify_negative_mode_from_action(
         if v == 0.0 {
             continue;
         }
-        let pl = (v * v).next_down().max(0.0);
-        let ph = (v * v).next_up();
-        nl = (nl + (mi * pl).next_down().max(0.0)).next_down().max(0.0);
-        nh = add_up(nh, mul_up(mi, ph));
+        nl = add_down(nl, mul_down(mi, mul_down(v, v)));
+        nh = add_up(nh, mul_up(mi, mul_up(v, v)));
         nc += mi * (v * v);
     }
     se = add_up(se, add_up(mul_up(g, sa), under));
@@ -954,14 +824,14 @@ pub fn certify_negative_mode_from_action(
             "trial mode mass norm cannot be certified positive".into(),
         ));
     }
-    let num_hi = (ss + se).next_up();
+    let num_hi = add_up(ss, se);
     if num_hi.is_nan() || num_hi >= 0.0 {
         return Err(SaddleError::Solver(
             "Rayleigh quotient cannot be certified negative".into(),
         ));
     }
-    let rl = ((ss - se).next_down() / nl).next_down();
-    let rh = (num_hi / nh).next_up();
+    let rl = div_down(sub_down(ss, se), nl);
+    let rh = div_up(num_hi, nh);
     let rho = ss / nc;
     if !(rh < 0.0 && rho < 0.0 && rl.is_finite()) {
         return Err(SaddleError::Solver(
@@ -989,14 +859,14 @@ pub fn certify_negative_mode_from_action(
             r2 = add_up(r2, div_up(mul_up(v, v), mi));
         }
     }
-    let den = (nl * (-rh)).next_down();
+    let den = mul_down(nl, -rh);
     if !(den > 0.0 && r2.is_finite()) {
         return Err(SaddleError::Solver(
             "Temple denominator underflowed or residual overflowed".into(),
         ));
     }
     let mu_lo = -rh;
-    let mu_hi = (-rl + div_up(r2, den)).next_up();
+    let mu_hi = add_up(-rl, div_up(r2, den));
     let mu_center = -rho;
     if !(mu_lo > 0.0 && mu_hi >= mu_lo && mu_hi.is_finite()) {
         return Err(SaddleError::Solver(
@@ -1267,7 +1137,7 @@ impl CertifiedIsotopeProfile {
             self.x0.view(),
             self.hx0.view(),
             self.hx0_err.view(),
-        ) && (cert.mu_hi - cert.mu_lo).next_up() <= (rel_tol * cert.mu_lo).next_down()
+        ) && cert.meets_tolerance(rel_tol)
         {
             return self.finish_substitution(atom, cert, 0, false);
         }
@@ -1333,7 +1203,7 @@ impl CertifiedIsotopeProfile {
                 if let Ok((h, he)) = anchored_action(self.k_sad.view(), x.view())
                     && let Ok(cert) =
                         certify_negative_mode_from_action(&masses, x.view(), h.view(), he.view())
-                    && (cert.mu_hi - cert.mu_lo).next_up() <= (rel_tol * cert.mu_lo).next_down()
+                    && cert.meets_tolerance(rel_tol)
                 {
                     mode_cert = Some(cert);
                     break;
@@ -1349,7 +1219,7 @@ impl CertifiedIsotopeProfile {
         let (h_fb, he_fb) = anchored_action(self.k_sad.view(), x_fb.view())?;
         let cert =
             certify_negative_mode_from_action(&masses, x_fb.view(), h_fb.view(), he_fb.view())?;
-        if (cert.mu_hi - cert.mu_lo).next_up() > (rel_tol * cert.mu_lo).next_down() {
+        if !cert.meets_tolerance(rel_tol) {
             return Err(SaddleError::Solver(format!(
                 "atom {atom}: certified negative-mode width {:.3e} exceeded rel_tol {rel_tol:.3e}",
                 cert.relative_width()
@@ -1379,30 +1249,20 @@ impl CertifiedIsotopeProfile {
         iterations: usize,
         used_fallback: bool,
     ) -> Result<IsotopeSubstitutionCert, SaddleError> {
-        let ratio_sq_lo = (mode.mu_lo / self.base_mode.mu_hi).next_down().max(0.0);
-        let ratio_sq_hi = div_up(mode.mu_hi, self.base_mode.mu_lo);
-        let ratio_lo = ratio_sq_lo.sqrt().next_down().max(0.0);
-        let ratio_hi = ratio_sq_hi.sqrt().next_up();
+        let ratio_lo = sqrt_down(div_down(mode.mu_lo, self.base_mode.mu_hi));
+        let ratio_hi = sqrt_up(div_up(mode.mu_hi, self.base_mode.mu_lo));
         let ratio_center = (mode.mu_center / self.base_mode.mu_center).sqrt();
 
-        let (ml0, _) = log_interval_pos(mode.mu_lo)?;
-        let (_, mh1) = log_interval_pos(mode.mu_hi)?;
-        let log_nu_sq_lo =
-            ((self.min_cert.log_abs_det_lo - self.sad_cert.log_abs_det_hi).next_down() + ml0)
-                .next_down();
-        let log_nu_sq_hi =
-            ((self.min_cert.log_abs_det_hi - self.sad_cert.log_abs_det_lo).next_up() + mh1)
-                .next_up();
-
-        let (norm_lo, norm_hi) = exp_interval(
-            (0.5 * log_nu_sq_lo).next_down(),
-            (0.5 * log_nu_sq_hi).next_up(),
-        )?;
-        let conv = angular_scale_rad_s() / (2.0 * PI);
-        let conv_lo = conv.next_down();
-        let conv_hi = conv.next_up();
-        let prefactor_hz_lo = (norm_lo * conv_lo).next_down().max(0.0);
-        let prefactor_hz_hi = mul_up(norm_hi, conv_hi);
+        let log_det = |c: &LiftedLogDetCert| Interval {
+            lo: c.log_abs_det_lo,
+            hi: c.log_abs_det_hi,
+        };
+        let log_nu_sq = log_det(&self.min_cert) - log_det(&self.sad_cert)
+            + Interval::new(mode.mu_lo, mode.mu_hi).ln();
+        let prefactor = (Interval::point(0.5) * log_nu_sq).exp() * frequency_scale_hz_interval();
+        if !log_nu_sq.is_finite() || !prefactor.is_finite() || prefactor.lo > prefactor.hi {
+            return Err(SaddleError::NonFinite("isotope prefactor"));
+        }
 
         Ok(IsotopeSubstitutionCert {
             atom,
@@ -1410,10 +1270,10 @@ impl CertifiedIsotopeProfile {
             ratio_lo,
             ratio_hi,
             ratio_center,
-            log_nu_sq_lo,
-            log_nu_sq_hi,
-            prefactor_hz_lo,
-            prefactor_hz_hi,
+            log_nu_sq_lo: log_nu_sq.lo,
+            log_nu_sq_hi: log_nu_sq.hi,
+            prefactor_hz_lo: prefactor.lo,
+            prefactor_hz_hi: prefactor.hi,
             iterations,
             used_fallback,
         })
