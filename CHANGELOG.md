@@ -7,6 +7,13 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 <!-- towncrier release notes start -->
 
+## [3.7.1] - 2026-12-30
+
+### Fixed
+
+- Replace indexed loops in `isotope_profile` with slice iterators so Clippy passes on Rust 1.89, and document the `isotope_profile` module and its public items in `docs/orgmode/reference.org`.
+
+
 ## [3.7.0] - 2026-12-30
 
 ### Added
