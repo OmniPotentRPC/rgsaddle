@@ -1439,6 +1439,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn exact_unit_determinant_and_mode_keep_zero_width() {
+        let (negative, lo, hi) = diagonal_ledger(&[1.0, 0.0, 0.0, -1.0], &[0.0; 4], 2).unwrap();
+        assert_eq!(negative, 1);
+        assert_eq!((lo, hi), (0.0, 0.0));
+        let mode = NegativeModeCert {
+            mu_lo: 2.0,
+            mu_hi: 2.0,
+            mu_center: 2.0,
+        };
+        assert_eq!(mode.relative_width(), 0.0);
+    }
+
     fn synthetic_min_and_sad() -> (Array2<f64>, Array2<f64>) {
         let mut k_min = Array2::zeros((6, 6));
         let mut k_sad = Array2::zeros((6, 6));
