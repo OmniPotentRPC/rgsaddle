@@ -16,7 +16,7 @@ readcon-db = ["rgsaddle/readcon-db"]
 
 [dependencies]
 rgsaddle = { path = "../.." }
-linkcell = { version = "0.8.9", default-features = false }
+linkcell = { version = "0.9.0", default-features = false }
 minimage = { version = "0.3.6", default-features = false }
 rgmin = "2"
 # Match the potential interface that rgsaddle exposes with pafi-repro.
