@@ -1,0 +1,1 @@
+The Rust reference follows a three-atom isotope substitution from two anchored Hessians to a frequency ratio and an absolute prefactor.

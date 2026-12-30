@@ -104,6 +104,47 @@ That bound applies from the first step of a Cartesian trust-region search with i
 The search's radius =delta * n_free= must start at 1 or less.
 The ceiling is on by default, and =SellaSaddleSession::set_small_system_atom_ceiling= sets it on a live session.
 
+** Change one isotope at a time
+
+The Rust module =isotope_profile= holds the energy surface fixed.
+Start with a minimum and an index-one saddle whose only zero modes are
+the three translations. Use the same atom order and the same final atom
+as the translation anchor at both points.
+
+For three atoms A, B and C, order the coordinates as
+\((A_x,A_y,A_z,B_x,B_y,B_z,C_x,C_y,C_z)\).
+Delete the last three rows and columns from each unweighted Cartesian
+Hessian in eV per square angstrom. This gives two symmetric 6 by 6
+matrices. Keep all nine masses in atomic mass units.
+For three atoms of mass 63 the mass input is =[63.0; 9]=.
+
+Pass views of the two matrices, the mass slice and the mass ratio hint
+=65.0 / 63.0= to =CertifiedIsotopeProfile::new=.
+The hint sets the shift for inverse iteration.
+Calling =evaluate_single_atom_substitution(1, 65.0, 1e-10)= replaces
+the three masses of B. The tolerance bounds the relative width of the
+negative eigenvalue interval.
+=evaluate_all_single_atom_substitutions= returns one independent result
+per site, including the anchor.
+Each =IsotopeSubstitutionCert= gives the frequency ratio to the original
+system and the absolute Vineyard prefactor in Hz.
+The interval covers arithmetic on the supplied model.
+Uncertainty in the Hessians and the choice of saddle require separate checks.
+
+The minimum and saddle share the same mass factor.
+If the negative generalized eigenvalue is \(-\mu\), the prefactor ratio
+is \(\sqrt{\mu_{\rm new}/\mu_{\rm base}}\).
+The profile reuses the determinant calculation across substitutions.
+=certify_lifted_logdet= returns a =LiftedLogDetCert= with the inertia
+and bounds on the log absolute determinant.
+=anchored_model_hessian= forms a rounded matrix for choosing a trial mode.
+=certify_negative_mode= checks the mode against the anchored model.
+For a stored action, =anchored_action_bound= takes the principal matrix,
+its entrywise absolute value and the full trial vector.
+Pass its value and error arrays to =certify_negative_mode_from_action=.
+Both mode routines return a =NegativeModeCert= and require an independent
+check that the saddle has exactly one negative mode.
+
 ** Public Rust module index
 Every public module exported by =src/lib.rs=, with its public types, free functions, and constants.
 
@@ -137,6 +178,7 @@ Every public module exported by =src/lib.rs=, with its public types, free functi
 | =internal= | Types: =CartAxis=, =Displacement=, =InternalSlot=, =Rotation=, =Translation=. Functions: =pack_cart=, =seam_nrm2= |
 | =io= | Types: =ConImage=, =ConSpecies=, =MolecularFrame=. Functions: =frame_from_con=, =frame_from_con_nth=, =frames_from_con=, =store_band=, =write_band=, =write_restart= |
 | =irc= | Types: =IrcConfig=, =IrcDirection=, =IrcKind=, =IrcReport=, =IrcSession=. Functions: =launch_shift= |
+| =isotope_profile= | =CertifiedIsotopeProfile=, =IsotopeSubstitutionCert=, =LiftedLogDetCert=, =NegativeModeCert=, =anchored_action_bound=, =anchored_model_hessian=, =certify_lifted_logdet=, =certify_negative_mode=, =certify_negative_mode_from_action= |
 | =json= | The JSON reader of the strain-response, LAMMPS thermostat and rgflux defect-pair records. Types: =Json=. Functions: =obj_get=, =parse_json=, =required_f64=, =required_matrix=, =required_str= |
 | =kabsch= | Functions: =kabsch_f=, =kabsch_rmsd=, =kabsch_rotation=. Constants: =QUATERNION_TIE= |
 | =kappa= | Types: =KappaDimerConfig=, =KappaDimerForce=. Functions: =kappa_dimer_force= |
