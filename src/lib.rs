@@ -79,6 +79,7 @@ pub mod error;
 pub mod geodesic;
 pub mod idpp;
 pub mod indexk;
+pub mod isotope_profile;
 pub mod json;
 #[cfg(feature = "lammps")]
 pub mod lammps;
@@ -173,6 +174,11 @@ pub use idpp::{
 pub use indexk::{
     BlockEigenKind, HessianProduct, IndexKConfig, IndexKReport, IndexKSession, WithHessian,
     indexk_step, reflect_force, translated_force,
+};
+pub use isotope_profile::{
+    CertifiedIsotopeProfile, IsotopeSubstitutionCert, LiftedLogDetCert, NegativeModeCert,
+    anchored_action_bound, anchored_model_hessian, certify_lifted_logdet, certify_negative_mode,
+    certify_negative_mode_from_action,
 };
 #[cfg(feature = "lammps")]
 pub use lammps::{

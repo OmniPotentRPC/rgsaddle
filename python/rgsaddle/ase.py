@@ -1737,7 +1737,7 @@ def _effective_force(forces: Float64, mode: Float64, curvature: float) -> Float6
     tau = tau / norm
     parallel = float(np.dot(flat, tau))
     if curvature < 0.0:
-        eff = flat - 2.0 * parallel * tau
+        eff: Float64 = flat - 2.0 * parallel * tau
     else:
         eff = -parallel * tau
     return eff.reshape(forces.shape)

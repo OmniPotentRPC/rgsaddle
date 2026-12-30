@@ -894,3 +894,79 @@ fn finite_difference_and_block_lanczos_agree_on_rotated_hessians() {
     .unwrap_err();
     assert!(lanczos_error.to_string().contains("found 2 negative mode"));
 }
+
+/// Six atoms on a ring with springs between them and to a surface. At the
+/// saddle its breathing mode has a negative curvature.
+fn breathing_ring() -> (Array2<f64>, Array2<f64>) {
+    let angle = |i: usize| std::f64::consts::TAU * i as f64 / 6.0;
+    let mut min = Array2::eye(18) * 0.05;
+    for i in 0..6 {
+        for j in 0..i {
+            let spring = [1.0, 0.3, 0.1][(i - j).min(6 - (i - j)) - 1];
+            let line = [
+                angle(i).cos() - angle(j).cos(),
+                angle(i).sin() - angle(j).sin(),
+            ];
+            let length2 = line[0] * line[0] + line[1] * line[1];
+            for a in 0..2 {
+                for b in 0..2 {
+                    let v = spring * line[a] * line[b] / length2;
+                    min[(3 * i + a, 3 * i + b)] += v;
+                    min[(3 * j + a, 3 * j + b)] += v;
+                    min[(3 * i + a, 3 * j + b)] -= v;
+                    min[(3 * j + a, 3 * i + b)] -= v;
+                }
+            }
+        }
+    }
+    let out = Array1::from_shape_fn(18, |c| {
+        [angle(c / 3).cos(), angle(c / 3).sin(), 0.0][c % 3] / 6f64.sqrt()
+    });
+    let change = -0.2 - out.dot(&min.dot(&out));
+    let sad = Array2::from_shape_fn((18, 18), |(i, j)| min[(i, j)] + change * out[i] * out[j]);
+    (min, sad)
+}
+
+struct FullMatrix(Array2<f64>);
+
+impl rgsaddle::HessianAction for FullMatrix {
+    fn dim(&self) -> usize {
+        self.0.nrows()
+    }
+
+    fn apply(&mut self, x: ArrayView1<f64>) -> Result<Array1<f64>, SaddleError> {
+        Ok(self.0.dot(&x))
+    }
+}
+
+#[test]
+fn a_rate_needs_a_finished_search_for_the_unstable_mode() {
+    use rgsaddle::strain_rate::vineyard_prefactor_slq;
+    let (min, sad) = breathing_ring();
+    for start in 0..60 {
+        let rate = |limit| {
+            vineyard_prefactor_slq(
+                &mut FullMatrix(min.clone()),
+                FullMatrix(sad.clone()),
+                8,
+                18,
+                start,
+                limit,
+                1e-10,
+                1e-6,
+            )
+        };
+        let report = rate(18).unwrap();
+        assert!((report.unstable_eigenvalue + 0.2).abs() < 1e-10);
+        let error = rate(10).unwrap_err().to_string();
+        for part in [
+            "not certain",
+            "after 10 Hessian products",
+            "limit `saddle_mode_iters` 10",
+            "error reached",
+            "tolerance `saddle_mode_tol` 1.0e-10",
+        ] {
+            assert!(error.contains(part), "start {start}: {error}");
+        }
+    }
+}
