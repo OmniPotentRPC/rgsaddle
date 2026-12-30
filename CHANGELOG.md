@@ -7,6 +7,39 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 <!-- towncrier release notes start -->
 
+## [3.7.0] - 2026-12-30
+
+### Added
+
+- Added certified rank-one lift and shifted-inverse isotope profile bounds in `isotope_profile`.
+
+### Documentation
+
+- The manual lists each section once in the header.
+  On a tablet, the search field and the project menu fit without sideways scrolling.
+
+### Changed
+
+- Depend on `rgsafemath-core` 0.20 and delegate outward rounding in `isotope_profile` to `rgsafemath_core::outward`.
+
+### Fixed
+
+- Sella minimum and saddle searches no longer depend on a slight turn of the molecule out of the coordinate frame.
+  `SellaGeom::ufree` could make a free direction out of rounding, and that direction could be a turn or a shift of the whole molecule.
+  A minimum search then turned the molecule, took more steps, or did not finish.
+- `SparseHessian::lowest_eigenpairs` returns the lowest eigenpairs for more than 32 atoms.
+  Since 0.3.0 it could return others there without an error, also for `k = 1`, so a saddle could look like a minimum.
+  It now checks its answer with a second search and returns an error when the search remains uncertain.
+  Any `k` up to the coordinate count succeeds (47 and above panicked before); larger `k` returns an error.
+  `soft_mode_then_full_directions` therefore works for more than 32 atoms.
+- `lanczos_lowest_modes` returns the lowest modes, and modes that are orthogonal to each other.
+  From 3.4.0 to 3.6.0 it could return a higher curvature as the lowest, or the same mode twice, without an error.
+  `vineyard_prefactor_slq` took the unstable mode from it, so its rates in those releases can be wrong without an error, also with a `saddle_mode_iters` as large as the number of coordinates.
+  It now returns an error when `saddle_mode_iters` is too small to be sure of the unstable mode, also for calls whose rate happened to be right.
+  A `saddle_mode_iters` of at least the number of coordinates is always enough up to 2048 coordinates.
+  `vineyard_prefactor_lanczos` asks for every mode, and its rates were right in every check.
+
+
 ## [3.6.0] - 2026-12-28
 
 ### Added
