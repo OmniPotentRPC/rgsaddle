@@ -1,6 +1,7 @@
 //! Launch a pair of IRC branches from a measured first-order saddle.
 
 use ndarray::{Array1, ArrayView1, ArrayView2};
+use rgsafemath_core::outward::div_down;
 use rgsafemath_core::{blue_norm2, repro_dot};
 
 use crate::error::SaddleError;
@@ -15,9 +16,10 @@ use crate::mass_metric::{MassMetric, MetricCovector, MetricTangent};
 ///
 /// In the unstable coordinate, the greater of the two predicted kick energies
 /// relative to the origin is `|f| dx + lambda dx^2 / 2`. It is positive exactly
-/// when `|f / lambda| > dx / 2`. In that case use the full vibrational Newton
-/// step if it fits inside one kick. Return `None` otherwise. The caller must
-/// measure the shifted geometry and recheck its force and index before launch.
+/// when `|f / lambda| > dx / 2`. Consider a correction only if the unstable
+/// displacement fits inside one kick. Limit the full vibrational Newton step
+/// to that radius and require both predicted kicks to descend. The caller
+/// must measure the new geometry and recheck its force and index before launch.
 ///
 /// # Errors
 ///
@@ -87,8 +89,18 @@ pub fn launch_shift(
     if !q.iter().all(|v| v.is_finite()) {
         return Err(SaddleError::NonFinite("IRC launch correction"));
     }
-    if blue_norm2(&q) > dx {
-        return Ok(None);
+    let length = blue_norm2(&q);
+    if length > dx {
+        // Preserve the Newton direction. At the shifted point the unstable
+        // force divided by its curvature is first - q[0]. Both harmonic
+        // kicks descend strictly only below half a kick in magnitude.
+        let scale = div_down(dx, length.next_up());
+        for v in &mut q {
+            *v *= scale;
+        }
+        if (first - q[0]).abs() >= 0.5 * dx || blue_norm2(&q) > dx {
+            return Ok(None);
+        }
     }
     let mut column = vec![0.0; n];
     let delta = Array1::from_shape_fn(cols, |j| {

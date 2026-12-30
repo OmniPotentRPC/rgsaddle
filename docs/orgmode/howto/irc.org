@@ -32,15 +32,20 @@ has nine mass-weighted components in that same order. Use one mode per
 row and put the negative curvature and its mode first. Exclude the three
 translations and three rotations.
 
-The function returns a Cartesian correction when a kick would rise
-and the full vibrational Newton step fits within one kick. With
-~dx = 0.1~, ~k = -0.5~ and ~f = -0.03~, the unstable component of that
-step is ~0.06~ in mass-weighted coordinates. A perpendicular component
-of ~0.09~ would take the total length past ~0.1~, so the function would
-return ~None~.
+Let ~q~ be the Newton step in mode coordinates. The first component is
+~q[0] = f/k~. The function considers a shift when ~dx/2 < abs(q[0]) <= dx~.
+If the full step is longer than ~dx~, it scales all components together
+to the radius. Both kicks must then point downhill in the quadratic model.
+
+For ~dx = 0.1~, ~k = -0.5~ and ~f = -0.03~, the first component is
+~0.06~. A perpendicular component of ~0.09~ gives a length of about
+~0.1082~. The scaled first component is about ~0.0555~, leaving ~0.0045~
+along the unstable mode. This is below ~dx/2 = 0.05~. A residual at or
+above ~0.05~ gives no shift.
 
 Keep the input saddle. Measure the force and index again at a displaced
-origin before starting either branch. Record these evaluations along with
+origin. Require a lower force and exactly one negative mode before starting
+either branch. Record these evaluations along with
 the new coordinates. Start both branches at the same verified point.
 
 * Collect every accepted point

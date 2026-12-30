@@ -365,9 +365,11 @@ mode rows of nine components each. Fortran stores each row in a column of
 
 For projected force =f=, negative curvature =k= and kick length =dx=,
 the larger predicted energy change is =abs(f) dx + k dx^2 / 2=.
-When it is positive, the function returns the full vibrational Newton
-shift if its mass-weighted length fits within =dx=. Otherwise the shift
-is zero. Add a nonzero Cartesian shift once to the common origin, measure
+For a positive change and =abs(f / k) <= dx= the function scales the
+vibrational Newton vector =q= by =s = min(1, dx / norm(q))=. It returns
+the Cartesian shift only when the residual =abs(q[0] - s q[0])= is
+strictly below =dx / 2=. Otherwise the shift is zero.
+Add a nonzero Cartesian shift once to the common origin, measure
 the new force and Hessian and verify the index before tracing either
 branch. Count those measurements in the cost of the path.
 
