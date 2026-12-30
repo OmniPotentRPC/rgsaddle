@@ -1123,4 +1123,13 @@ _Static_assert(_Generic(&rgsaddle_sella_saddle_set_hvp,
                         abi86_signature_rgsaddle_sella_saddle_set_hvp: 1, default: 0),
                "rgsaddle_sella_saddle_set_hvp signature");
 
+typedef rgsaddle_status_t (*abi86_signature_rgsaddle_saddle_index_with_modes)(
+    const rgsaddle_saddle_check_t *, int64_t, const double *, const double *,
+    const double *, const uint8_t *, rgsaddle_surface_fn, void *,
+    rgsaddle_minmode_hvp_fn, void *, rgsaddle_saddle_index_t *, double *,
+    int64_t, double *, int64_t);
+_Static_assert(_Generic(&rgsaddle_saddle_index_with_modes,
+                        abi86_signature_rgsaddle_saddle_index_with_modes: 1, default: 0),
+               "rgsaddle_saddle_index_with_modes signature");
+
 #endif

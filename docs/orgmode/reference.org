@@ -329,6 +329,10 @@ without extra surface evaluations).
 (with =InternalPes::update_kind= and =InternalPes::install_hessian=) map a
 Cartesian mode and curvature through the real-atom Wilson Jacobian into an
 internals session.
+=rgsaddle_saddle_index_with_modes= extends =rgsaddle_saddle_index= to return
+row-major unit Ritz mode vectors in ascending curvature order and to accept
+an optional analytic =rgsaddle_minmode_hvp_fn= callback (allowing a null
+surface callback when both gradient and Hessian vector product are supplied).
 The Rust function =irc::launch_shift= and its C binding from minor 85,
 =rgsaddle_irc_launch_shift=, check whether a residual force
 can make the first step of one branch go uphill. For three atoms, pass three

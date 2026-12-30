@@ -3387,6 +3387,25 @@ rgsaddle_status_t rgsaddle_sella_saddle_set_hvp(RgsaddleSellaSaddle *session,
                                                 rgsaddle_minmode_hvp_fn hvp,
                                                 void *user, int64_t n_dof);
 
+/**
+ * Certify one point with optional Ritz mode vectors and an optional analytic
+ * Cartesian Hessian vector product, ABI minor 86. Extends
+ * rgsaddle_saddle_index with hvp and hvp_user (NULL for finite differences on
+ * surface) and modes / mode_capacity (row-major unit Ritz vectors of length
+ * 3 * n_atoms in ascending curvature order; mode_capacity 0 skips writing
+ * modes). When both hvp and gradient are non-NULL, surface may be NULL and
+ * zero gradient evaluations are performed. Returns RGSADDLE_SHAPE for a
+ * negative mode_capacity or a NULL modes with positive mode_capacity, and
+ * RGSADDLE_NULL_SURFACE when surface is NULL without both hvp and gradient.
+ */
+rgsaddle_status_t rgsaddle_saddle_index_with_modes(
+    const rgsaddle_saddle_check_t *check, int64_t n_atoms,
+    const double *position, const double *gradient, const double *mode,
+    const uint8_t *fixed, rgsaddle_surface_fn surface, void *user,
+    rgsaddle_minmode_hvp_fn hvp, void *hvp_user, rgsaddle_saddle_index_t *out,
+    double *curvatures, int64_t capacity, double *modes,
+    int64_t mode_capacity);
+
 #ifdef __cplusplus
 }
 #endif

@@ -349,8 +349,99 @@ static int check_point(void) {
   return 0;
 }
 
+static int wells_hvp(void *user, int64_t n_dof, const double *position,
+                     const double *vector, double *action) {
+  if (n_dof != DOF) {
+    return RGSADDLE_SHAPE;
+  }
+  if (user) {
+    *(int *)user += 1;
+  }
+  const double a = position[0], b = position[1];
+  action[0] = (3.0 * a * a - 1.0) * vector[0];
+  action[1] = (3.0 * b * b - 0.5) * vector[1];
+  action[2] = vector[2];
+  return RGSADDLE_OK;
+}
+
+static int check_point_with_modes(void) {
+  rgsaddle_saddle_check_t check;
+  if (rgsaddle_saddle_check_default(&check) != RGSADDLE_OK) {
+    return 1;
+  }
+  const double top[DOF] = {0.0, 0.0, 0.0};
+  const double zero_grad[DOF] = {0.0, 0.0, 0.0};
+  double curvatures[4];
+  double modes[4 * DOF];
+  rgsaddle_saddle_index_t index;
+
+  /* Analytic HVP + supplied gradient: NULL surface, zero gradient evals. */
+  int hvp_calls = 0;
+  rgsaddle_status_t st = rgsaddle_saddle_index_with_modes(
+      &check, 1, top, zero_grad, NULL, NULL, NULL, NULL, wells_hvp, &hvp_calls,
+      &index, curvatures, 4, modes, 4);
+  if (st != RGSADDLE_OK || !index.certified || index.index != 2 ||
+      !index.converged || index.n_curvatures != 3 || index.evaluations != 0 ||
+      hvp_calls < 1 || fabs(curvatures[0] + 1.0) > 1e-6 ||
+      fabs(curvatures[1] + 0.5) > 1e-6 || fabs(curvatures[2] - 1.0) > 1e-6) {
+    fprintf(stderr, "hvp_only: index %d evals %lld hvps %d curvs %g %g %g\n",
+            index.index, (long long)index.evaluations, hvp_calls, curvatures[0],
+            curvatures[1], curvatures[2]);
+    return fail("saddle_index_with_modes analytic HVP only", st);
+  }
+  /* Mode 0 aligns with x, mode 1 aligns with y, mode 2 aligns with z. */
+  if (fabs(fabs(modes[0]) - 1.0) > 1e-6 || fabs(modes[1]) > 1e-6 ||
+      fabs(modes[2]) > 1e-6 || fabs(modes[3]) > 1e-6 ||
+      fabs(fabs(modes[4]) - 1.0) > 1e-6 || fabs(modes[5]) > 1e-6 ||
+      fabs(modes[6]) > 1e-6 || fabs(modes[7]) > 1e-6 ||
+      fabs(fabs(modes[8]) - 1.0) > 1e-6) {
+    fprintf(stderr, "unexpected Ritz modes\n");
+    return 1;
+  }
+
+  /* Analytic HVP + surface without gradient: one gradient eval + analytic HVP. */
+  hvp_calls = 0;
+  st = rgsaddle_saddle_index_with_modes(
+      &check, 1, top, NULL, NULL, NULL, surface, NULL, wells_hvp, &hvp_calls,
+      &index, curvatures, 4, modes, 2);
+  if (st != RGSADDLE_OK || index.index != 2 || index.evaluations != 1 ||
+      hvp_calls < 1 || fabs(fabs(modes[0]) - 1.0) > 1e-6 ||
+      fabs(fabs(modes[4]) - 1.0) > 1e-6) {
+    fprintf(stderr, "hvp_with_surface: index %d evals %lld hvps %d\n",
+            index.index, (long long)index.evaluations, hvp_calls);
+    return fail("saddle_index_with_modes analytic HVP with surface", st);
+  }
+
+  /* Finite-difference fallback still returns modes. */
+  st = rgsaddle_saddle_index_with_modes(
+      &check, 1, top, NULL, NULL, NULL, surface, NULL, NULL, NULL, &index,
+      curvatures, 4, modes, 2);
+  if (st != RGSADDLE_OK || index.index != 2 || index.evaluations <= 1 ||
+      fabs(fabs(modes[0]) - 1.0) > 1e-2 || fabs(fabs(modes[4]) - 1.0) > 1e-2) {
+    return fail("saddle_index_with_modes finite difference", st);
+  }
+
+  /* Argument validation. */
+  if (rgsaddle_saddle_index_with_modes(&check, 1, top, zero_grad, NULL, NULL,
+                                       NULL, NULL, NULL, NULL, &index, NULL, 0,
+                                       NULL, 0) != RGSADDLE_NULL_SURFACE ||
+      rgsaddle_saddle_index_with_modes(&check, 1, top, NULL, NULL, NULL, NULL,
+                                       NULL, wells_hvp, NULL, &index, NULL, 0,
+                                       NULL, 0) != RGSADDLE_NULL_SURFACE ||
+      rgsaddle_saddle_index_with_modes(&check, 1, top, zero_grad, NULL, NULL,
+                                       NULL, NULL, wells_hvp, NULL, &index,
+                                       NULL, 0, NULL, 1) != RGSADDLE_SHAPE ||
+      rgsaddle_saddle_index_with_modes(&check, 1, top, zero_grad, NULL, NULL,
+                                       NULL, NULL, wells_hvp, NULL, &index,
+                                       NULL, 0, modes, -1) != RGSADDLE_SHAPE) {
+    return fail("saddle_index_with_modes argument checks", RGSADDLE_SHAPE);
+  }
+  return 0;
+}
+
 int main(void) {
-  if (check_point() != 0 || check_minmode() != 0 || check_band() != 0) {
+  if (check_point() != 0 || check_point_with_modes() != 0 ||
+      check_minmode() != 0 || check_band() != 0) {
     return 1;
   }
   printf("RGSADDLE_SADDLE_INDEX_ABI_OK\n");
