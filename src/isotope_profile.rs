@@ -777,10 +777,35 @@ pub fn anchored_model_hessian(k_principal: ArrayView2<f64>) -> Result<Array2<f64
 /// Compute `h = H x` and an outward componentwise error bound `he` for the
 /// exact represented translation-anchored model `H = L K L^T`.
 ///
-/// `k_abs` must hold entrywise `|k_principal|`.
+/// `k_abs` must hold entrywise `|k_principal|`. A stale or non-finite
+/// magnitude matrix cannot certify the action.
 pub fn anchored_action_bound(
     k_principal: ArrayView2<f64>,
     k_abs: ArrayView2<f64>,
+    x: ArrayView1<f64>,
+) -> Result<(Array1<f64>, Array1<f64>), SaddleError> {
+    if k_abs.dim() != k_principal.dim() {
+        return Err(SaddleError::Shape(format!(
+            "k_abs shape {:?} does not match K shape {:?}",
+            k_abs.dim(),
+            k_principal.dim()
+        )));
+    }
+    for (&entry, &magnitude) in k_principal.iter().zip(k_abs.iter()) {
+        if !entry.is_finite() || !magnitude.is_finite() {
+            return Err(SaddleError::NonFinite("anchored Hessian"));
+        }
+        if magnitude != entry.abs() {
+            return Err(SaddleError::Invalid(
+                "k_abs must equal the entrywise absolute value of K".into(),
+            ));
+        }
+    }
+    anchored_action(k_principal, x)
+}
+
+fn anchored_action(
+    k_principal: ArrayView2<f64>,
     x: ArrayView1<f64>,
 ) -> Result<(Array1<f64>, Array1<f64>), SaddleError> {
     check_gradual_underflow()?;
@@ -788,12 +813,6 @@ pub fn anchored_action_bound(
     if r == 0 || r != ncols || r % 3 != 0 {
         return Err(SaddleError::Shape(format!(
             "anchored_action_bound requires square K with order divisible by 3, got ({r}, {ncols})"
-        )));
-    }
-    if k_abs.dim() != (r, r) {
-        return Err(SaddleError::Shape(format!(
-            "k_abs shape {:?} does not match K shape ({r}, {r})",
-            k_abs.dim()
         )));
     }
     let n = r + 3;
@@ -834,7 +853,7 @@ pub fn anchored_action_bound(
         let mut ep = 0.0_f64;
         for j in 0..r {
             let kij = k_principal[(i, j)];
-            let kaij = k_abs[(i, j)];
+            let kaij = kij.abs();
             s += kij * z[j];
             ap += kaij * az[j];
             ep += kaij * ez[j];
@@ -998,8 +1017,7 @@ pub fn certify_negative_mode(
     dof_masses: &[f64],
     x: ArrayView1<f64>,
 ) -> Result<NegativeModeCert, SaddleError> {
-    let k_abs = k_principal.mapv(f64::abs);
-    let (h, he) = anchored_action_bound(k_principal, k_abs.view(), x)?;
+    let (h, he) = anchored_action(k_principal, x)?;
     certify_negative_mode_from_action(dof_masses, x, h.view(), he.view())
 }
 
@@ -1033,7 +1051,6 @@ fn propose_lowest_generalized_mode(
 #[derive(Clone, Debug)]
 pub struct CertifiedIsotopeProfile {
     k_sad: Array2<f64>,
-    k_sad_abs: Array2<f64>,
     h_sad: Array2<f64>,
     base_masses: Vec<f64>,
     min_cert: LiftedLogDetCert,
@@ -1145,8 +1162,7 @@ impl CertifiedIsotopeProfile {
         })?;
 
         let k_sad_owned = k_sad.to_owned();
-        let k_sad_abs = k_sad.mapv(f64::abs);
-        let (hx0, hx0_err) = anchored_action_bound(k_sad, k_sad_abs.view(), x0.view())?;
+        let (hx0, hx0_err) = anchored_action(k_sad, x0.view())?;
         let base_mode = certify_negative_mode_from_action(
             base_dof_masses,
             x0.view(),
@@ -1170,7 +1186,6 @@ impl CertifiedIsotopeProfile {
 
         Ok(Self {
             k_sad: k_sad_owned,
-            k_sad_abs,
             h_sad,
             base_masses: base_dof_masses.to_vec(),
             min_cert,
@@ -1316,7 +1331,7 @@ impl CertifiedIsotopeProfile {
                 x /= max_abs;
                 iterations = it;
                 if let Ok((h, he)) =
-                    anchored_action_bound(self.k_sad.view(), self.k_sad_abs.view(), x.view())
+                    anchored_action(self.k_sad.view(), x.view())
                     && let Ok(cert) =
                         certify_negative_mode_from_action(&masses, x.view(), h.view(), he.view())
                     && (cert.mu_hi - cert.mu_lo).next_up() <= (rel_tol * cert.mu_lo).next_down()
@@ -1332,8 +1347,7 @@ impl CertifiedIsotopeProfile {
         }
 
         let (x_fb, _) = propose_lowest_generalized_mode(self.h_sad.view(), &masses)?;
-        let (h_fb, he_fb) =
-            anchored_action_bound(self.k_sad.view(), self.k_sad_abs.view(), x_fb.view())?;
+        let (h_fb, he_fb) = anchored_action(self.k_sad.view(), x_fb.view())?;
         let cert =
             certify_negative_mode_from_action(&masses, x_fb.view(), h_fb.view(), he_fb.view())?;
         if (cert.mu_hi - cert.mu_lo).next_up() > (rel_tol * cert.mu_lo).next_down() {
