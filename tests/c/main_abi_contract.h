@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 _Static_assert(RGSADDLE_ABI_MAJOR == 2u, "main ABI major");
-#define RGSADDLE_EXPECTED_ABI_MINOR 85u
+#define RGSADDLE_EXPECTED_ABI_MINOR 86u
 _Static_assert(RGSADDLE_ABI_MINOR == RGSADDLE_EXPECTED_ABI_MINOR, "ABI minor");
 _Static_assert(RGSADDLE_BAND_NO_MIN_MODE == (1ull << 3), "band flag bit 3");
 _Static_assert(RGSADDLE_BAND_SPLINE_REPARAM == (1ull << 4), "band flag bit 4");
@@ -1073,5 +1073,63 @@ typedef rgsaddle_status_t (*abi85_signature_rgsaddle_irc_launch_shift)(
 _Static_assert(_Generic(&rgsaddle_irc_launch_shift,
                         abi85_signature_rgsaddle_irc_launch_shift: 1, default: 0),
                "rgsaddle_irc_launch_shift signature");
+
+_Static_assert(sizeof(rgsaddle_topology_config_t) == 96, "topology config size");
+_Static_assert(_Alignof(rgsaddle_topology_config_t) == 8, "topology config alignment");
+#define ABI86_TOPOLOGY_CONFIG_FIELD(field, offset, type)                         \
+  _Static_assert(offsetof(rgsaddle_topology_config_t, field) == (offset),        \
+                 "rgsaddle_topology_config_t." #field " offset");                \
+  _Static_assert(_Generic(((rgsaddle_topology_config_t *)0)->field, type: 1,     \
+                          default: 0),                                           \
+                 "rgsaddle_topology_config_t." #field " type")
+ABI86_TOPOLOGY_CONFIG_FIELD(version, 0, rgsaddle_version_t);
+ABI86_TOPOLOGY_CONFIG_FIELD(flags, 8, uint64_t);
+ABI86_TOPOLOGY_CONFIG_FIELD(bond_scale, 16, double);
+ABI86_TOPOLOGY_CONFIG_FIELD(weld_growth, 24, double);
+ABI86_TOPOLOGY_CONFIG_FIELD(linear_tol, 32, double);
+ABI86_TOPOLOGY_CONFIG_FIELD(planar_tol, 40, double);
+ABI86_TOPOLOGY_CONFIG_FIELD(dummy_distance, 48, double);
+ABI86_TOPOLOGY_CONFIG_FIELD(sv_tol, 56, double);
+ABI86_TOPOLOGY_CONFIG_FIELD(back_transform_tol, 64, double);
+ABI86_TOPOLOGY_CONFIG_FIELD(max_weld_rounds, 72, int64_t);
+ABI86_TOPOLOGY_CONFIG_FIELD(back_transform_iterations, 80, int64_t);
+ABI86_TOPOLOGY_CONFIG_FIELD(require_complete, 88, int32_t);
+ABI86_TOPOLOGY_CONFIG_FIELD(reserved, 92, int32_t);
+#undef ABI86_TOPOLOGY_CONFIG_FIELD
+
+typedef rgsaddle_status_t (*abi86_signature_rgsaddle_topology_config_default)(
+    rgsaddle_topology_config_t *);
+_Static_assert(_Generic(&rgsaddle_topology_config_default,
+                        abi86_signature_rgsaddle_topology_config_default: 1, default: 0),
+               "rgsaddle_topology_config_default signature");
+
+typedef RgsaddleSellaMin *(*abi86_signature_rgsaddle_sella_min_create_auto_internal)(
+    const rgsaddle_sella_min_config_t *, int64_t, const double *, const double *,
+    const uint8_t *, const double *, const rgsaddle_topology_config_t *);
+_Static_assert(_Generic(&rgsaddle_sella_min_create_auto_internal,
+                        abi86_signature_rgsaddle_sella_min_create_auto_internal: 1, default: 0),
+               "rgsaddle_sella_min_create_auto_internal signature");
+
+typedef RgsaddleSellaSaddle *(*abi86_signature_rgsaddle_sella_saddle_create_auto_internal)(
+    const rgsaddle_sella_saddle_config_t *, int64_t, const double *, const double *,
+    const uint8_t *, const double *, const rgsaddle_topology_config_t *);
+_Static_assert(_Generic(&rgsaddle_sella_saddle_create_auto_internal,
+                        abi86_signature_rgsaddle_sella_saddle_create_auto_internal: 1, default: 0),
+               "rgsaddle_sella_saddle_create_auto_internal signature");
+
+typedef rgsaddle_status_t (*abi86_signature_rgsaddle_sella_saddle_set_hvp)(
+    RgsaddleSellaSaddle *, rgsaddle_minmode_hvp_fn, void *, int64_t);
+_Static_assert(_Generic(&rgsaddle_sella_saddle_set_hvp,
+                        abi86_signature_rgsaddle_sella_saddle_set_hvp: 1, default: 0),
+               "rgsaddle_sella_saddle_set_hvp signature");
+
+typedef rgsaddle_status_t (*abi86_signature_rgsaddle_saddle_index_with_modes)(
+    const rgsaddle_saddle_check_t *, int64_t, const double *, const double *,
+    const double *, const uint8_t *, rgsaddle_surface_fn, void *,
+    rgsaddle_minmode_hvp_fn, void *, rgsaddle_saddle_index_t *, double *,
+    int64_t, double *, int64_t);
+_Static_assert(_Generic(&rgsaddle_saddle_index_with_modes,
+                        abi86_signature_rgsaddle_saddle_index_with_modes: 1, default: 0),
+               "rgsaddle_saddle_index_with_modes signature");
 
 #endif

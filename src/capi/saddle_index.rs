@@ -1,7 +1,7 @@
 //! C entry points for the saddle-index certification (ABI minor 40).
 
 use super::*;
-use crate::saddle_index::{SaddleEscape, SaddleIndex, saddle_index};
+use crate::saddle_index::{SaddleEscape, SaddleIndex, saddle_index, saddle_index_certificate};
 
 #[repr(C)]
 /// The RgsaddleSaddleCheck.
@@ -353,6 +353,191 @@ pub unsafe extern "C" fn rgsaddle_saddle_index(
                 capacity,
             )
         },
+        Err(e) => status_of(&e),
+    }
+}
+
+struct HvpOnlySurface {
+    hvp: RgsaddleMinmodeHvpFn,
+    user: *mut c_void,
+}
+
+// SAFETY: the host owns the thread safety of its user pointer and callback.
+// Certification invokes the callback only on the thread that entered the call.
+unsafe impl Sync for HvpOnlySurface {}
+unsafe impl Send for HvpOnlySurface {}
+
+impl PointSurface for HvpOnlySurface {
+    fn eval(&self, _x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        Err(SaddleError::Invalid(
+            "surface callback is required when gradient or finite-difference actions are needed"
+                .into(),
+        ))
+    }
+
+    fn hessian_vector(
+        &self,
+        x: ArrayView1<f64>,
+        v: ArrayView1<f64>,
+    ) -> Result<Option<Array1<f64>>, SaddleError> {
+        if x.len() != v.len() {
+            return Err(SaddleError::Shape(
+                "saddle index Hessian product length was refused".into(),
+            ));
+        }
+        let pos = x.to_vec();
+        let dir = v.to_vec();
+        let mut action = vec![0.0; pos.len()];
+        let rc = (self.hvp)(
+            self.user,
+            pos.len() as i64,
+            pos.as_ptr(),
+            dir.as_ptr(),
+            action.as_mut_ptr(),
+        );
+        callback_status(rc, "saddle index Hessian product")?;
+        finite_action(&action, "saddle index Hessian product")?;
+        Ok(Some(Array1::from(action)))
+    }
+}
+
+/// Certify one point, returning optional Ritz mode vectors and accepting an
+/// optional analytic Hessian-vector product callback (ABI minor 86).
+///
+/// # Safety
+/// `position` and, when non-null, `gradient` and `mode` address `3 * n_atoms`
+/// doubles; `fixed` addresses `n_atoms` bytes when non-null; `check` is null
+/// or a live config; `out` is null or writable; `curvatures` addresses
+/// `capacity` doubles when `capacity` is positive; `modes` addresses
+/// `mode_capacity * 3 * n_atoms` doubles when `mode_capacity` is positive.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn rgsaddle_saddle_index_with_modes(
+    check: *const RgsaddleSaddleCheck,
+    n_atoms: i64,
+    position: *const f64,
+    gradient: *const f64,
+    mode: *const f64,
+    fixed: *const u8,
+    surface: Option<RgsaddleSurfaceFn>,
+    user: *mut c_void,
+    hvp: Option<RgsaddleMinmodeHvpFn>,
+    hvp_user: *mut c_void,
+    out: *mut RgsaddleSaddleIndex,
+    curvatures: *mut f64,
+    capacity: i64,
+    modes: *mut f64,
+    mode_capacity: i64,
+) -> i32 {
+    if out.is_null() {
+        return RGSADDLE_NULL_REPORT;
+    }
+    if capacity < 0
+        || (capacity > 0 && curvatures.is_null())
+        || mode_capacity < 0
+        || (mode_capacity > 0 && modes.is_null())
+    {
+        return RGSADDLE_SHAPE;
+    }
+    if position.is_null() || n_atoms < 1 {
+        return RGSADDLE_SHAPE;
+    }
+    if surface.is_none() && (hvp.is_none() || gradient.is_null()) {
+        return RGSADDLE_NULL_SURFACE;
+    }
+    let check = match unsafe { optional_check(check) } {
+        Ok(check) => check.unwrap_or_default(),
+        Err(rc) => return rc,
+    };
+    let Some(dof) = super::f64_len(&[3, n_atoms]) else {
+        return RGSADDLE_SHAPE;
+    };
+    let read = |p: *const f64| {
+        (!p.is_null()).then(|| Array1::from(unsafe { slice::from_raw_parts(p, dof) }.to_vec()))
+    };
+    let Some(x) = read(position) else {
+        return RGSADDLE_SHAPE;
+    };
+    let g = read(gradient);
+    let m = read(mode);
+    let mask = if fixed.is_null() {
+        Vec::new()
+    } else {
+        match unsafe { fixed_mask(fixed, n_atoms) } {
+            Some(mask) => mask,
+            None => return RGSADDLE_INVALID_PARAMETER,
+        }
+    };
+    let cert = match (surface, hvp) {
+        (Some(f), Some(h)) => {
+            let cs = CSurface::point(f, user, n_atoms);
+            let wrapped = PointHvp {
+                inner: &cs,
+                hvp: h,
+                user: hvp_user,
+            };
+            saddle_index_certificate(
+                &check,
+                &wrapped,
+                x.view(),
+                g.as_ref().map(|g| g.view()),
+                m.as_ref().map(|m| m.view()),
+                &mask,
+            )
+        }
+        (Some(f), None) => {
+            let cs = CSurface::point(f, user, n_atoms);
+            saddle_index_certificate(
+                &check,
+                &cs,
+                x.view(),
+                g.as_ref().map(|g| g.view()),
+                m.as_ref().map(|m| m.view()),
+                &mask,
+            )
+        }
+        (None, Some(h)) => {
+            let wrapped = HvpOnlySurface {
+                hvp: h,
+                user: hvp_user,
+            };
+            saddle_index_certificate(
+                &check,
+                &wrapped,
+                x.view(),
+                g.as_ref().map(|g| g.view()),
+                m.as_ref().map(|m| m.view()),
+                &mask,
+            )
+        }
+        (None, None) => return RGSADDLE_NULL_SURFACE,
+    };
+    match cert {
+        Ok(cert) => {
+            let rc = unsafe {
+                write_index(
+                    Some(&cert.index),
+                    cert.index.evaluations,
+                    0,
+                    out,
+                    curvatures,
+                    capacity,
+                )
+            };
+            if rc != RGSADDLE_OK {
+                return rc;
+            }
+            if mode_capacity > 0 {
+                let take = usize::try_from(mode_capacity)
+                    .unwrap_or(usize::MAX)
+                    .min(cert.vectors.len());
+                for (row, vec) in cert.vectors.iter().take(take).enumerate() {
+                    let dst = unsafe { modes.add(row * dof) };
+                    unsafe { write_doubles(dst, dof, vec.iter().copied()) };
+                }
+            }
+            RGSADDLE_OK
+        }
         Err(e) => status_of(&e),
     }
 }

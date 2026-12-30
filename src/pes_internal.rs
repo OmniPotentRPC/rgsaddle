@@ -12,7 +12,7 @@
 //! living cell. Band / IRC MIC is still [`crate::mic`]; the cell
 //! here is the PES wrapper Sella hangs on periodic systems.
 
-use ndarray::{Array1, ArrayView1, s};
+use ndarray::{Array1, Array2, ArrayView1, s};
 use rgmin::BfgsModel;
 use rgmin::vecops::axpy;
 
@@ -174,9 +174,124 @@ impl InternalPes {
         self.cart.set_update(update);
     }
 
+    /// The Hessian update applied by [`Self::kick`]; BFGS until changed.
+    pub fn update_kind(&self) -> HessUpdate {
+        self.update
+    }
+
     /// Internals BFGS model (Sella `InternalPES.H`).
     pub fn hessian(&self) -> &BfgsModel {
         &self.hess
+    }
+
+    /// Replace the internals Hessian with a symmetric `n_int x n_int` matrix.
+    ///
+    /// # Errors
+    ///
+    /// [`SaddleError::Shape`] when `h` is not `n_int x n_int`,
+    /// [`SaddleError::NonFinite`] when an entry is NaN or infinite, and any
+    /// eigensolver failure from [`crate::eigensolve::exact_eigh`].
+    pub fn install_hessian(&mut self, h: Array2<f64>) -> Result<(), SaddleError> {
+        let n = self.n_int();
+        if h.nrows() != n || h.ncols() != n {
+            return Err(SaddleError::Shape(
+                "installed Hessian must match the internals chart".into(),
+            ));
+        }
+        if !h.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("installed Hessian"));
+        }
+        let sym = (&h + &h.t()) * 0.5;
+        self.hess = auto::hessian_model(&sym)?;
+        Ok(())
+    }
+
+    /// Singular-value cutoff used for Wilson pseudo-inverses on this chart.
+    pub(crate) fn sv_tol(&self) -> f64 {
+        self.auto
+            .as_ref()
+            .map_or(crate::topology::PAPER_SV_TOL, |a| a.sv_tol())
+    }
+
+    /// Jacobian of the internals with respect to the real atoms alone at the
+    /// living geometry (`n_int x 3N`).
+    pub(crate) fn real_jacobian(&self) -> Result<Array2<f64>, SaddleError> {
+        self.real_jacobian_at(self.cart.position())
+    }
+
+    /// Jacobian of the internals with respect to the real atoms alone at `x`
+    /// (`n_int x 3N`), settling automatic dummy atoms onto their pins.
+    pub(crate) fn real_jacobian_at(&self, x: ArrayView1<f64>) -> Result<Array2<f64>, SaddleError> {
+        if self.auto.is_some() {
+            let (dummies, _) = self.settle(x, &self.dummies)?;
+            let frame = crate::topology::join_frame(x, dummies.view());
+            return self.effective_jacobian(&frame);
+        }
+        let frame = crate::topology::join_frame(x, self.dummies.view());
+        let b = self.chart.jacobian(frame.view())?;
+        if !b.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("internals Jacobian"));
+        }
+        Ok(b.slice(s![.., ..x.len()]).to_owned())
+    }
+
+    /// Seed the internals Hessian from a Cartesian `3N` mode and curvature.
+    ///
+    /// Maps the unit Cartesian direction `u_x` into the internals chart as
+    /// `dq = J u_x` with unit vector `u_q = dq / ||dq||` and internal
+    /// curvature `curvature / ||dq||^2`, installing `u_q` as an exact
+    /// eigenmode while preserving the existing curvature on the orthogonal
+    /// complement. Pure rigid motions lie in `ker(J)` and are rejected.
+    ///
+    /// # Errors
+    ///
+    /// [`SaddleError::Shape`] when `mode` does not have length `3N`, has norm
+    /// at most `1e-16`, or has no component in the internals chart (`||J u_x|| <= 1e-12`);
+    /// [`SaddleError::NonFinite`] when `mode`, `curvature`, or the mapped
+    /// curvature is not finite; and any Jacobian or eigensolver error.
+    pub fn seed_cartesian_mode(
+        &mut self,
+        mode: ArrayView1<f64>,
+        curvature: f64,
+    ) -> Result<(), SaddleError> {
+        if mode.len() != self.cart.position().len() {
+            return Err(SaddleError::Shape(
+                "seed mode must match the 3N Cartesian frame".into(),
+            ));
+        }
+        if mode.iter().any(|value| !value.is_finite()) || !curvature.is_finite() {
+            return Err(SaddleError::NonFinite("internals Hessian mode seed"));
+        }
+        let norm = mode.dot(&mode).sqrt();
+        if !norm.is_finite() || norm <= 1e-16 {
+            return Err(SaddleError::Shape("seed mode must be nonzero".into()));
+        }
+        let u_x = mode.to_owned() / norm;
+        let j = self.real_jacobian()?;
+        let dq = j.dot(&u_x);
+        let dq_norm = dq.dot(&dq).sqrt();
+        if !dq_norm.is_finite() || dq_norm <= 1e-12 {
+            return Err(SaddleError::Shape(
+                "seed mode has no component in the internals chart".into(),
+            ));
+        }
+        let u_q = &dq / dq_norm;
+        let lam_q = curvature / (dq_norm * dq_norm);
+        if !lam_q.is_finite() {
+            return Err(SaddleError::NonFinite("internals Hessian mode seed"));
+        }
+        let h = self.hess.hessian();
+        let hu = h.dot(&u_q);
+        let rayleigh = u_q.dot(&hu);
+        let n = h.nrows();
+        let mut updated = h.to_owned();
+        for i in 0..n {
+            for k in 0..n {
+                updated[(i, k)] +=
+                    -u_q[i] * hu[k] - hu[i] * u_q[k] + (rayleigh + lam_q) * u_q[i] * u_q[k];
+            }
+        }
+        self.install_hessian(updated)
     }
 
     /// Number of internals (chart equalities).
