@@ -35,9 +35,14 @@ OWN = frozenset(
         "minimage",
         "readcon-core",
         "readcon-db",
+        "rgconf",
+        "rgdesc-conf",
+        "rgdesc-core",
         "rgmin",
         "rgpot-core",
+        "rgpot-pair",
         "rgsaddle",
+        "rgsafemath-core",
     }
 )
 SHA = re.compile(r"[0-9a-f]{40}")
