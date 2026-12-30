@@ -1412,6 +1412,20 @@ mod tests {
     use super::*;
     use crate::strain_rate::{VineyardConfig, vineyard_prefactor_dense_matrices};
 
+    #[test]
+    fn anchored_action_rejects_unrelated_magnitudes() {
+        let k = Array2::from_diag(&Array1::from_vec(vec![-2.0, 3.0, 4.0]));
+        let x = Array1::from_vec(vec![1.0, 2.0, -1.0, 0.5, 0.0, -1.0]);
+        let mut magnitudes = k.mapv(f64::abs);
+        let (h, error) = anchored_action_bound(k.view(), magnitudes.view(), x.view()).unwrap();
+        assert_eq!(h.to_vec(), [-1.0, 6.0, 0.0, 1.0, -6.0, 0.0]);
+        assert!(error.iter().all(|v| v.is_finite() && *v >= 0.0));
+        for bad in [0.0, -2.0, 2.0_f64.next_down(), 3.0, f64::INFINITY, f64::NAN] {
+            magnitudes[(0, 0)] = bad;
+            assert!(anchored_action_bound(k.view(), magnitudes.view(), x.view()).is_err());
+        }
+    }
+
     fn synthetic_min_and_sad() -> (Array2<f64>, Array2<f64>) {
         let mut k_min = Array2::zeros((6, 6));
         let mut k_sad = Array2::zeros((6, 6));
