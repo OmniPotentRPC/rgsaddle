@@ -275,8 +275,196 @@ static int minmode_round_trip(void) {
   return 0;
 }
 
+static void triatomic_energy_grad(const double *x, double *e, double *g) {
+  const double d1[3] = {x[3] - x[0], x[4] - x[1], x[5] - x[2]};
+  const double d2[3] = {x[6] - x[0], x[7] - x[1], x[8] - x[2]};
+  const double r1 = sqrt(d1[0] * d1[0] + d1[1] * d1[1] + d1[2] * d1[2]);
+  const double r2 = sqrt(d2[0] * d2[0] + d2[1] * d2[1] + d2[2] * d2[2]);
+  const double u1[3] = {d1[0] / r1, d1[1] / r1, d1[2] / r1};
+  const double u2[3] = {d2[0] / r2, d2[1] / r2, d2[2] / r2};
+  double cos_t = u1[0] * u2[0] + u1[1] * u2[1] + u1[2] * u2[2];
+  if (cos_t > 1.0) cos_t = 1.0;
+  if (cos_t < -1.0) cos_t = -1.0;
+  const double asym = r1 - r2;
+  const double sym = r1 + r2 - 2.0;
+  const double bend = cos_t + 0.25;
+  *e = -asym * asym + 0.5 * asym * asym * asym * asym + 2.0 * sym * sym +
+       1.5 * bend * bend;
+  const double de_dr1 = (-2.0 * asym + 2.0 * asym * asym * asym) + 4.0 * sym;
+  const double de_dr2 = -(-2.0 * asym + 2.0 * asym * asym * asym) + 4.0 * sym;
+  const double de_dc = 3.0 * bend;
+  for (int k = 0; k < 3; ++k) {
+    const double dc1 = (u2[k] - cos_t * u1[k]) / r1;
+    const double dc2 = (u1[k] - cos_t * u2[k]) / r2;
+    const double g1 = de_dr1 * u1[k] + de_dc * dc1;
+    const double g2 = de_dr2 * u2[k] + de_dc * dc2;
+    g[3 + k] = g1;
+    g[6 + k] = g2;
+    g[k] = -(g1 + g2);
+  }
+}
+
+static rgsaddle_status_t triatomic_surface(void *user,
+                                           rgsaddle_surface_request_t *req) {
+  Counters *ctr = user;
+  ctr->evals += 1;
+  triatomic_energy_grad(req->positions, req->energies, req->gradients);
+  return RGSADDLE_OK;
+}
+
+static int triatomic_hvp(void *user, int64_t n_dof, const double *position,
+                         const double *vector, double *action) {
+  Counters *ctr = user;
+  if (n_dof != ctr->expect_dof) {
+    return RGSADDLE_SHAPE;
+  }
+  ctr->hvps += 1;
+  double nrm2 = 0.0;
+  for (int64_t i = 0; i < n_dof; ++i) {
+    nrm2 += vector[i] * vector[i];
+  }
+  const double nrm = sqrt(nrm2);
+  if (nrm < 1e-14) {
+    memset(action, 0, (size_t)n_dof * sizeof(double));
+    return RGSADDLE_OK;
+  }
+  const double eps = 1e-6;
+  double xp[9], xm[9], gp[9], gm[9], ep, em;
+  for (int64_t i = 0; i < 9; ++i) {
+    const double d = vector[i] * (eps / nrm);
+    xp[i] = position[i] + d;
+    xm[i] = position[i] - d;
+  }
+  triatomic_energy_grad(xp, &ep, gp);
+  triatomic_energy_grad(xm, &em, gm);
+  const double scale = nrm / (2.0 * eps);
+  for (int64_t i = 0; i < 9; ++i) {
+    action[i] = (gp[i] - gm[i]) * scale;
+  }
+  return RGSADDLE_OK;
+}
+
+static int sella_saddle_round_trip(void) {
+  Counters analytic = {.evals = 0, .hvps = 0, .expect_dof = DOF};
+  if (rgsaddle_sella_saddle_set_hvp(NULL, point_hvp, &analytic, DOF) !=
+      RGSADDLE_NULL_SESSION) {
+    return fail("a null Sella saddle session must be refused",
+                RGSADDLE_NULL_SESSION);
+  }
+  rgsaddle_topology_config_t topo;
+  if (rgsaddle_topology_config_default(NULL) != RGSADDLE_NULL_REPORT ||
+      rgsaddle_topology_config_default(&topo) != RGSADDLE_OK) {
+    return fail("topology_config_default", RGSADDLE_NULL_REPORT);
+  }
+  if (topo.version.major != RGSADDLE_ABI_MAJOR ||
+      topo.version.minor != RGSADDLE_ABI_MINOR || topo.flags != 0 ||
+      topo.reserved != 0 || topo.require_complete != 1) {
+    fprintf(stderr, "unexpected topology defaults\n");
+    return 1;
+  }
+
+  rgsaddle_sella_saddle_config_t scfg;
+  memset(&scfg, 0, sizeof scfg);
+  scfg.version.major = RGSADDLE_ABI_MAJOR;
+  scfg.version.minor = RGSADDLE_ABI_MINOR;
+  scfg.delta = 0.1;
+  scfg.force_tol = 1e-4;
+  scfg.force_gate = RGSADDLE_FORCE_MAX_ATOM;
+  scfg.order = 1;
+
+  const double pos[DOF] = {0.2, 0.2, 0.1};
+  const double mass1[1] = {1.0};
+  RgsaddleSellaSaddle *cart =
+      rgsaddle_sella_saddle_create(&scfg, N_ATOMS, pos, mass1);
+  if (!cart) {
+    return fail("sella_saddle_create", RGSADDLE_SHAPE);
+  }
+  if (rgsaddle_sella_saddle_set_hvp(cart, point_hvp, &analytic, DOF + 3) !=
+      RGSADDLE_SHAPE) {
+    return fail("wrong n_dof must be refused", RGSADDLE_SHAPE);
+  }
+  if (rgsaddle_sella_saddle_set_hvp(cart, point_hvp, &analytic, DOF) !=
+      RGSADDLE_OK) {
+    return fail("sella_saddle_set_hvp", RGSADDLE_OK);
+  }
+  rgsaddle_report_t rep;
+  memset(&rep, 0, sizeof rep);
+  if (rgsaddle_sella_saddle_step(cart, surface, &analytic, &rep) !=
+      RGSADDLE_OK) {
+    return fail("analytic Cartesian sella_saddle_step", RGSADDLE_SOLVER);
+  }
+  if (analytic.evals != 2 || analytic.hvps < 1) {
+    fprintf(stderr, "Cartesian Sella evals %d hvps %d\n", analytic.evals,
+            analytic.hvps);
+    return 1;
+  }
+  if (rgsaddle_sella_saddle_set_hvp(cart, NULL, NULL, 0) != RGSADDLE_OK) {
+    return fail("clearing Sella HVP", RGSADDLE_OK);
+  }
+  rgsaddle_sella_saddle_free(cart);
+
+  /* Auto-internal Sella saddle + analytic HVP + internal mode seeding. */
+  const double h2o[9] = {0.0, 0.0, 0.0, 1.08, 0.0, 0.0, -0.20, 0.92, 0.0};
+  const double masses[3] = {16.0, 1.0, 1.0};
+  const uint8_t elems[3] = {8, 1, 1};
+  Counters tri = {.evals = 0, .hvps = 0, .expect_dof = 9};
+  RgsaddleSellaSaddle *auto_sad = rgsaddle_sella_saddle_create_auto_internal(
+      &scfg, 3, h2o, masses, elems, NULL, &topo);
+  if (!auto_sad) {
+    return fail("sella_saddle_create_auto_internal", RGSADDLE_SHAPE);
+  }
+  const double rigid[9] = {1, 0, 0, 1, 0, 0, 1, 0, 0};
+  if (rgsaddle_sella_saddle_seed_mode(auto_sad, rigid, -1.0) != RGSADDLE_SHAPE) {
+    return fail("rigid seed on auto-internal must fail with SHAPE", RGSADDLE_SHAPE);
+  }
+  const double stretch[9] = {0, 0, 0, 1, 0, 0, 0.2, -0.92, 0};
+  if (rgsaddle_sella_saddle_seed_mode(auto_sad, stretch, -1.5) != RGSADDLE_OK) {
+    return fail("internal seed_mode", RGSADDLE_OK);
+  }
+  if (rgsaddle_sella_saddle_set_hvp(auto_sad, triatomic_hvp, &tri, 9) !=
+      RGSADDLE_OK) {
+    return fail("auto-internal set_hvp", RGSADDLE_OK);
+  }
+  for (int step = 0; step < 40; ++step) {
+    if (rgsaddle_sella_saddle_step(auto_sad, triatomic_surface, &tri, &rep) !=
+        RGSADDLE_OK) {
+      return fail("auto-internal sella_saddle_step", RGSADDLE_SOLVER);
+    }
+    if (rep.status == RGSADDLE_STATUS_CONVERGED) {
+      break;
+    }
+  }
+  if (rep.status != RGSADDLE_STATUS_CONVERGED || tri.hvps < 1) {
+    fprintf(stderr, "auto-internal Sella status %d force %g hvps %d\n",
+            rep.status, rep.max_force, tri.hvps);
+    return 1;
+  }
+  rgsaddle_sella_saddle_free(auto_sad);
+
+  /* Auto-internal Sella minimum session creation & step. */
+  rgsaddle_sella_min_config_t mcfg;
+  memset(&mcfg, 0, sizeof mcfg);
+  mcfg.version.major = RGSADDLE_ABI_MAJOR;
+  mcfg.version.minor = RGSADDLE_ABI_MINOR;
+  mcfg.delta = 0.1;
+  mcfg.force_tol = 1e-4;
+  mcfg.force_gate = RGSADDLE_FORCE_MAX_ATOM;
+  RgsaddleSellaMin *auto_min = rgsaddle_sella_min_create_auto_internal(
+      &mcfg, 3, h2o, masses, elems, NULL, NULL);
+  if (!auto_min) {
+    return fail("sella_min_create_auto_internal", RGSADDLE_SHAPE);
+  }
+  if (rgsaddle_sella_min_step(auto_min, triatomic_surface, &tri, &rep) !=
+      RGSADDLE_OK) {
+    return fail("auto-internal sella_min_step", RGSADDLE_SOLVER);
+  }
+  rgsaddle_sella_min_free(auto_min);
+  return 0;
+}
+
 int main(void) {
-  if (band_round_trip() != 0 || minmode_round_trip() != 0) {
+  if (band_round_trip() != 0 || minmode_round_trip() != 0 ||
+      sella_saddle_round_trip() != 0) {
     return 1;
   }
   printf("RGSADDLE_ANALYTIC_HVP_ABI_OK\n");

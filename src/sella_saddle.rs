@@ -430,13 +430,17 @@ impl SellaSaddleSession {
         self.pes.set_update(update);
     }
 
-    /// Seed the Cartesian Hessian with a selected mode and curvature.
+    /// Seed the Cartesian or internals Hessian with a selected Cartesian mode
+    /// and curvature.
     ///
     /// A preceding dimer or Lanczos search can hand its unstable direction to
-    /// P-RFO without rebuilding the saddle mechanics in the host. The mode is
-    /// projected onto the session's live tangent space before it enters the
-    /// quasi-Newton model. Internal and variable-cell sessions use their own
-    /// coordinate Hessians and reject a Cartesian seed.
+    /// P-RFO without rebuilding the saddle mechanics in the host. On a
+    /// Cartesian session the mode is projected onto the live tangent space
+    /// before entering the quasi-Newton model. On an internals session the
+    /// unit Cartesian mode `u_x` is mapped through the real-atom Wilson
+    /// Jacobian `dq = J u_x` with internal curvature `curvature / ||dq||^2`,
+    /// preserving orthogonal curvature. Variable-cell sessions reject
+    /// Cartesian seeds.
     pub fn seed_mode(
         &mut self,
         mode: ndarray::ArrayView1<f64>,
@@ -447,13 +451,16 @@ impl SellaSaddleSession {
                 "seed mode must match the session position".into(),
             ));
         }
-        let x = self.pes.position().to_owned();
-        let projected = self.geom.project(&x, &mode.to_owned());
         match &mut self.pes {
-            SellaPes::Cartesian(pes) => pes.seed_mode(projected.view(), curvature),
-            SellaPes::Internal(_) | SellaPes::Cell(_) | SellaPes::CellInternal(_) => Err(
-                SaddleError::Shape("Cartesian mode seed requires a Cartesian session".into()),
-            ),
+            SellaPes::Cartesian(pes) => {
+                let x = pes.position().to_owned();
+                let projected = self.geom.project(&x, &mode.to_owned());
+                pes.seed_mode(projected.view(), curvature)
+            }
+            SellaPes::Internal(pes) => pes.seed_cartesian_mode(mode, curvature),
+            SellaPes::Cell(_) | SellaPes::CellInternal(_) => Err(SaddleError::Shape(
+                "Cartesian mode seed requires a Cartesian or internals session".into(),
+            )),
         }
     }
 
@@ -643,7 +650,25 @@ impl SellaSaddleSession {
         let expand = self.config.expand;
         let (lams, vecs, actions) = crate::eigensolve::rayleigh_ritz_apply(
             nfree,
-            |direction| numerical.matvec(surface, direction),
+            |direction| {
+                let lifted = crate::linalg::lift_through(u.view(), direction);
+                if rgmin::vecops::nrm2(lifted.view()) < 1e-12 {
+                    return Ok(Array1::zeros(nfree));
+                }
+                if let Some(action) = surface.hessian_vector(x.view(), lifted.view())? {
+                    if action.len() != x.len() {
+                        return Err(SaddleError::Shape(
+                            "Hessian action length must match the 3N Cartesian frame".into(),
+                        ));
+                    }
+                    if !action.iter().all(|v| v.is_finite()) {
+                        return Err(SaddleError::NonFinite("Hessian action"));
+                    }
+                    Ok(crate::linalg::project_through(u.view(), action.view()))
+                } else {
+                    numerical.matvec(surface, direction)
+                }
+            },
             v0.view(),
             preconditioner.view(),
             gamma,
@@ -710,6 +735,210 @@ impl SellaSaddleSession {
         Ok(())
     }
 
+    /// Iterative diagonalization of an internal Hessian using an analytic
+    /// Cartesian Hessian-vector product, with the geometric Christoffel
+    /// correction `K_q dx = d/dt (J(x + t dx)^T g_q)|_{t=0}` evaluated from
+    /// the chart Jacobian alone (zero extra surface evaluations).
+    ///
+    /// Returns `Ok(())` without mutating the model when `surface.hessian_vector`
+    /// returns `None`, preserving finite-difference internal trajectories.
+    fn maybe_hvp_diag_internal<S: PointSurface>(
+        &mut self,
+        surface: &S,
+        x: &Array1<f64>,
+        g_int: &Array1<f64>,
+        h_int: &Array2<f64>,
+    ) -> Result<(), SaddleError> {
+        if !self.config.eig || self.config.gamma <= 0.0 {
+            return Ok(());
+        }
+        let (j, sv_tol) = {
+            let pes = match &self.pes {
+                SellaPes::Internal(p) => p,
+                SellaPes::Cartesian(_) | SellaPes::Cell(_) | SellaPes::CellInternal(_) => {
+                    return Ok(());
+                }
+            };
+            (pes.real_jacobian()?, pes.sv_tol())
+        };
+        let wilson = crate::topology::Wilson::new(&j, sv_tol)?;
+        let nred = wilson.rank();
+        if nred == 0 {
+            return Ok(());
+        }
+        let u = wilson.range_basis();
+        let c = wilson.pinv_cols();
+        let g_red = crate::geom::u_t_vec(&u, g_int);
+        let h_red = crate::geom::u_t_h_u(&u, h_int);
+        if !self.wants_hvp(&h_red)? {
+            return Ok(());
+        }
+        let mut columns: Vec<Array1<f64>> = Vec::new();
+        if self.hvp_started {
+            if let Ok((_, vecs)) = crate::eigensolve::exact_eigh(h_red.view())
+                && vecs.ncols() > 0
+            {
+                columns.push(vecs.column(0).to_owned());
+            }
+        } else if let Ok((lams, vecs)) = crate::eigensolve::exact_eigh(h_red.view())
+            && lams.first().copied().unwrap_or(0.0) < 0.0
+        {
+            columns.push(vecs.column(0).to_owned());
+        }
+        if !self.hvp_started && g_red.len() == nred && rgmin::vecops::nrm2(g_red.view()) >= 1e-12 {
+            columns.push(g_red.clone());
+        }
+        let v0 = if columns.is_empty() {
+            let mut eye = Array2::zeros((nred, 1));
+            eye[(0, 0)] = 1.0;
+            eye
+        } else {
+            let mut seed = Array2::zeros((nred, columns.len()));
+            for (j_col, column) in columns.iter().enumerate() {
+                seed.column_mut(j_col).assign(column);
+            }
+            crate::modified_gram_schmidt(seed.view(), None, 1e-12)
+        };
+        let v0 = if v0.ncols() == 0 {
+            let mut eye = Array2::zeros((nred, 1));
+            eye[(0, 0)] = 1.0;
+            eye
+        } else {
+            v0
+        };
+        let seed0 = v0.column(0).to_owned();
+        let dx0 = c.dot(&seed0);
+        let Some(hv0) = surface.hessian_vector(x.view(), dx0.view())? else {
+            return Ok(());
+        };
+        if hv0.len() != x.len() {
+            return Err(SaddleError::Shape(
+                "Hessian action length must match the 3N Cartesian frame".into(),
+            ));
+        }
+        if !hv0.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("Hessian action"));
+        }
+        let mut cached_probe: Option<(Array1<f64>, Array1<f64>)> = Some((seed0, hv0));
+        let g_int_norm = rgmin::vecops::nrm2(g_int.view());
+        let gamma = if self.hvp_started {
+            self.config.gamma.max(0.5)
+        } else {
+            self.config.gamma
+        };
+        let expand = self.config.expand;
+        let strict_negative = if self.hvp_started {
+            nred
+        } else {
+            self.config.order.max(1)
+        };
+        let symmetrized = self.config.symmetrized_ritz;
+        let (lams, vecs, actions) = {
+            let pes = match &self.pes {
+                SellaPes::Internal(p) => p,
+                SellaPes::Cartesian(_) | SellaPes::Cell(_) | SellaPes::CellInternal(_) => {
+                    unreachable!()
+                }
+            };
+            let eta_geom = 1e-5;
+            crate::eigensolve::rayleigh_ritz_apply(
+                nred,
+                |direction| {
+                    let dx = c.dot(&direction);
+                    let dx_norm = rgmin::vecops::nrm2(dx.view());
+                    if !dx_norm.is_finite() || dx_norm < 1e-12 {
+                        return Ok(Array1::zeros(nred));
+                    }
+                    let hv = match cached_probe.take() {
+                        Some((cached_dir, cached_hv))
+                            if rgmin::vecops::nrm2((&direction - &cached_dir).view()) < 1e-14 =>
+                        {
+                            cached_hv
+                        }
+                        other => {
+                            cached_probe = other;
+                            let Some(action) = surface.hessian_vector(x.view(), dx.view())? else {
+                                return Err(SaddleError::Solver(
+                                    "surface stopped supplying analytic Hessian products".into(),
+                                ));
+                            };
+                            if action.len() != x.len() {
+                                return Err(SaddleError::Shape(
+                                    "Hessian action length must match the 3N Cartesian frame"
+                                        .into(),
+                                ));
+                            }
+                            if !action.iter().all(|v| v.is_finite()) {
+                                return Err(SaddleError::NonFinite("Hessian action"));
+                            }
+                            action
+                        }
+                    };
+                    let mut hx_eff = hv;
+                    if g_int_norm >= 1e-14 {
+                        let scale = eta_geom / dx_norm;
+                        let mut xp = x.clone();
+                        let mut xm = x.clone();
+                        axpy(scale, dx.view(), &mut xp);
+                        axpy(-scale, dx.view(), &mut xm);
+                        if let (Ok(jp), Ok(jm)) = (
+                            pes.real_jacobian_at(xp.view()),
+                            pes.real_jacobian_at(xm.view()),
+                        ) {
+                            let kq_dx = (jp.t().dot(g_int) - jm.t().dot(g_int))
+                                * (dx_norm / (2.0 * eta_geom));
+                            if kq_dx.iter().all(|v| v.is_finite()) {
+                                axpy(-1.0, kq_dx.view(), &mut hx_eff);
+                            }
+                        }
+                    }
+                    Ok(c.t().dot(&hx_eff))
+                },
+                v0.view(),
+                h_red.view(),
+                gamma,
+                expand,
+                strict_negative,
+                symmetrized,
+            )?
+        };
+        if vecs.ncols() == 0 {
+            self.hvp_started = true;
+            self.hvp_since = 0;
+            return Ok(());
+        }
+        let mut free = h_red.clone();
+        let kind = if self.config.order >= 1 {
+            crate::HessUpdate::TsBfgs
+        } else {
+            match &self.pes {
+                SellaPes::Internal(pes) => pes.update_kind(),
+                _ => crate::HessUpdate::Bfgs,
+            }
+        };
+        crate::update_h_ms(&mut free, vecs.view(), actions.view(), kind, Some(2));
+        if lams.first().copied().unwrap_or(0.0) < 0.0 {
+            let lowest = crate::eigensolve::exact_eigh(free.view())
+                .ok()
+                .and_then(|(values, _)| values.first().copied())
+                .unwrap_or(1.0);
+            if lowest >= 0.0 {
+                plant_rayleigh(&mut free, &vecs.column(0).to_owned(), lams[0]);
+            }
+        }
+        let installed = embed_free_block(h_int.clone(), &u, &free);
+        if let SellaPes::Internal(pes) = &mut self.pes {
+            pes.install_hessian(installed)?;
+            if self.config.order >= 1 && pes.update_kind() == crate::HessUpdate::Bfgs {
+                pes.set_update(crate::HessUpdate::TsBfgs);
+            }
+        }
+        self.hvp_started = true;
+        self.hvp_since = 0;
+        self.ritz_v = None;
+        Ok(())
+    }
+
     /// Whether this Cartesian step should pay for Hessian products.
     fn wants_hvp(&mut self, h_free: &Array2<f64>) -> Result<bool, SaddleError> {
         if !self.hvp_started {
@@ -765,7 +994,11 @@ impl SellaSaddleSession {
                 Some(pes.hessian().hessian().to_owned()),
                 Some(pes.update_kind()),
             ),
-            SellaPes::Internal(_) | SellaPes::Cell(_) | SellaPes::CellInternal(_) => (None, None),
+            SellaPes::Internal(pes) => (
+                Some(pes.hessian().hessian().to_owned()),
+                Some(pes.update_kind()),
+            ),
+            SellaPes::Cell(_) | SellaPes::CellInternal(_) => (None, None),
         };
         TrialModel {
             hessian,
@@ -779,11 +1012,18 @@ impl SellaSaddleSession {
 
     /// Put back [`Self::trial_model`] when the trial returns before the kick.
     fn restore_trial(&mut self, saved: &TrialModel) -> Result<(), SaddleError> {
-        if let (Some(hessian), Some(update)) = (&saved.hessian, saved.update)
-            && let SellaPes::Cartesian(pes) = &mut self.pes
-        {
-            pes.install_hessian(hessian.clone())?;
-            pes.set_update(update);
+        if let (Some(hessian), Some(update)) = (&saved.hessian, saved.update) {
+            match &mut self.pes {
+                SellaPes::Cartesian(pes) => {
+                    pes.install_hessian(hessian.clone())?;
+                    pes.set_update(update);
+                }
+                SellaPes::Internal(pes) => {
+                    pes.install_hessian(hessian.clone())?;
+                    pes.set_update(update);
+                }
+                SellaPes::Cell(_) | SellaPes::CellInternal(_) => {}
+            }
         }
         self.hvp_started = saved.hvp_started;
         self.hvp_since = saved.hvp_since;
@@ -1059,6 +1299,19 @@ impl SellaSaddleSession {
         }
         self.config.restricted.refuse_internal()?;
         let saved = self.trial_model();
+        if let Err(err) = self.maybe_hvp_diag_internal(surface, &x, &g_int, &h) {
+            self.restore_trial(&saved)?;
+            return Err(err);
+        }
+        let h = {
+            let pes = match &self.pes {
+                SellaPes::Internal(p) => p,
+                SellaPes::Cartesian(_) | SellaPes::Cell(_) | SellaPes::CellInternal(_) => {
+                    unreachable!()
+                }
+            };
+            pes.hessian().hessian().to_owned()
+        };
         let vg = Vector::from_host(g_int.clone());
         let (evals, evecs) = match self.diag_free(&h) {
             Ok(pair) => pair,
@@ -1891,6 +2144,227 @@ mod tests {
                 && (c0[1] - c1[1]).abs() < 1e-8
                 && (c0[2] - c1[2]).abs() < 1e-8,
             "COM drifted {c0:?} -> {c1:?}"
+        );
+    }
+
+    struct AnalyticRotatedSaddle {
+        evals: AtomicUsize,
+        hvps: AtomicUsize,
+    }
+
+    impl PointSurface for AnalyticRotatedSaddle {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            self.evals.fetch_add(1, Ordering::Relaxed);
+            RotatedSaddle.eval(x)
+        }
+
+        fn hessian_vector(
+            &self,
+            _x: ArrayView1<f64>,
+            v: ArrayView1<f64>,
+        ) -> Result<Option<Array1<f64>>, SaddleError> {
+            self.hvps.fetch_add(1, Ordering::Relaxed);
+            let inv_sqrt_two = 2.0_f64.sqrt().recip();
+            let vm = (v[0] + v[1]) * inv_sqrt_two;
+            let vt = (v[0] - v[1]) * inv_sqrt_two;
+            let mut hv = v.to_owned();
+            hv[0] = (-vm + vt) * inv_sqrt_two;
+            hv[1] = (-vm - vt) * inv_sqrt_two;
+            Ok(Some(hv))
+        }
+    }
+
+    #[test]
+    fn cartesian_analytic_hvp_avoids_finite_difference_evaluations() {
+        let x = Array1::from(vec![0.25, 0.10, 0.0, 0.0, 0.0, 0.0]);
+        let masses = Array1::from(vec![1.0, 1.0]);
+        let make_cfg = || {
+            SellaSaddleConfig::default()
+                .with_eig(true)
+                .with_nsteps_per_diag(1)
+                .with_gamma(0.1)
+        };
+        let analytic = AnalyticRotatedSaddle {
+            evals: AtomicUsize::new(0),
+            hvps: AtomicUsize::new(0),
+        };
+        let mut s_an = SellaSaddleSession::new(make_cfg(), x.clone(), masses.clone()).unwrap();
+        let mut s_fd = SellaSaddleSession::new(make_cfg(), x, masses).unwrap();
+        s_an.step(&analytic).unwrap();
+        s_fd.step(&RotatedSaddle).unwrap();
+        assert_eq!(analytic.evals.load(Ordering::Relaxed), 2);
+        assert!(analytic.hvps.load(Ordering::Relaxed) >= 1);
+        let diff = (&s_an.position().to_owned() - &s_fd.position().to_owned())
+            .iter()
+            .fold(0.0_f64, |acc, v| acc.max(v.abs()));
+        assert!(diff < 1e-4, "analytic vs FD step gap {diff}");
+    }
+
+    #[test]
+    fn internal_seed_mode_maps_cartesian_curvature_and_rejects_rigid_motions() {
+        let x = Array1::from(vec![
+            0.0, 0.0, 0.0, // O
+            0.96, 0.0, 0.0, // H1
+            -0.24, 0.93, 0.0, // H2
+        ]);
+        let masses = Array1::from(vec![16.0, 1.0, 1.0]);
+        let elements = [8_u8, 1, 1];
+        let mut sess = SellaSaddleSession::on_auto_internal(
+            SellaSaddleConfig::default(),
+            x,
+            masses,
+            &elements,
+            None,
+            &crate::TopologyConfig::default(),
+        )
+        .unwrap();
+
+        let rigid = Array1::from(vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        assert!(matches!(
+            sess.seed_mode(rigid.view(), -1.0),
+            Err(SaddleError::Shape(_))
+        ));
+
+        let mut stretch: Array1<f64> =
+            Array1::from(vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.24, -0.93, 0.0]);
+        let norm = stretch.dot(&stretch).sqrt();
+        stretch /= norm;
+        sess.seed_mode(stretch.view(), -1.5).unwrap();
+
+        let pes = sess.internal_pes().unwrap();
+        let j = pes.real_jacobian().unwrap();
+        let h = pes.hessian().hessian();
+        let dq = j.dot(&stretch);
+        let rayleigh = dq.dot(&h.dot(&dq));
+        assert!(
+            (rayleigh + 1.5).abs() < 1e-10,
+            "mapped Rayleigh quotient {rayleigh} != -1.5"
+        );
+        let (evals, _) = crate::eigensolve::exact_eigh(h.view()).unwrap();
+        let neg = evals.iter().filter(|&&v| v < 0.0).count();
+        assert_eq!(neg, 1, "expected one negative internal mode, got {evals:?}");
+    }
+
+    struct TriatomicInternalSaddle {
+        evals: AtomicUsize,
+        hvps: AtomicUsize,
+    }
+
+    impl TriatomicInternalSaddle {
+        fn energy_and_grad(x: ArrayView1<f64>) -> (f64, Array1<f64>) {
+            let o = [x[0], x[1], x[2]];
+            let h1 = [x[3], x[4], x[5]];
+            let h2 = [x[6], x[7], x[8]];
+            let d1 = [h1[0] - o[0], h1[1] - o[1], h1[2] - o[2]];
+            let d2 = [h2[0] - o[0], h2[1] - o[1], h2[2] - o[2]];
+            let r1 = (d1[0] * d1[0] + d1[1] * d1[1] + d1[2] * d1[2]).sqrt();
+            let r2 = (d2[0] * d2[0] + d2[1] * d2[1] + d2[2] * d2[2]).sqrt();
+            let u1 = [d1[0] / r1, d1[1] / r1, d1[2] / r1];
+            let u2 = [d2[0] / r2, d2[1] / r2, d2[2] / r2];
+            let cos_t = (u1[0] * u2[0] + u1[1] * u2[1] + u1[2] * u2[2]).clamp(-1.0, 1.0);
+
+            // Saddle at r1 = r2 = 1.0, cos(theta) = -0.25:
+            // antisymmetric stretch (r1 - r2) is unstable, symmetric stretch
+            // (r1 + r2 - 2) and bend (cos_t + 0.25) are stable.
+            let asym = r1 - r2;
+            let sym = r1 + r2 - 2.0;
+            let bend = cos_t + 0.25;
+            let e = -(asym * asym) + 0.5 * asym.powi(4) + 2.0 * sym * sym + 1.5 * bend * bend;
+            let de_dr1 = (-2.0 * asym + 2.0 * asym.powi(3)) + 4.0 * sym;
+            let de_dr2 = -(-2.0 * asym + 2.0 * asym.powi(3)) + 4.0 * sym;
+            let de_dc = 3.0 * bend;
+
+            let mut g = Array1::zeros(9);
+            for k in 0..3 {
+                let dcos_dd1 = (u2[k] - cos_t * u1[k]) / r1;
+                let dcos_dd2 = (u1[k] - cos_t * u2[k]) / r2;
+                let g1 = de_dr1 * u1[k] + de_dc * dcos_dd1;
+                let g2 = de_dr2 * u2[k] + de_dc * dcos_dd2;
+                g[3 + k] = g1;
+                g[6 + k] = g2;
+                g[k] = -(g1 + g2);
+            }
+            (e, g)
+        }
+    }
+
+    impl PointSurface for TriatomicInternalSaddle {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            self.evals.fetch_add(1, Ordering::Relaxed);
+            Ok(Self::energy_and_grad(x))
+        }
+
+        fn hessian_vector(
+            &self,
+            x: ArrayView1<f64>,
+            v: ArrayView1<f64>,
+        ) -> Result<Option<Array1<f64>>, SaddleError> {
+            self.hvps.fetch_add(1, Ordering::Relaxed);
+            let nrm = v.dot(&v).sqrt();
+            if nrm < 1e-14 {
+                return Ok(Some(Array1::zeros(x.len())));
+            }
+            let eps = 1e-6;
+            let dir = &v.to_owned() * (eps / nrm);
+            let (_, gp) = Self::energy_and_grad((&x.to_owned() + &dir).view());
+            let (_, gm) = Self::energy_and_grad((&x.to_owned() - &dir).view());
+            Ok(Some((gp - gm) * (nrm / (2.0 * eps))))
+        }
+    }
+
+    #[test]
+    fn auto_internal_analytic_hvp_converges_on_curved_internal_saddle() {
+        // Displaced off the saddle (r1 = 1.08, r2 = 0.94, bend slightly off)
+        // so both the gradient and the geometric Christoffel term are nonzero.
+        let x = Array1::from(vec![
+            0.0, 0.0, 0.0, // O
+            1.08, 0.0, 0.0, // H1
+            -0.20, 0.92, 0.0, // H2
+        ]);
+        let masses = Array1::from(vec![16.0, 1.0, 1.0]);
+        let elements = [8_u8, 1, 1];
+        let surface = TriatomicInternalSaddle {
+            evals: AtomicUsize::new(0),
+            hvps: AtomicUsize::new(0),
+        };
+        let mut sess = SellaSaddleSession::on_auto_internal(
+            SellaSaddleConfig::default()
+                .with_eig(true)
+                .with_nsteps_per_diag(1)
+                .with_gamma(0.1)
+                .with_force_tol(1e-4),
+            x,
+            masses,
+            &elements,
+            None,
+            &crate::TopologyConfig::default(),
+        )
+        .unwrap();
+
+        let first = sess.step(&surface).unwrap();
+        assert!(first.energy.is_finite());
+        assert_eq!(
+            surface.evals.load(Ordering::Relaxed),
+            3, // step_internal eval + kick_auto eval(x0) + kick_from eval(x1)
+        );
+        assert!(surface.hvps.load(Ordering::Relaxed) >= 1);
+        assert_eq!(
+            sess.internal_pes().unwrap().update_kind(),
+            crate::HessUpdate::TsBfgs
+        );
+
+        let report = sess.run(&surface, 40).unwrap();
+        assert!(
+            report.at_saddle,
+            "auto-internal analytic HVP did not converge: max_force={}",
+            report.max_force
+        );
+        let p = sess.position();
+        let r1 = ((p[3] - p[0]).powi(2) + (p[4] - p[1]).powi(2) + (p[5] - p[2]).powi(2)).sqrt();
+        let r2 = ((p[6] - p[0]).powi(2) + (p[7] - p[1]).powi(2) + (p[8] - p[2]).powi(2)).sqrt();
+        assert!(
+            (r1 - 1.0).abs() < 1e-3 && (r2 - 1.0).abs() < 1e-3,
+            "r1={r1}, r2={r2}"
         );
     }
 }

@@ -973,6 +973,49 @@ pub(crate) fn escape_push<S: PointSurface>(
     }))
 }
 
+/// Run the saddle index certification and retain its Ritz mode vectors.
+pub(crate) fn saddle_index_certificate<S: PointSurface>(
+    check: &SaddleIndexCheck,
+    surface: &S,
+    x: ArrayView1<f64>,
+    gradient: Option<ArrayView1<f64>>,
+    mode: Option<ArrayView1<f64>>,
+    fixed: &[bool],
+) -> Result<Certificate, SaddleError> {
+    check.validate()?;
+    let n = x.len();
+    if n == 0 || !x.iter().all(|v| v.is_finite()) {
+        return Err(SaddleError::Invalid(
+            "saddle index needs a nonempty finite position".into(),
+        ));
+    }
+    if !fixed.is_empty() && 3 * fixed.len() != n {
+        return Err(SaddleError::Shape(format!(
+            "fixed-atom mask has {} entries for {n} coordinates",
+            fixed.len()
+        )));
+    }
+    if mode.is_some_and(|m| m.len() != n) {
+        return Err(SaddleError::Shape("mode must match the position".into()));
+    }
+    let held: Vec<bool> = if fixed.iter().any(|&f| f) {
+        (0..n).map(|k| fixed[k / 3]).collect()
+    } else {
+        Vec::new()
+    };
+    let mut calls = 0;
+    let gradient = match gradient {
+        Some(g) => checked(g.to_owned(), n, "gradient")?,
+        None => {
+            calls += 1;
+            checked(surface.eval(x)?.1, n, "gradient")?
+        }
+    };
+    let mut certificate = certify_free(check, surface, x, gradient, mode, held)?;
+    certificate.index.evaluations += calls;
+    Ok(certificate)
+}
+
 /// Certify the saddle index of `x`: the count of curvatures under
 /// `-check.negative_tol` on the free coordinates.
 ///
@@ -1032,38 +1075,7 @@ pub fn saddle_index<S: PointSurface>(
     mode: Option<ArrayView1<f64>>,
     fixed: &[bool],
 ) -> Result<SaddleIndex, SaddleError> {
-    check.validate()?;
-    let n = x.len();
-    if n == 0 || !x.iter().all(|v| v.is_finite()) {
-        return Err(SaddleError::Invalid(
-            "saddle index needs a nonempty finite position".into(),
-        ));
-    }
-    if !fixed.is_empty() && 3 * fixed.len() != n {
-        return Err(SaddleError::Shape(format!(
-            "fixed-atom mask has {} entries for {n} coordinates",
-            fixed.len()
-        )));
-    }
-    if mode.is_some_and(|m| m.len() != n) {
-        return Err(SaddleError::Shape("mode must match the position".into()));
-    }
-    let held: Vec<bool> = if fixed.iter().any(|&f| f) {
-        (0..n).map(|k| fixed[k / 3]).collect()
-    } else {
-        Vec::new()
-    };
-    let mut calls = 0;
-    let gradient = match gradient {
-        Some(g) => checked(g.to_owned(), n, "gradient")?,
-        None => {
-            calls += 1;
-            checked(surface.eval(x)?.1, n, "gradient")?
-        }
-    };
-    let mut certificate = certify_free(check, surface, x, gradient, mode, held)?;
-    certificate.index.evaluations += calls;
-    Ok(certificate.index)
+    saddle_index_certificate(check, surface, x, gradient, mode, fixed).map(|c| c.index)
 }
 
 #[cfg(test)]

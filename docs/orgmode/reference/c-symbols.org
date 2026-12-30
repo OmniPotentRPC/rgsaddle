@@ -97,9 +97,11 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_covalent_radius=. Purpose: Single bond covalent radius in angstrom for 1 <= z <= 96. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_match_endpoints=. Purpose: Compare four relaxed structures without surface calls. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_relax=. Purpose: Polish the 3 * n_atoms coordinates in place by capped L-BFGS. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_topology_config_default=. Purpose: Fill out with the default automatic-topology controls, ABI minor 86. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_min_create=. Purpose: Create a Sella minimum session. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_min_create_on=. Purpose: Same, retracting on a live Constraints chart. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_min_create_internal=. Purpose: Same, QN in the internals chart (Sella InternalPES). Parameters: the declaration. Units: the caller's.
+- =rgsaddle_sella_min_create_auto_internal=. Purpose: QN in automatic redundant internals, ABI minor 86. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_min_create_cell=. Purpose: QN in packed [x; cell_params]. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_min_create_cell_internal=. Purpose: Packed [q_int; cell_params]. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_min_step=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
@@ -113,12 +115,13 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_sella_saddle_create=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_create_on=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_create_internal=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_sella_saddle_create_auto_internal=. Purpose: P-RFO in automatic redundant internals, ABI minor 86. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_create_cell=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_create_cell_internal=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_step=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_position=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_reset=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
-- =rgsaddle_sella_saddle_seed_mode=. Purpose: Seed a Cartesian session's Hessian with a 3N mode and its curvature. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_sella_saddle_seed_mode=. Purpose: Seed a Cartesian or internals session's Hessian with a 3N Cartesian mode and its curvature. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_set_hess_update=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_set_restricted=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_maybe_niggli=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
@@ -252,6 +255,8 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_vineyard_fd=. Purpose: Evaluate the harmonic Vineyard prefactor from dense finite-difference Hessians on `surface` at `x_min` and `x_saddle`. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_band_set_hvp=. Purpose: Register an optional analytic Hessian vector product on a band, ABI minor 81. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_minmode_set_hvp=. Purpose: Register an optional analytic Hessian vector product on a minimum mode session, ABI minor 81. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_sella_saddle_set_hvp=. Purpose: Register an optional analytic Cartesian Hessian vector product on a Sella saddle session, ABI minor 86. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_saddle_index_with_modes=. Purpose: Certify one point with optional Ritz mode vectors and an optional analytic Cartesian Hessian vector product, ABI minor 86. Parameters: the declaration. Units: the caller's.
 
 * Types and callbacks
 
@@ -316,6 +321,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_irc_config_t=. Purpose: C struct typedef in include/rgsaddle.h.
 - =rgsaddle_irc_match_t=. Purpose: Labelled IRC endpoint comparison, ABI minor 82.
 - =rgsaddle_irc_relax_config_t=. Purpose: Controls for one Cartesian IRC endpoint, ABI 2.83.
+- =rgsaddle_topology_config_t=. Purpose: Configuration for automatic redundant internal coordinates, ABI minor 86.
 - =rgsaddle_sella_min_config_t=. Purpose: Sella order-0 (QN + trust).
 - =rgsaddle_sella_saddle_config_t=. Purpose: Sella order-1 (P-RFO + trust).
 - =rgsaddle_constraints_config_t=. Purpose: Empty Constraints chart.

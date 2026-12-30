@@ -7,6 +7,14 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 <!-- towncrier release notes start -->
 
+## [3.8.0] - 2026-12-30
+
+### Added
+
+- Expose automatic redundant internal Sella sessions (`rgsaddle_topology_config_t`, `rgsaddle_topology_config_default`, `rgsaddle_sella_min_create_auto_internal`, `rgsaddle_sella_saddle_create_auto_internal`), optional analytic Cartesian Hessian vector products on Sella saddle sessions (`rgsaddle_sella_saddle_set_hvp`), and Cartesian mode seeding on internal Sella saddle sessions (`rgsaddle_sella_saddle_seed_mode`) at ABI minor 86.
+- Add `rgsaddle_saddle_index_with_modes` at ABI minor 86 to return up to `mode_capacity` row-major unit Ritz vectors in ascending curvature order and accept an optional analytic Hessian vector product callback (`rgsaddle_minmode_hvp_fn`) with zero gradient calls when both `hvp` and `gradient` are provided.
+
+
 ## [3.7.1] - 2026-12-30
 
 ### Fixed
