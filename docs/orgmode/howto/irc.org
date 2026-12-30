@@ -90,12 +90,23 @@ fn main() -> Result<(), SaddleError> {
 ~set_direction~ restores the saddle and reverses the launch. ~reset~ clears the approximation at a surface change. A sphere step rejects an energy increase above its specified numerical threshold and reduces the radius.
 The report's ~arc~ grows by the displacement that a step keeps, so a step whose trials were all refused leaves it as it is.
 Each later step without a rejection doubles the radius back up to the requested one.
+The radius never grows past a smaller value requested by the caller.
+
+If the first trial on the smallest GS2 sphere goes uphill, the next step
+would start at the same coordinates with the same model.
+When the force is already small, the walker measures the curvature along
+the launch mode.
+If the curvature is negative and the mode still points downhill in the
+direction of this branch, it tries the chord along that mode on the
+requested sphere.
+The trial counts against ~max_inner~ and must lower the measured energy.
+The arc grows by the length of the accepted chord in the mass metric.
 ~set_direction~ starts each branch at the requested radius.
 
 Step until the report sets ~at_minimum~.
 A sphere-step report sets it once the step is past the kick and the largest force is at or below ~force_tol~.
 One Hessian action at that point must also give positive curvature along the launch mode.
-That action is the only extra surface call, and it is made only once the force is at or below ~force_tol~.
+The walker checks this curvature only when the force is at or below ~force_tol~.
 The sphere radius does not enter, so a branch whose radius was halved still stops on its force.
 A point beside the saddle, where the curvature along the mode is still negative, does not stop.
 Through the C interface, ~rgsaddle_irc_step~ writes ~RGSADDLE_STATUS_CONVERGED~ to the report's ~status~ on that step.

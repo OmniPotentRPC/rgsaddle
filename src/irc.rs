@@ -109,7 +109,8 @@ pub struct IrcConfig {
     /// Sphere radius in the session metric (Sella `dx`) and Morokuma `h`: the
     /// mass-weighted step length, in sqrt(amu) Angstrom for [`IrcSession::new`].
     /// [`IrcKind::Gs2`] uses `dx / 2` for its sphere. A rejected trial halves it down
-    /// to `1e-4` and later steps double it back to the requested value. Default 0.1.
+    /// to the smaller of `dx` and `1e-4`. A stalled [`IrcKind::Gs2`] branch can
+    /// retry on the requested sphere along a downhill launch mode. Default 0.1.
     pub dx: f64,
     /// The search stops when [`Self::force_gate`] applied to the gradient falls to
     /// this value or below, in eV/Angstrom. Default 0.05.
@@ -724,6 +725,14 @@ impl IrcSession {
         if kicked || max_force > self.config.force_tol {
             return Ok(false);
         }
+        Ok(self.mode_curvature(surface, g)? > 0.0)
+    }
+
+    fn mode_curvature<S: PointSurface>(
+        &self,
+        surface: &S,
+        g: &Array1<f64>,
+    ) -> Result<f64, SaddleError> {
         let hv = hessian_action(
             surface,
             self.x.view(),
@@ -735,7 +744,28 @@ impl IrcSession {
         if !curv.is_finite() {
             return Err(SaddleError::NonFinite("irc curvature"));
         }
-        Ok(curv > 0.0)
+        Ok(curv)
+    }
+
+    /// On the smallest GS2 sphere an uphill first trial leaves the point,
+    /// gradient and model identical for the next move. If the launch mode
+    /// still has negative curvature and points downhill on this branch,
+    /// try its chord on the requested sphere. The usual force and curvature
+    /// tests still apply at the accepted point.
+    fn downhill_chord<S: PointSurface>(
+        &mut self,
+        surface: &S,
+        g: &Array1<f64>,
+    ) -> Result<Option<Array1<f64>>, SaddleError> {
+        let launch = self.kick_vector(self.direction)?;
+        if dot(g.view(), launch.view()) >= 0.0 || self.mode_curvature(surface, g)? >= 0.0 {
+            return Ok(None);
+        }
+        self.config.dx = self.dx_target;
+        self.d1 = self.pivot_offset(g)?;
+        let offset = self.metric.multiply_sqrt(self.d1.view())?;
+        let chord = chord_exit(&offset, &launch, &self.trust(), &self.metric)?;
+        Ok(Some(chord))
     }
 
     /// One outer IRC move. [`IrcKind::SellaSphere`] and [`IrcKind::Gs2`]
@@ -832,11 +862,17 @@ impl IrcSession {
         let mut g = g0;
         let mut max_force = max_force0;
         let mut rejected = false;
+        let floor = self.dx_target.min(1.0e-4);
+        let mut chord = None;
         let mut last_step: Option<Array1<f64>> = None;
         for _ in 0..self.config.max_inner {
             inner_steps += 1;
             let spectrum = self.model_spectrum()?;
-            let s = self.restricted_increment(&g, &spectrum)?;
+            let retry = chord.is_some();
+            let s = match chord.take() {
+                Some(step) => step,
+                None => self.restricted_increment(&g, &spectrum)?,
+            };
             if !s.iter().all(|v| v.is_finite()) {
                 return Err(SaddleError::NonFinite("irc step"));
             }
@@ -887,8 +923,20 @@ impl IrcSession {
             axpy(1.0, s.view(), &mut trial);
             let ev = surface.eval(trial.view())?;
             require_finite(ev.0, &ev.1, self.metric.len())?;
-            if ev.0 > energy + 1.0e-8 {
-                self.config.dx = (self.config.dx * 0.5).max(1.0e-4);
+            if ev.0 > energy + 1.0e-8 || (retry && ev.0 >= energy) {
+                if self.config.kind == IrcKind::Gs2
+                    && !kicked
+                    && inner_steps == 1
+                    && inner_steps < self.config.max_inner
+                    && radius <= floor
+                    && max_force <= self.config.force_tol
+                {
+                    chord = self.downhill_chord(surface, &g)?;
+                    if chord.is_some() {
+                        continue;
+                    }
+                }
+                self.config.dx = (radius * 0.5).max(floor);
                 rejected = true;
                 break;
             }
@@ -902,6 +950,9 @@ impl IrcSession {
             self.update_model(&s_mw, &y_mw);
             g = ev.1;
             max_force = self.force_scalar(g.view());
+            if retry {
+                break;
+            }
             let g_path = self.path_force(&g)?;
             let fmax_path = nrminf(g_path.view());
             let bound = self.trust().on_bound(&Array1::zeros(s.len()), 1e-8);
@@ -1474,7 +1525,10 @@ mod tests {
             let report = walk.step(&Valley).unwrap();
             assert!(!report.at_minimum);
             assert!(report.energy < initial);
-            assert_eq!(report.energy.to_bits(), Valley.eval(walk.x.view()).unwrap().0.to_bits());
+            assert_eq!(
+                report.energy.to_bits(),
+                Valley.eval(walk.x.view()).unwrap().0.to_bits()
+            );
             assert_eq!(report.inner_steps, 2);
             assert!(sign * (walk.x[0] - start[0]) > 0.0);
             assert_eq!(walk.x[1].to_bits(), start[1].to_bits());
