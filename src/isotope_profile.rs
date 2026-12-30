@@ -235,8 +235,8 @@ fn cholesky_3x3_solve(s: [[f64; 3]; 3], rhs: [f64; 3]) -> Option<[f64; 3]> {
     for i in 0..3 {
         for j in 0..=i {
             let mut sum = s[i][j];
-            for k in 0..j {
-                sum -= l[i][k] * l[j][k];
+            for (&l_ik, &l_jk) in l[i][..j].iter().zip(&l[j][..j]) {
+                sum -= l_ik * l_jk;
             }
             if i == j {
                 if !(sum > 0.0 && sum.is_finite()) {
