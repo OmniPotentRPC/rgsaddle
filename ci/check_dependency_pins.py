@@ -11,7 +11,8 @@ The checks cover every workspace member here and the dependent under
 or branch, asks for the exact version of the crate at that rev, and one
 crate name has one git source. Every git source in a lockfile is that
 rev. ``cargo tree -d`` over all features, targets and edge kinds lists
-one copy of each crate in ``OWN`` and of each git crate.
+one copy of each crate in ``OWN`` and of each git crate, apart from the
+older releases in ``BEHIND``.
 """
 
 from __future__ import annotations
@@ -40,6 +41,12 @@ OWN = frozenset(
         "rgsaddle",
     }
 )
+# Older releases that may stand beside the current one. rgdesc-core 0.5.3
+# needs linkcell 0.9 and minimage 0.3, and rgpot-core 4.1 needs linkcell 0.9.
+# Both use them only inside, so no type of the older copy meets one of
+# rgsaddle. Two copies of the current release still fail. Remove an entry
+# when neither crate needs it.
+BEHIND = {"linkcell": "0.9.", "minimage": "0.3."}
 SHA = re.compile(r"[0-9a-f]{40}")
 LOCKED_GIT = re.compile(
     r"git\+(?P<url>[^?#]+)\?rev=(?P<rev>[0-9a-f]{40})#(?P<precise>[0-9a-f]{40})"
@@ -54,6 +61,10 @@ TREE_ARGS = [
     "-e",
     "normal,build,dev",
 ]
+
+
+def is_behind(name: str, version: str) -> bool:
+    return name in BEHIND and version.startswith(BEHIND[name])
 
 
 def cargo(args: list[str], cwd: Path) -> str:
@@ -76,7 +87,7 @@ def check_lock(where: Path, label: str) -> list[str]:
     for pkg in lock_packages(where):
         name = pkg["name"]
         source = pkg.get("source", "")
-        if name in OWN:
+        if name in OWN and not is_behind(name, pkg["version"]):
             by_name.setdefault(name, []).append(f"{pkg['version']} ({source or 'local'})")
         if not source.startswith("git+"):
             continue
@@ -140,7 +151,7 @@ def tree_copies(where: Path, extra: list[str]) -> dict[str, set[tuple[str, str]]
     copies: dict[str, set[tuple[str, str]]] = {}
     for line in out.splitlines():
         m = TREE_LINE.fullmatch(line.strip())
-        if m is None:
+        if m is None or is_behind(m["name"], m["version"]):
             continue
         rest = m["rest"].replace("(*)", "").replace("(proc-macro)", "").strip()
         copies.setdefault(m["name"], set()).add((m["version"], rest.strip("()") or "crates.io"))

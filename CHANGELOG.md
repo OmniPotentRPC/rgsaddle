@@ -11,9 +11,12 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Breaking
 
-- rgsaddle builds on eindir-core 0.8.1 and linkcell 0.9.0.
+- rgsaddle builds on eindir-core 0.8.1, linkcell 0.10.0 and minimage 0.4.0.
   It asks for rgmin 2.3.4 or later.
-  `rgsaddle::mic::Cell` is now the linkcell 0.9 cell.
+  `rgsaddle::mic::Cell` is now the linkcell 0.10 cell, and calls that take or return a `minimage::Cell` use the type of minimage 0.4.
+  In a very slanted cell minimage 0.3 could return an image that was not the nearest, which 0.4 corrects.
+  In a cell with an axis shorter than the cutoff a distance can differ in its last bits.
+  The features `descriptor-core`, `descriptor`, `lammps` and `pafi-repro` also build linkcell 0.9, which rgdesc-core and rgpot-core use inside. No type of it is part of the interface.
   The `descriptor` feature uses rgdesc-core and rgdesc-conf 0.5.3.
   The `conf` feature uses rgconf 0.10.
   The `lammps` and `pafi-repro` features use rgpot-core 4.1.0 or later.

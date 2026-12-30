@@ -295,7 +295,7 @@ const LINKCELL_MAX_CELLS: i64 = 16_777_216;
 
 /// Partner stencil past which a thin cell uses the image walk.
 ///
-/// linkcell clamps the bin edge to the shortest width, so a thin
+/// The estimate clamps the bin edge to the shortest width, so a thin
 /// axis fills the long axes with bins of that width and every bin keeps
 /// a partner for each image inside the cutoff. The partner count over
 /// all bins is past the budget, so the search uses the image walk.
@@ -308,9 +308,13 @@ struct LinkcellStencil {
     partners: i64,
 }
 
-/// Bin edge of linkcell 0.9: `default_edge` is `cutoff / k` with `k` in
-/// 1..=6 from the ideal-gas occupancy, then `target_edge` clamps it to
-/// the shortest cell width.
+/// Bin edge for the partner estimate: `cutoff / k` with `k` in 1..=6 from
+/// the ideal-gas occupancy, clamped to the shortest cell width.
+///
+/// This is the rule of linkcell 0.9. Since 0.10 linkcell bins the long
+/// axes of a cell with an axis shorter than the cutoff more coarsely, so
+/// the estimate is rough there. It only selects one of two searches that
+/// find the same pairs.
 fn linkcell_bin_edge(widths: [f64; 3], n: usize, cutoff: f64) -> f64 {
     const VISIT_COST: f64 = 8.0;
     let mut per = n as f64;
@@ -334,7 +338,7 @@ fn linkcell_bin_edge(widths: [f64; 3], n: usize, cutoff: f64) -> f64 {
     edge
 }
 
-/// Images, bins, and partner entries `pairs_within` would build.
+/// Estimated images, bins, and partner entries of `pairs_within`.
 ///
 /// `None` when a count is not finite. The caller then leaves the search
 /// to linkcell, which reports that input as an error.

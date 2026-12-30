@@ -1277,7 +1277,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "96ccb455b7d772b0f9fa25149987a957110be6f605e727338b8e0ac381a97d32"
 dependencies = [
  "cc",
- "minimage",
+ "minimage 0.3.6",
+]
+
+[[package]]
+name = "linkcell"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1914fd43056342c5d4b9f8d0cd1b3cd9c07ee380b03d2c274b7f920a621f4ab4"
+dependencies = [
+ "cc",
+ "minimage 0.4.0",
 ]
 
 [[package]]
@@ -1354,6 +1364,12 @@ name = "minimage"
 version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3be5319bf81ad870d98822fa092316c2341b69452c9c09b5521d5c2e0ca0248f"
+
+[[package]]
+name = "minimage"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8499b5e3da48c667fc592235d4876c5ebdd87bb82bce8993d115a863bbe7f690"
 
 [[package]]
 name = "minimal-lexical"
@@ -2056,8 +2072,8 @@ checksum = "17464fb8043a81d42ccebcd0e82a6c904f7181c0ae535aab73be8ac827642663"
 dependencies = [
  "faer",
  "libm",
- "linkcell",
- "minimage",
+ "linkcell 0.9.0",
+ "minimage 0.3.6",
  "ndarray",
  "rgsafemath-core",
  "serde",
@@ -2099,7 +2115,7 @@ dependencies = [
  "dlpk",
  "eindir-core",
  "libloading",
- "linkcell",
+ "linkcell 0.9.0",
  "maryada",
 ]
 
@@ -2126,8 +2142,8 @@ dependencies = [
  "flate2",
  "libc",
  "libloading",
- "linkcell",
- "minimage",
+ "linkcell 0.10.0",
+ "minimage 0.4.0",
  "ndarray",
  "proptest",
  "rayon",

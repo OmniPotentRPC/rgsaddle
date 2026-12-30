@@ -11,12 +11,15 @@ The table lists the versions that moved.
 |-------+-----+-----|
 | rgmin | 2.2.1 | 2.3.4 or later |
 | eindir-core | 0.6 | 0.8.1 |
-| linkcell | 0.8.9 | 0.9.0 |
+| linkcell | 0.8.9 | 0.10.0 |
+| minimage | 0.3.6 | 0.4.0 |
 | rgdesc-core, rgdesc-conf | 0.4 | 0.5.3 |
 | rgconf | 0.6 to 0.8 | 0.10 |
 | rgpot-core | 3.8 | 4.1 |
 
-~rgsaddle::mic::Cell~ is the linkcell 0.9 cell.
+~rgsaddle::mic::Cell~ is the linkcell 0.10 cell.
+Calls that take or return a ~minimage::Cell~, such as ~GeodesicConfig~ and ~SymmetryUniqueRegion~, use the type of minimage 0.4.
+A ~match~ on ~linkcell::Error~ or ~minimage::Error~ needs a wildcard arm.
 The ~descriptor~ feature exchanges rgdesc 0.5 types, and ~conf~ exchanges rgconf 0.10 types.
 The C library exports the eindir-core 0.8 ABI, which reports objective layout 3.
 ~cargo cinstall~ installs the shared library as ~librgsaddle.so.4~, so a program linked with ~librgsaddle.so.3~ has to be linked again.
