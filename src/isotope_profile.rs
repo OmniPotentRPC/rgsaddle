@@ -1330,8 +1330,7 @@ impl CertifiedIsotopeProfile {
                 }
                 x /= max_abs;
                 iterations = it;
-                if let Ok((h, he)) =
-                    anchored_action(self.k_sad.view(), x.view())
+                if let Ok((h, he)) = anchored_action(self.k_sad.view(), x.view())
                     && let Ok(cert) =
                         certify_negative_mode_from_action(&masses, x.view(), h.view(), he.view())
                     && (cert.mu_hi - cert.mu_lo).next_up() <= (rel_tol * cert.mu_lo).next_down()
