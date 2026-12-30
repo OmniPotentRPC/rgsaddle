@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 #define RGSADDLE_ABI_MAJOR 2u
-#define RGSADDLE_ABI_MINOR 85u
+#define RGSADDLE_ABI_MINOR 86u
 
 /**
  * Band config flags bit 0. When set, each evaluation calls the surface
@@ -1492,6 +1492,33 @@ rgsaddle_status_t rgsaddle_irc_relax(
 typedef struct RgsaddleSellaMin RgsaddleSellaMin;
 typedef struct RgsaddleConstraints RgsaddleConstraints;
 
+/**
+ * Configuration for automatic redundant internal coordinates, ABI minor 86.
+ * Fill defaults with rgsaddle_topology_config_default or pass NULL to use them.
+ */
+typedef struct {
+  rgsaddle_version_t version;
+  uint64_t flags;
+  double bond_scale;
+  double weld_growth;
+  double linear_tol;
+  double planar_tol;
+  double dummy_distance;
+  double sv_tol;
+  double back_transform_tol;
+  int64_t max_weld_rounds;
+  int64_t back_transform_iterations;
+  int32_t require_complete;
+  int32_t reserved;
+} rgsaddle_topology_config_t;
+
+/**
+ * Fill out with the default automatic-topology controls, ABI minor 86.
+ * Returns RGSADDLE_NULL_REPORT when out is NULL.
+ */
+rgsaddle_status_t rgsaddle_topology_config_default(
+    rgsaddle_topology_config_t *out);
+
 /** Sella order-0 (QN + trust). Default geometry is the rigid quotient. */
 typedef struct {
   rgsaddle_version_t version;
@@ -1518,6 +1545,15 @@ RgsaddleSellaMin *rgsaddle_sella_min_create_internal(
     const rgsaddle_sella_min_config_t *config, int64_t n_atoms,
     const double *position, const double *masses,
     const RgsaddleConstraints *cons);
+/**
+ * QN in automatic redundant internals, ABI minor 86. `elements` holds n_atoms
+ * atomic numbers; `cell` is row-major 3x3 or NULL for a non-periodic molecule;
+ * `topology` is NULL for published defaults.
+ */
+RgsaddleSellaMin *rgsaddle_sella_min_create_auto_internal(
+    const rgsaddle_sella_min_config_t *config, int64_t n_atoms,
+    const double *position, const double *masses, const uint8_t *elements,
+    const double *cell, const rgsaddle_topology_config_t *topology);
 /**
  * QN in packed [x; cell_params]. `cell` is row-major 3x3. `mask` is
  * 9 ints (nonzero = free); NULL means all nine free.
@@ -1571,6 +1607,15 @@ RgsaddleSellaSaddle *rgsaddle_sella_saddle_create_internal(
     const rgsaddle_sella_saddle_config_t *config, int64_t n_atoms,
     const double *position, const double *masses,
     const RgsaddleConstraints *cons);
+/**
+ * P-RFO in automatic redundant internals, ABI minor 86. `elements` holds
+ * n_atoms atomic numbers; `cell` is row-major 3x3 or NULL for a non-periodic
+ * molecule; `topology` is NULL for published defaults.
+ */
+RgsaddleSellaSaddle *rgsaddle_sella_saddle_create_auto_internal(
+    const rgsaddle_sella_saddle_config_t *config, int64_t n_atoms,
+    const double *position, const double *masses, const uint8_t *elements,
+    const double *cell, const rgsaddle_topology_config_t *topology);
 RgsaddleSellaSaddle *rgsaddle_sella_saddle_create_cell(
     const rgsaddle_sella_saddle_config_t *config, int64_t n_atoms,
     const double *position, const double *masses, const double *cell,
@@ -1586,9 +1631,10 @@ rgsaddle_status_t rgsaddle_sella_saddle_step(RgsaddleSellaSaddle *session,
 rgsaddle_status_t rgsaddle_sella_saddle_position(const RgsaddleSellaSaddle *session,
                                    double *out);
 rgsaddle_status_t rgsaddle_sella_saddle_reset(RgsaddleSellaSaddle *session);
-/** Seed a Cartesian session's Hessian with a 3N mode and its curvature.
- * The mode is projected onto the live tangent space; no surface call is made.
- * Internal and variable-cell sessions refuse Cartesian seeds. */
+/** Seed a Cartesian or internals session's Hessian with a 3N Cartesian mode
+ * and its curvature. Cartesian sessions project onto the live tangent space;
+ * internals sessions map through the real-atom Wilson Jacobian. No surface
+ * call is made. Variable-cell sessions refuse Cartesian seeds. */
 rgsaddle_status_t rgsaddle_sella_saddle_seed_mode(
     RgsaddleSellaSaddle *session, const double *mode, double curvature);
 rgsaddle_status_t rgsaddle_sella_saddle_set_hess_update(RgsaddleSellaSaddle *session,
@@ -3329,6 +3375,17 @@ rgsaddle_status_t rgsaddle_band_set_hvp(RgsaddleBand *band,
 rgsaddle_status_t rgsaddle_minmode_set_hvp(RgsaddleMinMode *session,
                                            rgsaddle_minmode_hvp_fn hvp,
                                            void *user, int64_t n_dof);
+
+/**
+ * Register an optional analytic Cartesian Hessian vector product on a Sella
+ * saddle session, ABI minor 86. n_dof is 3 * n_atoms. NULL hvp clears the
+ * callback and restores finite differences. A NULL session returns
+ * RGSADDLE_NULL_SESSION. Any other length returns RGSADDLE_SHAPE and leaves
+ * the stored callback unchanged.
+ */
+rgsaddle_status_t rgsaddle_sella_saddle_set_hvp(RgsaddleSellaSaddle *session,
+                                                rgsaddle_minmode_hvp_fn hvp,
+                                                void *user, int64_t n_dof);
 
 #ifdef __cplusplus
 }

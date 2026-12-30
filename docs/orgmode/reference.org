@@ -314,7 +314,21 @@ For config minors 5 through 62 this field is read as given, so 0 disables the an
 From minor 63, 0 keeps the Rust default unless flag bit 0, =RGSADDLE_MINMODE_EXPLICIT_ROTATION_ANGLE_TOL=, is set; then 0 disables it.
 The Rust default is five degrees. With an explicit 0 (legacy minors, or minor 63 with the explicit flag) the stop is off.
 Both fields are read only from a config whose version minor is 5 or newer.
-=RGSADDLE_ABI_MINOR= is 85.
+=RGSADDLE_ABI_MINOR= is 86.
+From minor 86, =rgsaddle_topology_config_default= fills
+=rgsaddle_topology_config_t= with the published automatic topology defaults,
+and =rgsaddle_sella_min_create_auto_internal= and
+=rgsaddle_sella_saddle_create_auto_internal= open Sella minimum and saddle
+sessions on automatic redundant internal coordinates from atomic numbers,
+an optional row-major 3x3 cell, and an optional topology configuration.
+=rgsaddle_sella_saddle_set_hvp= registers an optional analytic Cartesian
+Hessian vector product on a Sella saddle session (Cartesian or internals,
+with the geometric Christoffel correction applied from the chart Jacobian
+without extra surface evaluations).
+=rgsaddle_sella_saddle_seed_mode= and =InternalPes::seed_cartesian_mode=
+(with =InternalPes::update_kind= and =InternalPes::install_hessian=) map a
+Cartesian mode and curvature through the real-atom Wilson Jacobian into an
+internals session.
 The Rust function =irc::launch_shift= and its C binding from minor 85,
 =rgsaddle_irc_launch_shift=, check whether a residual force
 can make the first step of one branch go uphill. For three atoms, pass three

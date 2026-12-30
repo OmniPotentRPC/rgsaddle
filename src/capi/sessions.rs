@@ -179,6 +179,38 @@ pub struct RgsaddleSellaMin {
 pub struct RgsaddleSellaSaddle {
     session: SellaSaddleSession,
     n_atoms: i64,
+    hvp: Option<StoredHvp<RgsaddleMinmodeHvpFn>>,
+}
+
+#[repr(C)]
+/// Configuration for automatic redundant internal coordinates (ABI minor 86).
+pub struct RgsaddleTopologyConfig {
+    /// ABI version this value was built against.
+    pub version: RgsaddleVersion,
+    /// Bit flags. Must be zero in ABI minor 86.
+    pub flags: u64,
+    /// Covalent-radius bond cutoff multiplier (`sigma`).
+    pub bond_scale: f64,
+    /// Multiplier applied to `bond_scale` on each fragment-welding round.
+    pub weld_growth: f64,
+    /// Near-linear bend angle tolerance in radians.
+    pub linear_tol: f64,
+    /// Near-planar three-neighbour umbrella tolerance in radians.
+    pub planar_tol: f64,
+    /// Distance of a dummy atom from its vertex in the host's length unit.
+    pub dummy_distance: f64,
+    /// Wilson singular-value cutoff.
+    pub sv_tol: f64,
+    /// Back-transformation Cartesian convergence threshold.
+    pub back_transform_tol: f64,
+    /// Maximum fragment-welding rounds.
+    pub max_weld_rounds: i64,
+    /// Maximum Newton iterations per back-transformation.
+    pub back_transform_iterations: i64,
+    /// Nonzero (1) requires full rigid-quotient rank; 0 allows incomplete charts.
+    pub require_complete: i32,
+    /// Reserved padding; must be zero.
+    pub reserved: i32,
 }
 
 /// The RgsaddleConstraints.
@@ -1539,6 +1571,135 @@ pub unsafe extern "C" fn rgsaddle_sella_min_create_internal(
     }
 }
 
+unsafe fn parse_topology_config(
+    topology: *const RgsaddleTopologyConfig,
+) -> Option<crate::TopologyConfig> {
+    if topology.is_null() {
+        return Some(crate::TopologyConfig::default());
+    }
+    let cfg = unsafe { &*topology };
+    if cfg.version.major != RGSADDLE_ABI_MAJOR || cfg.flags != 0 || cfg.reserved != 0 {
+        return None;
+    }
+    if cfg.require_complete != 0 && cfg.require_complete != 1 {
+        return None;
+    }
+    let max_weld_rounds = usize::try_from(cfg.max_weld_rounds).ok()?;
+    let back_transform_iterations = usize::try_from(cfg.back_transform_iterations).ok()?;
+    Some(
+        crate::TopologyConfig::default()
+            .with_bond_scale(cfg.bond_scale)
+            .with_weld_growth(cfg.weld_growth)
+            .with_max_weld_rounds(max_weld_rounds)
+            .with_linear_tol(cfg.linear_tol)
+            .with_planar_tol(cfg.planar_tol)
+            .with_dummy_distance(cfg.dummy_distance)
+            .with_sv_tol(cfg.sv_tol)
+            .with_require_complete(cfg.require_complete == 1)
+            .with_back_transform_iterations(back_transform_iterations)
+            .with_back_transform_tol(cfg.back_transform_tol),
+    )
+}
+
+unsafe fn parse_optional_cell(cell: *const f64) -> Option<Option<Cell>> {
+    if cell.is_null() {
+        return Some(None);
+    }
+    let c = unsafe { slice::from_raw_parts(cell, 9) };
+    Cell::from_vectors(
+        [c[0], c[1], c[2]],
+        [c[3], c[4], c[5]],
+        [c[6], c[7], c[8]],
+        [0.0, 0.0, 0.0],
+    )
+    .ok()
+    .map(Some)
+}
+
+/// Fill `out` with the published automatic-topology defaults (ABI minor 86).
+///
+/// # Safety
+/// `out` must be null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_topology_config_default(out: *mut RgsaddleTopologyConfig) -> i32 {
+    if out.is_null() {
+        return RGSADDLE_NULL_REPORT;
+    }
+    let d = crate::TopologyConfig::default();
+    unsafe {
+        out.write(RgsaddleTopologyConfig {
+            version: RgsaddleVersion {
+                major: RGSADDLE_ABI_MAJOR,
+                minor: RGSADDLE_ABI_MINOR,
+            },
+            flags: 0,
+            bond_scale: d.bond_scale,
+            weld_growth: d.weld_growth,
+            linear_tol: d.linear_tol,
+            planar_tol: d.planar_tol,
+            dummy_distance: d.dummy_distance,
+            sv_tol: d.sv_tol,
+            back_transform_tol: d.back_transform_tol,
+            max_weld_rounds: d.max_weld_rounds as i64,
+            back_transform_iterations: d.back_transform_iterations as i64,
+            require_complete: i32::from(d.require_complete),
+            reserved: 0,
+        });
+    }
+    RGSADDLE_OK
+}
+
+/// # Safety
+/// `elements` holds `n_atoms` atomic numbers; `cell` is 9 doubles or NULL;
+/// `topology` is a live config or NULL for defaults. QN runs in automatic
+/// redundant internals (ABI minor 86).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_sella_min_create_auto_internal(
+    config: *const RgsaddleSellaMinConfig,
+    n_atoms: i64,
+    position: *const f64,
+    masses: *const f64,
+    elements: *const u8,
+    cell: *const f64,
+    topology: *const RgsaddleTopologyConfig,
+) -> *mut RgsaddleSellaMin {
+    if config.is_null()
+        || position.is_null()
+        || masses.is_null()
+        || elements.is_null()
+        || n_atoms < 1
+    {
+        return std::ptr::null_mut();
+    }
+    let cfg = unsafe { &*config };
+    if cfg.version.major != RGSADDLE_ABI_MAJOR {
+        return std::ptr::null_mut();
+    }
+    let Some(force_gate) = force_gate_of(cfg.force_gate) else {
+        return std::ptr::null_mut();
+    };
+    let Some(topo) = (unsafe { parse_topology_config(topology) }) else {
+        return std::ptr::null_mut();
+    };
+    let Some(lc) = (unsafe { parse_optional_cell(cell) }) else {
+        return std::ptr::null_mut();
+    };
+    let Some(dof) = f64_len(&[3, n_atoms]) else {
+        return std::ptr::null_mut();
+    };
+    let Some(n_mass) = f64_len(&[n_atoms]) else {
+        return std::ptr::null_mut();
+    };
+    let x = Array1::from(unsafe { slice::from_raw_parts(position, dof) }.to_vec());
+    let m = Array1::from(unsafe { slice::from_raw_parts(masses, n_mass) }.to_vec());
+    let z = unsafe { slice::from_raw_parts(elements, n_mass) };
+    let sella = sella_min_config(cfg, force_gate);
+    match SellaMinSession::on_auto_internal(sella, x, m, z, lc.as_ref(), &topo) {
+        Ok(session) => Box::into_raw(Box::new(RgsaddleSellaMin { session, n_atoms })),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
 /// # Safety
 /// `cell` is 9 doubles. `mask` is 9 ints or NULL.
 #[unsafe(no_mangle)]
@@ -1834,7 +1995,11 @@ pub unsafe extern "C" fn rgsaddle_sella_saddle_create(
     let m = Array1::from(unsafe { slice::from_raw_parts(masses, n_mass) }.to_vec());
     let sella = sella_saddle_config(cfg, force_gate);
     match SellaSaddleSession::new(sella, x, m) {
-        Ok(session) => Box::into_raw(Box::new(RgsaddleSellaSaddle { session, n_atoms })),
+        Ok(session) => Box::into_raw(Box::new(RgsaddleSellaSaddle {
+            session,
+            n_atoms,
+            hvp: None,
+        })),
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -1873,7 +2038,11 @@ pub unsafe extern "C" fn rgsaddle_sella_saddle_create_on(
     let m = Array1::from(unsafe { slice::from_raw_parts(masses, n_mass) }.to_vec());
     let sella = sella_saddle_config(cfg, force_gate);
     match SellaSaddleSession::with_chart(sella, x, m, chart.cons.clone()) {
-        Ok(session) => Box::into_raw(Box::new(RgsaddleSellaSaddle { session, n_atoms })),
+        Ok(session) => Box::into_raw(Box::new(RgsaddleSellaSaddle {
+            session,
+            n_atoms,
+            hvp: None,
+        })),
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -1912,7 +2081,66 @@ pub unsafe extern "C" fn rgsaddle_sella_saddle_create_internal(
     let m = Array1::from(unsafe { slice::from_raw_parts(masses, n_mass) }.to_vec());
     let sella = sella_saddle_config(cfg, force_gate);
     match SellaSaddleSession::on_internal(sella, x, m, chart.cons.clone()) {
-        Ok(session) => Box::into_raw(Box::new(RgsaddleSellaSaddle { session, n_atoms })),
+        Ok(session) => Box::into_raw(Box::new(RgsaddleSellaSaddle {
+            session,
+            n_atoms,
+            hvp: None,
+        })),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// # Safety
+/// `elements` holds `n_atoms` atomic numbers; `cell` is 9 doubles or NULL;
+/// `topology` is a live config or NULL for defaults. P-RFO runs in automatic
+/// redundant internals (ABI minor 86).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_sella_saddle_create_auto_internal(
+    config: *const RgsaddleSellaSaddleConfig,
+    n_atoms: i64,
+    position: *const f64,
+    masses: *const f64,
+    elements: *const u8,
+    cell: *const f64,
+    topology: *const RgsaddleTopologyConfig,
+) -> *mut RgsaddleSellaSaddle {
+    if config.is_null()
+        || position.is_null()
+        || masses.is_null()
+        || elements.is_null()
+        || n_atoms < 1
+    {
+        return std::ptr::null_mut();
+    }
+    let cfg = unsafe { &*config };
+    if cfg.version.major != RGSADDLE_ABI_MAJOR {
+        return std::ptr::null_mut();
+    }
+    let Some(force_gate) = force_gate_of(cfg.force_gate) else {
+        return std::ptr::null_mut();
+    };
+    let Some(topo) = (unsafe { parse_topology_config(topology) }) else {
+        return std::ptr::null_mut();
+    };
+    let Some(lc) = (unsafe { parse_optional_cell(cell) }) else {
+        return std::ptr::null_mut();
+    };
+    let Some(dof) = f64_len(&[3, n_atoms]) else {
+        return std::ptr::null_mut();
+    };
+    let Some(n_mass) = f64_len(&[n_atoms]) else {
+        return std::ptr::null_mut();
+    };
+    let x = Array1::from(unsafe { slice::from_raw_parts(position, dof) }.to_vec());
+    let m = Array1::from(unsafe { slice::from_raw_parts(masses, n_mass) }.to_vec());
+    let z = unsafe { slice::from_raw_parts(elements, n_mass) };
+    let sella = sella_saddle_config(cfg, force_gate);
+    match SellaSaddleSession::on_auto_internal(sella, x, m, z, lc.as_ref(), &topo) {
+        Ok(session) => Box::into_raw(Box::new(RgsaddleSellaSaddle {
+            session,
+            n_atoms,
+            hvp: None,
+        })),
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -1964,7 +2192,11 @@ pub unsafe extern "C" fn rgsaddle_sella_saddle_create_cell(
     }
     let sella = sella_saddle_config(cfg, force_gate);
     match SellaSaddleSession::on_cell(sella, x, m, lc, bits) {
-        Ok(session) => Box::into_raw(Box::new(RgsaddleSellaSaddle { session, n_atoms })),
+        Ok(session) => Box::into_raw(Box::new(RgsaddleSellaSaddle {
+            session,
+            n_atoms,
+            hvp: None,
+        })),
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -2027,9 +2259,36 @@ pub unsafe extern "C" fn rgsaddle_sella_saddle_create_cell_internal(
     }
     let sella = sella_saddle_config(cfg, force_gate);
     match SellaSaddleSession::on_cell_internal(sella, x, m, chart.cons.clone(), lc, bits) {
-        Ok(session) => Box::into_raw(Box::new(RgsaddleSellaSaddle { session, n_atoms })),
+        Ok(session) => Box::into_raw(Box::new(RgsaddleSellaSaddle {
+            session,
+            n_atoms,
+            hvp: None,
+        })),
         Err(_) => std::ptr::null_mut(),
     }
+}
+
+/// Register an optional analytic Cartesian Hessian-vector product on a Sella
+/// saddle session (ABI minor 86).
+///
+/// `n_dof` is `3 * n_atoms`. Passing `None` clears the callback and restores
+/// finite differences.
+///
+/// # Safety
+/// `session` must be a live pointer or NULL. `user` must outlive all steps
+/// taken while `hvp` stays registered.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_sella_saddle_set_hvp(
+    session: *mut RgsaddleSellaSaddle,
+    hvp: Option<RgsaddleMinmodeHvpFn>,
+    user: *mut c_void,
+    n_dof: i64,
+) -> i32 {
+    if session.is_null() {
+        return RGSADDLE_NULL_SESSION;
+    }
+    let session = unsafe { &mut *session };
+    store_hvp(&mut session.hvp, hvp, user, n_dof, session.n_atoms)
 }
 
 /// # Safety
@@ -2052,7 +2311,18 @@ pub unsafe extern "C" fn rgsaddle_sella_saddle_step(
     };
     let session = unsafe { &mut *session };
     let cs = CSurface::point(f, user, session.n_atoms);
-    match session.session.step(&cs) {
+    let step = match &session.hvp {
+        Some(hvp) => {
+            let wrapped = PointHvp {
+                inner: &cs,
+                hvp: hvp.hvp,
+                user: hvp.user,
+            };
+            session.session.step(&wrapped)
+        }
+        None => session.session.step(&cs),
+    };
+    match step {
         Ok(report) => {
             let out = unsafe { &mut *out };
             stamp_report(out);
@@ -2101,11 +2371,13 @@ pub unsafe extern "C" fn rgsaddle_sella_saddle_reset(session: *mut RgsaddleSella
     RGSADDLE_OK
 }
 
-/// Seed the Cartesian quasi-Newton model with a measured mode and curvature.
+/// Seed the Cartesian or internals quasi-Newton model with a measured Cartesian
+/// mode and curvature.
 ///
 /// # Safety
 /// `session` must be a live pointer or NULL. `mode` must hold `3 * n_atoms`
-/// doubles or be NULL. The session projects the mode onto its live tangent.
+/// doubles or be NULL. Cartesian sessions project onto their live tangent;
+/// internals sessions map through the real-atom Wilson Jacobian.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rgsaddle_sella_saddle_seed_mode(
     session: *mut RgsaddleSellaSaddle,

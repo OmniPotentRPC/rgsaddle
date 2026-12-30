@@ -419,7 +419,7 @@ impl InternalPes {
     /// Put the dummies on their pins for the real positions `x`,
     /// starting from `dummies`: Gauss-Newton on the dummy slots alone.
     /// The flag says whether the pins are met.
-    fn settle(
+    pub(super) fn settle(
         &self,
         x: ArrayView1<f64>,
         dummies: &Array1<f64>,
@@ -637,7 +637,7 @@ fn guess_matrix(chart: &Constraints) -> Array2<f64> {
 }
 
 /// A [`BfgsModel`] holding `h`, by seeding every eigenmode.
-fn hessian_model(h: &Array2<f64>) -> Result<BfgsModel, SaddleError> {
+pub(super) fn hessian_model(h: &Array2<f64>) -> Result<BfgsModel, SaddleError> {
     let n = h.nrows();
     let (lam, vec) = exact_eigh(h.view())?;
     let mut model = BfgsModel::identity(n);
