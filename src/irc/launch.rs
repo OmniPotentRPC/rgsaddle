@@ -166,7 +166,7 @@ mod tests {
         let shifted = apply(0.75, 1.0).unwrap();
         let reflected = apply(-0.75, 1.0).unwrap();
         let length = blue_norm2(shifted.as_slice().unwrap());
-        assert!(length <= 1.0 && length >= 1.0 - 4.0 * f64::EPSILON);
+        assert!((1.0 - 4.0 * f64::EPSILON..=1.0).contains(&length));
         assert!((shifted[0] + 0.6).abs() <= 2.0 * f64::EPSILON);
         assert!((shifted[1] - 0.8).abs() <= 2.0 * f64::EPSILON);
         assert_eq!(reflected, array![-shifted[0], shifted[1], 0.0]);
