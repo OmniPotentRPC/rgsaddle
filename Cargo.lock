@@ -2177,7 +2177,7 @@ dependencies = [
 
 [[package]]
 name = "rgsaddle"
-version = "3.6.0"
+version = "3.7.0"
 dependencies = [
  "approx",
  "capnp",
@@ -2202,7 +2202,7 @@ dependencies = [
  "rgmin",
  "rgpot-core",
  "rgpot-pair",
- "rgsafemath-core 0.14.1",
+ "rgsafemath-core 0.20.5",
  "rug",
  "sha2",
  "thiserror 2.0.21",
@@ -2217,9 +2217,9 @@ checksum = "6cc4efdfba0fa86351d364f5c4a5f55ec799bef11985ba9276b6e434c4eda981"
 
 [[package]]
 name = "rgsafemath-core"
-version = "0.14.1"
+version = "0.20.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "629127cbcc4c5be13c2b6bc50e96da0e5214993e27314284c12d879bd632c0ce"
+checksum = "d98fcfe8ce509e7790e9531b4ae31916823236e85e40fde367d242d6907b520e"
 dependencies = [
  "ndarray",
 ]

@@ -59,42 +59,12 @@ fn check_gradual_underflow() -> Result<(), SaddleError> {
     Ok(())
 }
 
-/// Outward upper bound on `a + b` for finite nonnegative `a, b`.
-#[inline]
-fn add_up(a: f64, b: f64) -> f64 {
-    if a == 0.0 {
-        b
-    } else if b == 0.0 {
-        a
-    } else {
-        (a + b).next_up()
-    }
-}
-
-/// Outward upper bound on `a * b` for finite nonnegative `a, b`.
-#[inline]
-fn mul_up(a: f64, b: f64) -> f64 {
-    if a == 0.0 || b == 0.0 {
-        0.0
-    } else {
-        (a * b).next_up()
-    }
-}
-
-/// Outward upper bound on `a / b` for finite `a >= 0, b > 0`.
-#[inline]
-fn div_up(a: f64, b: f64) -> f64 {
-    if a == 0.0 { 0.0 } else { (a / b).next_up() }
-}
+use rgsafemath_core::outward::{add_up, div_up, mul_up, sub_down};
 
 /// Outward lower bound on `max(0, a - b)` for finite `a, b`.
 #[inline]
 fn sub_down_pos(a: f64, b: f64) -> f64 {
-    if a <= b {
-        0.0
-    } else {
-        (a - b).next_down().max(0.0)
-    }
+    if a <= b { 0.0 } else { sub_down(a, b).max(0.0) }
 }
 
 /// Higham outward `gamma_m = m u / (1 - m u)`.

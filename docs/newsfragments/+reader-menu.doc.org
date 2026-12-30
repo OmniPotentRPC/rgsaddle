@@ -1,3 +1,0 @@
-The manual lists each section once in the header.
-On a tablet you can use the search field and the project menu without
-scrolling sideways.
