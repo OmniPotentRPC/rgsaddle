@@ -355,9 +355,9 @@ therefore grows as the number of images times the number of Cartesian
 coordinates, rather than cubically in the image count.
 Run ~cargo bench --locked -p rgsaddle-benches --bench band_scaling~ to
 time a preconditioned band step and a 64-image spline. Select
-~--bench irc_mass~ to time the two descent directions. Both benchmarks
-use the workspace lockfile. The library and its examples build without
-the timing harness.
+~--bench irc_mass~ to time eight forward steps with unit and unequal
+masses. Both benchmarks use the workspace lockfile. The library and
+its examples build without the timing harness.
 
 ~examples/band_scaling.rs~ times a climbing-image band with FIRE on an
 adatom hop of an all-pairs Lennard-Jones cluster (the sites of a
