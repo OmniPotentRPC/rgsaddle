@@ -59,12 +59,29 @@ fn c_string(text: &str) -> CString {
     unsafe { CString::from_vec_unchecked(bytes) }
 }
 
+#[cfg(not(kani))]
 pub(super) fn set_last_error(text: &str) {
     let owned = c_string(text);
     LAST_ERROR.with(|slot| {
         *slot.borrow_mut() = owned;
     });
 }
+
+/// `LAST_ERROR` is a thread local with a destructor. The standard library
+/// reaches `catch_unwind` for it, which this verifier cannot lower. The
+/// proofs check the returned value and not the text.
+#[cfg(kani)]
+pub(super) fn set_last_error(_text: &str) {}
+
+#[cfg(not(kani))]
+fn record(err: &SaddleError) {
+    set_last_error(&err.to_string());
+}
+
+/// Formatting loops over the pieces of the message, and the proofs allow no
+/// loop.
+#[cfg(kani)]
+fn record(_err: &SaddleError) {}
 
 pub(super) fn clear_last_error() {
     set_last_error("");
@@ -206,7 +223,7 @@ fn guard_ptr<T>(body: impl FnOnce() -> *mut T) -> *mut T {
 }
 
 pub(super) fn fail(err: &SaddleError) -> i32 {
-    set_last_error(&err.to_string());
+    record(err);
     status_of(err)
 }
 

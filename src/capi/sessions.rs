@@ -445,6 +445,10 @@ unsafe fn irc_inputs(
     if config.is_null() || saddle.is_null() || masses.is_null() || launch.is_null() {
         return Err(SaddleError::Invalid("an IRC argument is NULL".into()));
     }
+    // Before the config is read: a bad count refuses the call by itself.
+    if n_atoms < 1 {
+        return Err(SaddleError::Shape("an IRC needs an atom".into()));
+    }
     let cfg = unsafe { &*config };
     if cfg.version.major != RGSADDLE_ABI_MAJOR {
         return Err(SaddleError::Invalid(format!(
@@ -455,9 +459,6 @@ unsafe fn irc_inputs(
     let (Some(dof), Some(n_mass)) = (f64_len(&[3, n_atoms]), f64_len(&[n_atoms])) else {
         return Err(SaddleError::Shape(format!("{n_atoms} atoms")));
     };
-    if n_mass == 0 {
-        return Err(SaddleError::Shape("an IRC needs an atom".into()));
-    }
     let force_gate = force_gate_of(cfg.force_gate)
         .ok_or_else(|| SaddleError::Invalid(format!("unknown force gate {}", cfg.force_gate)))?;
     let kind = irc_kind_of(cfg)
