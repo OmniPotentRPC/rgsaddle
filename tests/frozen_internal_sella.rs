@@ -1,8 +1,9 @@
 //! Frozen-atom and hybrid active-region internal coordinate tests for Sella.
 
 use ndarray::{Array1, ArrayView1};
+use rgsaddle::mic::Cell;
 use rgsaddle::{
-    CartAxis, Cell, Constraints, ForceGate, HessUpdate, PointSurface, SaddleError, SellaMinConfig,
+    CartAxis, Constraints, ForceGate, HessUpdate, PointSurface, SaddleError, SellaMinConfig,
     SellaMinSession, SellaSaddleConfig, SellaSaddleSession, TopologyConfig, Translation,
 };
 
@@ -156,7 +157,7 @@ fn periodic_frozen_slab_auto_internal_min_and_saddle_keep_substrate_fixed() {
     };
     let min_cfg = SellaMinConfig::default()
         .with_force_tol(1e-5)
-        .with_force_gate(ForceGate::MaxAtom);
+        .with_force_gate(ForceGate::MaxForceOnAtom);
     let mut min_sess = SellaMinSession::on_auto_internal_frozen(
         min_cfg,
         start.clone(),
@@ -197,7 +198,7 @@ fn periodic_frozen_slab_auto_internal_min_and_saddle_keep_substrate_fixed() {
     };
     let sad_cfg = SellaSaddleConfig::default()
         .with_force_tol(1e-5)
-        .with_force_gate(ForceGate::MaxAtom);
+        .with_force_gate(ForceGate::MaxForceOnAtom);
     let mut sad_sess = SellaSaddleSession::on_auto_internal_frozen(
         sad_cfg,
         start.clone(),
