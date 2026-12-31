@@ -97,7 +97,8 @@ fn uncoupled_parts(a: ArrayView2<f64>) -> Vec<Vec<usize>> {
 /// row up (Martin, Reinsch, and Wilkinson, Numer. Math. 11, 181 (1968),
 /// <doi:10.1007/BF02161841>), and the implicit QL iteration finds the spectrum
 /// of that form. Both steps lose the small eigenvalues of a graded matrix
-/// unless its large entries stand last, which is the order of `part`.
+/// unless its large entries stand last, which is the order of `part`. Rows in
+/// two groups of very different size lose them in either order.
 fn part_eigh(a: ArrayView2<f64>, part: &[usize]) -> Result<(Vec<f64>, Vec<f64>), SaddleError> {
     let n = part.len();
     let mut work = Vec::with_capacity(n * n);
