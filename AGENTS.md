@@ -40,7 +40,7 @@ cargo clippy --locked --all-targets --features capi -- -D warnings
 cargo fmt --check
 ```
 
-Check optional feature sets and MSRV (`rust-version` in `Cargo.toml`, currently `1.89`):
+Check optional feature sets and MSRV (`rust-version` in `Cargo.toml`, currently `1.91.1`):
 
 ```sh
 cargo test --locked --features readcon,readcon-db
