@@ -474,6 +474,107 @@ class SellaSaddle:
     def position(self) -> NDArray[numpy.float64]:
         """Copy of the current Cartesian position."""
 
+class IrcReport:
+    @property
+    def energy(self) -> float:
+        """Energy of the accepted point."""
+
+    @property
+    def max_force(self) -> float:
+        """Force norm of the session's force_gate there."""
+
+    @property
+    def arc(self) -> float:
+        """Mass-weighted length of the branch from the saddle."""
+
+    @property
+    def inner_steps(self) -> int:
+        """Inner trials of the step."""
+
+    @property
+    def at_minimum(self) -> bool:
+        """True when the branch has reached its minimum."""
+
+    @property
+    def evaluations(self) -> int:
+        """Surface evaluations of the step."""
+
+class IrcPath:
+    def __len__(self) -> int: ...
+
+    @property
+    def positions(self) -> NDArray[numpy.float64]:
+        """
+        Accepted points in path order, shape (points, 3N). The saddle is not one.
+        """
+
+    @property
+    def energies(self) -> NDArray[numpy.float64]:
+        """Energy of each point."""
+
+    @property
+    def max_forces(self) -> NDArray[numpy.float64]:
+        """Force norm of each point."""
+
+    @property
+    def arcs(self) -> NDArray[numpy.float64]:
+        """Mass-weighted length of the branch from the saddle to each point."""
+
+    @property
+    def at_minimum(self) -> bool:
+        """
+        True when the last point is the minimum, false when the steps ran out first.
+        """
+
+    @property
+    def evaluations(self) -> int:
+        """Surface evaluations of the accepted steps."""
+
+class Irc:
+    def __init__(self, saddle: Annotated[NDArray[numpy.float64], dict(shape=(None,), order='C', device='cpu', writable=False)], masses: Annotated[NDArray[numpy.float64], dict(shape=(None,), order='C', device='cpu', writable=False)], mode: Annotated[NDArray[numpy.float64], dict(shape=(None,), order='C', device='cpu', writable=False)], direction: str = 'forward', *, kind: int = 2, dx: float = 0.1, force_tol: float = 0.05, force_gate: int = 2, max_inner: int = 10, kick: float = 0.0, max_step: float = 0.0, min_step: float = 0.0, adaptive: bool = False) -> None:
+        """
+        Intrinsic reaction coordinate from a first-order saddle. saddle and mode have length 3N and masses has one entry per atom. mode is the Cartesian direction of negative curvature. Its sign is not used: forward is the direction whose first nonzero component is positive. kind is an IrcKind and force_gate a ForceGate. dx is the mass-weighted step. kick is the length of the first displacement, and max_step and min_step bound an adaptive Morokuma step; each is dx when it is not positive.
+        """
+
+    @staticmethod
+    def from_surface(surface: Callable[[numpy.typing.NDArray[numpy.float64]], tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]], saddle: numpy.typing.NDArray[numpy.float64], masses: numpy.typing.NDArray[numpy.float64], seed: numpy.typing.NDArray[numpy.float64], direction: str = 'forward', *, kind: int = 2, dx: float = 0.1, force_tol: float = 0.05, force_gate: int = 2, max_inner: int = 10, kick: float = 0.0, max_step: float = 0.0, min_step: float = 0.0, adaptive: bool = False, dr: float = 0.001, krylov_dim: int = 12) -> Irc:
+        """
+        Same session, launched along the lowest mode of the mass-weighted Hessian at saddle. Lanczos finds it from seed with surface calls dr apart, at most krylov_dim directions.
+        """
+
+    def step(self, surface: Callable[[numpy.typing.NDArray[numpy.float64]], tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]]) -> IrcReport:
+        """
+        Take one step. surface(x) gets one image shaped (1, 3N) and returns the energy, shape (1,), and the gradient, which is minus the force, shape (1, 3N).
+        """
+
+    def trace(self, surface: Callable[[numpy.typing.NDArray[numpy.float64]], tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]], max_steps: int = 500) -> IrcPath:
+        """
+        Step until the branch reaches its minimum or max_steps are spent, and return the branch. A later step reuses the surface call of the one before it. When the surface fails, the exception names the step, path() has the points before it, and a second call goes on from the last of them.
+        """
+
+    def path(self) -> IrcPath:
+        """Accepted points of the branch since the saddle."""
+
+    def position(self) -> NDArray[numpy.float64]:
+        """
+        Copy of the last accepted point, or of the saddle before the first step.
+        """
+
+    def set_direction(self, direction: str) -> None:
+        """
+        Go back to the saddle, forget the branch, and leave it forward or reverse.
+        """
+
+    def set_lengths(self, *, kick: float = 0.0, max_step: float = 0.0, min_step: float = 0.0, adaptive: bool = False) -> None:
+        """
+        Replace the kick and the Morokuma bounds of the constructor. The geometry stays.
+        """
+
+    def reset(self) -> None:
+        """
+        Forget the curvature model, as after a change of the surface. The point and the branch stay.
+        """
+
 class CriticalPoint:
     @property
     def position(self) -> NDArray[numpy.float64]:

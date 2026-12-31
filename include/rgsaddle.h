@@ -1367,7 +1367,7 @@ typedef struct {
 
 /**
  * Create an IRC session. `saddle` and `mode` are 3N, `masses` is N.
- * Returns NULL on invalid shape.
+ * Returns NULL on an invalid argument, and rgsaddle_last_error says which.
  */
 RgsaddleIrc *rgsaddle_irc_create(const rgsaddle_irc_config_t *config,
                                  int64_t n_atoms, const double *saddle,
@@ -1375,14 +1375,15 @@ RgsaddleIrc *rgsaddle_irc_create(const rgsaddle_irc_config_t *config,
 /**
  * Same, but the launch mode is the lowest eigenvector of the
  * mass-weighted Hessian, from Lanczos on the host surface.
- * `seed` is 3N.
+ * `seed` is 3N. A failed surface call also returns NULL.
  */
 RgsaddleIrc *rgsaddle_irc_create_from_surface(
     const rgsaddle_irc_config_t *config, int64_t n_atoms,
     const double *saddle, const double *masses, const double *seed,
     rgsaddle_surface_fn surface, void *user);
 /** On error the session retains the last accepted outer point and its
- * curvature model. Retrying repeats the surface calls. */
+ * curvature model, and rgsaddle_last_error has the reason. Retrying repeats
+ * the surface calls. */
 rgsaddle_status_t rgsaddle_irc_step(RgsaddleIrc *session, rgsaddle_surface_fn surface,
                       void *user, rgsaddle_report_t *out);
 
@@ -1409,7 +1410,8 @@ typedef rgsaddle_status_t (*rgsaddle_irc_sample_fn)(
  * the last visit, max_force and the arc in curvature. Check the last status
  * for convergence. A successful call can exhaust max_steps. Returning an
  * error from visit stops the walk at the reported geometry. A surface error
- * keeps the last accepted point. No gradient survives the call. */
+ * keeps the last accepted point, and rgsaddle_last_error has the reason.
+ * No gradient survives the call. */
 rgsaddle_status_t rgsaddle_irc_trace(
     RgsaddleIrc *session, rgsaddle_surface_fn surface, void *user,
     int64_t max_steps, rgsaddle_irc_sample_fn visit, void *visit_user);
@@ -2381,8 +2383,10 @@ typedef struct {
 } rgsaddle_stencil_report_t;
 
 /**
- * Diagnostic for the calling thread, from the stencil calls and from the
- * calls that rgflux supplies. Copy before the next such call.
+ * Diagnostic for the calling thread, from the stencil calls, from
+ * rgsaddle_irc_create, rgsaddle_irc_create_from_surface, rgsaddle_irc_step
+ * and rgsaddle_irc_trace, and from the calls that rgflux supplies. Copy
+ * before the next such call.
  */
 const char *rgsaddle_last_error(void);
 

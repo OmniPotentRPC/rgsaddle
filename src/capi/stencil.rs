@@ -260,7 +260,7 @@ fn write_report(out: *mut RgsaddleStencilReport, report: &StencilReport) -> i32 
     RGSADDLE_OK
 }
 
-/// Diagnostic of the stencil calls and of the calls that rgflux supplies.
+/// Diagnostic of the stencil and IRC calls and of the calls that rgflux supplies.
 ///
 /// # Safety
 /// The returned pointer is valid until the next such call on this thread.

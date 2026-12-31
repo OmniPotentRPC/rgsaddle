@@ -1,5 +1,6 @@
 //! C entry points for IRC, Sella, constraints and potential-energy charts.
 
+use super::stencil::{clear_last_error, fail};
 use super::*;
 use crate::constraints::Constraints;
 use crate::irc::{IrcConfig, IrcDirection, IrcKind, IrcSession};
@@ -424,6 +425,70 @@ fn irc_kind_of(cfg: &RgsaddleIrcConfig) -> Option<IrcKind> {
     }
 }
 
+struct IrcInputs {
+    config: IrcConfig,
+    saddle: Array1<f64>,
+    masses: Array1<f64>,
+    launch: Array1<f64>,
+    direction: IrcDirection,
+}
+
+/// # Safety
+/// `saddle` and `launch` are 3N or NULL, `masses` is N or NULL.
+unsafe fn irc_inputs(
+    config: *const RgsaddleIrcConfig,
+    n_atoms: i64,
+    saddle: *const f64,
+    masses: *const f64,
+    launch: *const f64,
+) -> Result<IrcInputs, SaddleError> {
+    if config.is_null() || saddle.is_null() || masses.is_null() || launch.is_null() {
+        return Err(SaddleError::Invalid("an IRC argument is NULL".into()));
+    }
+    let cfg = unsafe { &*config };
+    if cfg.version.major != RGSADDLE_ABI_MAJOR {
+        return Err(SaddleError::Invalid(format!(
+            "the IRC config has ABI major {}, not {RGSADDLE_ABI_MAJOR}",
+            cfg.version.major
+        )));
+    }
+    let (Some(dof), Some(n_mass)) = (f64_len(&[3, n_atoms]), f64_len(&[n_atoms])) else {
+        return Err(SaddleError::Shape(format!("{n_atoms} atoms")));
+    };
+    if n_mass == 0 {
+        return Err(SaddleError::Shape("an IRC needs an atom".into()));
+    }
+    let force_gate = force_gate_of(cfg.force_gate)
+        .ok_or_else(|| SaddleError::Invalid(format!("unknown force gate {}", cfg.force_gate)))?;
+    let kind = irc_kind_of(cfg)
+        .ok_or_else(|| SaddleError::Invalid(format!("unknown IRC kind {}", cfg.kind)))?;
+    let config = irc_config_from(cfg, force_gate, kind).ok_or_else(|| {
+        SaddleError::Invalid(format!("unknown IRC eigensolver {}", cfg.eigen_kind))
+    })?;
+    let row = |data, len| Array1::from(unsafe { slice::from_raw_parts(data, len) }.to_vec());
+    Ok(IrcInputs {
+        config,
+        saddle: row(saddle, dof),
+        masses: row(masses, n_mass),
+        launch: row(launch, dof),
+        direction: if cfg.direction == 1 {
+            IrcDirection::Reverse
+        } else {
+            IrcDirection::Forward
+        },
+    })
+}
+
+fn irc_handle(built: Result<IrcSession, SaddleError>, n_atoms: i64) -> *mut RgsaddleIrc {
+    match built {
+        Ok(session) => Box::into_raw(Box::new(RgsaddleIrc { session, n_atoms })),
+        Err(err) => {
+            fail(&err);
+            std::ptr::null_mut()
+        }
+    }
+}
+
 /// # Safety
 /// `saddle` and `mode` are 3N, `masses` is N.
 #[unsafe(no_mangle)]
@@ -434,40 +499,10 @@ pub unsafe extern "C" fn rgsaddle_irc_create(
     masses: *const f64,
     mode: *const f64,
 ) -> *mut RgsaddleIrc {
-    if config.is_null() || saddle.is_null() || masses.is_null() || mode.is_null() || n_atoms < 1 {
-        return std::ptr::null_mut();
-    }
-    let cfg = unsafe { &*config };
-    if cfg.version.major != RGSADDLE_ABI_MAJOR {
-        return std::ptr::null_mut();
-    }
-    let Some(dof) = f64_len(&[3, n_atoms]) else {
-        return std::ptr::null_mut();
-    };
-    let Some(n_mass) = f64_len(&[n_atoms]) else {
-        return std::ptr::null_mut();
-    };
-    let x = Array1::from(unsafe { slice::from_raw_parts(saddle, dof) }.to_vec());
-    let m = Array1::from(unsafe { slice::from_raw_parts(masses, n_mass) }.to_vec());
-    let md = Array1::from(unsafe { slice::from_raw_parts(mode, dof) }.to_vec());
-    let Some(force_gate) = force_gate_of(cfg.force_gate) else {
-        return std::ptr::null_mut();
-    };
-    let Some(kind) = irc_kind_of(cfg) else {
-        return std::ptr::null_mut();
-    };
-    let Some(irc_cfg) = irc_config_from(cfg, force_gate, kind) else {
-        return std::ptr::null_mut();
-    };
-    let dir = if cfg.direction == 1 {
-        IrcDirection::Reverse
-    } else {
-        IrcDirection::Forward
-    };
-    match IrcSession::new(irc_cfg, x, m, md, dir) {
-        Ok(session) => Box::into_raw(Box::new(RgsaddleIrc { session, n_atoms })),
-        Err(_) => std::ptr::null_mut(),
-    }
+    clear_last_error();
+    let built = unsafe { irc_inputs(config, n_atoms, saddle, masses, mode) }
+        .and_then(|i| IrcSession::new(i.config, i.saddle, i.masses, i.launch, i.direction));
+    irc_handle(built, n_atoms)
 }
 
 /// # Safety
@@ -482,44 +517,13 @@ pub unsafe extern "C" fn rgsaddle_irc_create_from_surface(
     surface: Option<RgsaddleSurfaceFn>,
     user: *mut c_void,
 ) -> *mut RgsaddleIrc {
-    if config.is_null() || saddle.is_null() || masses.is_null() || seed.is_null() || n_atoms < 1 {
-        return std::ptr::null_mut();
-    }
-    let Some(f) = surface else {
-        return std::ptr::null_mut();
-    };
-    let cfg = unsafe { &*config };
-    if cfg.version.major != RGSADDLE_ABI_MAJOR {
-        return std::ptr::null_mut();
-    }
-    let Some(dof) = f64_len(&[3, n_atoms]) else {
-        return std::ptr::null_mut();
-    };
-    let Some(n_mass) = f64_len(&[n_atoms]) else {
-        return std::ptr::null_mut();
-    };
-    let x = Array1::from(unsafe { slice::from_raw_parts(saddle, dof) }.to_vec());
-    let m = Array1::from(unsafe { slice::from_raw_parts(masses, n_mass) }.to_vec());
-    let sd = Array1::from(unsafe { slice::from_raw_parts(seed, dof) }.to_vec());
-    let Some(force_gate) = force_gate_of(cfg.force_gate) else {
-        return std::ptr::null_mut();
-    };
-    let Some(kind) = irc_kind_of(cfg) else {
-        return std::ptr::null_mut();
-    };
-    let Some(irc_cfg) = irc_config_from(cfg, force_gate, kind) else {
-        return std::ptr::null_mut();
-    };
-    let dir = if cfg.direction == 1 {
-        IrcDirection::Reverse
-    } else {
-        IrcDirection::Forward
-    };
-    let cs = CSurface::point(f, user, n_atoms);
-    match IrcSession::from_surface(irc_cfg, x, m, sd, dir, &cs) {
-        Ok(session) => Box::into_raw(Box::new(RgsaddleIrc { session, n_atoms })),
-        Err(_) => std::ptr::null_mut(),
-    }
+    clear_last_error();
+    let built = unsafe { irc_inputs(config, n_atoms, saddle, masses, seed) }.and_then(|i| {
+        let f = surface.ok_or_else(|| SaddleError::Invalid("the IRC surface is NULL".into()))?;
+        let cs = CSurface::point(f, user, n_atoms);
+        IrcSession::from_surface(i.config, i.saddle, i.masses, i.launch, i.direction, &cs)
+    });
+    irc_handle(built, n_atoms)
 }
 
 fn irc_report(report: &crate::irc::IrcReport, evaluations: i32) -> RgsaddleReport {
@@ -557,6 +561,7 @@ pub unsafe extern "C" fn rgsaddle_irc_trace(
     visit: Option<RgsaddleIrcSampleFn>,
     visit_user: *mut c_void,
 ) -> i32 {
+    clear_last_error();
     if session.is_null() {
         return RGSADDLE_NULL_SESSION;
     }
@@ -586,7 +591,7 @@ pub unsafe extern "C" fn rgsaddle_irc_trace(
         )
     }) {
         Ok(_) => RGSADDLE_OK,
-        Err(e) => status_of(&e),
+        Err(e) => fail(&e),
     }
 }
 
@@ -599,6 +604,7 @@ pub unsafe extern "C" fn rgsaddle_irc_step(
     user: *mut c_void,
     out: *mut RgsaddleReport,
 ) -> i32 {
+    clear_last_error();
     if session.is_null() {
         return RGSADDLE_NULL_SESSION;
     }
@@ -615,7 +621,7 @@ pub unsafe extern "C" fn rgsaddle_irc_step(
             unsafe { out.write(irc_report(&report, cs.evaluation_rows())) };
             RGSADDLE_OK
         }
-        Err(e) => status_of(&e),
+        Err(e) => fail(&e),
     }
 }
 
@@ -1088,11 +1094,55 @@ mod irc_abi_tests {
             }
         };
         assert!(create(35).is_null());
+        assert!(last_error().contains("unknown IRC kind 7"));
         for minor in [33u32, 34] {
             let old = create(minor);
             assert!(!old.is_null(), "minor {minor}");
+            assert_eq!(last_error(), "");
             unsafe { rgsaddle_irc_free(old) };
         }
+    }
+
+    fn last_error() -> String {
+        let text = unsafe { std::ffi::CStr::from_ptr(rgsaddle_last_error()) };
+        text.to_str().unwrap().to_owned()
+    }
+
+    extern "C" fn nan_cb(user: *mut c_void, req: *mut RgsaddleSurfaceRequest) -> i32 {
+        let status = well_cb(user, req);
+        unsafe { *(*req).energies = f64::NAN };
+        status
+    }
+
+    extern "C" fn accept(
+        _user: *mut c_void,
+        _n_atoms: i64,
+        _positions: *const f64,
+        _energy: f64,
+        _report: *const RgsaddleReport,
+    ) -> i32 {
+        RGSADDLE_OK
+    }
+
+    #[test]
+    fn irc_abi_keeps_the_reason_of_a_failed_step_until_the_next_call() {
+        let session = gs2_session(0.0);
+        let null = std::ptr::null_mut();
+        let mut report = unsafe { std::mem::zeroed::<RgsaddleReport>() };
+        for traced in [false, true] {
+            let mut call = |surface: RgsaddleSurfaceFn| unsafe {
+                if traced {
+                    rgsaddle_irc_trace(session, Some(surface), null, 1, Some(accept), null)
+                } else {
+                    rgsaddle_irc_step(session, Some(surface), null, &mut report)
+                }
+            };
+            assert_eq!(call(nan_cb), RGSADDLE_NON_FINITE);
+            assert_eq!(last_error(), "non-finite value in irc energy");
+            assert_eq!(call(well_cb), RGSADDLE_OK);
+            assert_eq!(last_error(), "");
+        }
+        unsafe { rgsaddle_irc_free(session) };
     }
 
     #[test]
