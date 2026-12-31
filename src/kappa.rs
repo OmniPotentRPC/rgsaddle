@@ -108,8 +108,8 @@ pub struct KappaDimerForce {
 ///   space.
 /// - [`SaddleError::Solver`] when `beta` or the eigensolver tolerance is not
 ///   positive and finite, when the lowest-mode solve fails, or when the
-///   tangent eigenpair cannot be refined to the tolerance within the
-///   tangent space.
+///   search for the lowest mode has not converged to the tolerance in the
+///   whole tangent space. The message names the search.
 /// - [`SaddleError::NonFinite`] when an input, the tangent mode or the force
 ///   is not finite.
 /// - Any error returned by `apply_hessian`.
@@ -251,22 +251,25 @@ where
             return Err(SaddleError::NonFinite("kappa tangent mode"));
         }
         c /= c_norm;
-        let hc = h.apply_hessian(Array1::zeros(c.len()).view(), c.view());
-        if let Some(error) = h.failure.take() {
-            return Err(error);
-        }
-        let nu = c.dot(&hc);
-        let residual = norm((&hc - &(&c * nu)).view());
-        if !nu.is_finite() || !residual.is_finite() {
-            return Err(SaddleError::NonFinite("kappa tangent eigenpair"));
-        }
-        if residual <= config.eigen.tol * norm(hc.view()).max(1.0) {
-            break (c, nu, residual);
-        }
-        if refining && solve.krylov == space.dimension() {
-            return Err(SaddleError::Solver(format!(
-                "kappa tangent eigenpair residual {residual} exceeds tolerance"
-            )));
+        if eigenpair.converged || refining {
+            let hc = h.apply_hessian(Array1::zeros(c.len()).view(), c.view());
+            if let Some(error) = h.failure.take() {
+                return Err(error);
+            }
+            let nu = c.dot(&hc);
+            let residual = norm((&hc - &(&c * nu)).view());
+            if !nu.is_finite() || !residual.is_finite() {
+                return Err(SaddleError::NonFinite("kappa tangent eigenpair"));
+            }
+            let bound = config.eigen.tol * norm(hc.view()).max(1.0);
+            if residual <= bound {
+                break (c, nu, residual);
+            }
+            if refining && solve.krylov == space.dimension() {
+                return Err(SaddleError::Solver(format!(
+                    "kappa: the search for the lowest mode has not converged in the whole tangent space: residual {residual:.3e} exceeds {bound:.3e}"
+                )));
+            }
         }
         // The force requires a certified contour mode. An unresolved primary
         // solve continues in increasing Rayleigh-Ritz spaces on the same

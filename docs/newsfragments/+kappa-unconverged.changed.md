@@ -1,0 +1,1 @@
+The error of `kappa_dimer_force` names the search for the lowest mode when that search has not converged. A first search that says so goes straight on in a larger space, which saves one Hessian product.

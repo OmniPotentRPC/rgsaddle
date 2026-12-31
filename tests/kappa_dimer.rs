@@ -218,3 +218,31 @@ fn assert_vector(actual: &Array1<f64>, expected: &Array1<f64>, tolerance: f64) {
         assert_abs_diff_eq!(a, b, epsilon = tolerance);
     }
 }
+
+#[test]
+fn a_search_that_does_not_converge_is_an_error_that_names_it() {
+    let n = 30;
+    let calls = std::cell::Cell::new(0.0);
+    let noisy = |v: ndarray::ArrayView1<f64>| {
+        calls.set(calls.get() + 1.0);
+        Ok(Array1::from_shape_fn(n, |i| {
+            let i = i as f64;
+            (1.0 + i) * v[i as usize] + 1e-3 * rgsafemath_core::sin_certified(calls.get() + i)
+        }))
+    };
+    let mut g = Array1::zeros(n);
+    g[n - 1] = 1.0;
+    let error = kappa_dimer_force(
+        g.view(),
+        Array1::ones(n).view(),
+        Array2::zeros((0, n)).view(),
+        noisy,
+        &KappaDimerConfig::default(),
+    )
+    .expect_err("the noise is above the tolerance");
+    assert!(
+        matches!(&error, SaddleError::Solver(text)
+            if text.contains("kappa: the search for the lowest mode has not converged")),
+        "{error}"
+    );
+}

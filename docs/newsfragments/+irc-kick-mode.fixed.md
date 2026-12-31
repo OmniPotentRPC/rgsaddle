@@ -1,0 +1,1 @@
+`IrcSession::from_surface` launched along a mode that had not converged when 12 Lanczos vectors were too few. The search now goes on in larger spaces until the residual of the mode is at most 1 % of its curvature, and returns an error when it does not get there.
