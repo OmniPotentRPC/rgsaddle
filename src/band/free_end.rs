@@ -376,7 +376,7 @@ fn cut_force_limit(first_cut_tol: f64, final_cut_tol: f64, cut: usize, max_cuts:
         first_cut_tol
     } else {
         let frac = cut as f64 / (max_cuts - 1) as f64;
-        first_cut_tol * (final_cut_tol / first_cut_tol).powf(frac)
+        first_cut_tol * rgsafemath_core::pow_certified(final_cut_tol / first_cut_tol, frac)
     }
 }
 

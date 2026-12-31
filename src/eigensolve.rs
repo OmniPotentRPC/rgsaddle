@@ -1441,21 +1441,22 @@ pub fn dense_logabsdet(a: ArrayView2<f64>) -> Result<f64, SaddleError> {
         let mat = faer::Mat::from_fn(n, n, |i, j| a[(i, j)]);
         let lu = mat.partial_piv_lu();
         let u = lu.U();
-        let mut log_abs = 0.0;
+        let mut log_abs = rgsafemath_core::Sum2::new();
         for k in 0..n {
             let d = u[(k, k)].abs();
             if !d.is_finite() || d <= tol {
                 return Err(SaddleError::Singular(k));
             }
-            log_abs += d.ln();
+            log_abs.add(rgsafemath_core::ln_certified(d));
         }
+        let log_abs = log_abs.value();
         if !log_abs.is_finite() {
             return Err(SaddleError::NonFinite("dense_logabsdet result"));
         }
         return Ok(log_abs);
     }
     let mut m = a.to_owned();
-    let mut log_abs = 0.0;
+    let mut log_abs = rgsafemath_core::Sum2::new();
     for col in 0..n {
         let mut piv = col;
         let mut best = m[(col, col)].abs();
@@ -1477,7 +1478,7 @@ pub fn dense_logabsdet(a: ArrayView2<f64>) -> Result<f64, SaddleError> {
             }
         }
         let diag = m[(col, col)];
-        log_abs += diag.abs().ln();
+        log_abs.add(rgsafemath_core::ln_certified(diag.abs()));
         for r in (col + 1)..n {
             let f = m[(r, col)] / diag;
             for j in (col + 1)..n {
@@ -1485,6 +1486,7 @@ pub fn dense_logabsdet(a: ArrayView2<f64>) -> Result<f64, SaddleError> {
             }
         }
     }
+    let log_abs = log_abs.value();
     if !log_abs.is_finite() {
         return Err(SaddleError::NonFinite("dense_logabsdet result"));
     }
@@ -1541,7 +1543,11 @@ pub fn spd_logdet(a: ArrayView2<f64>) -> Result<f64, SaddleError> {
     let diagonal = cholesky_diagonal(n, |i, j| 0.5 * (a[(i, j)] + a[(j, i)]))
         .filter(|diagonal| diagonal.iter().all(|&l| l.is_finite() && l > least))
         .ok_or_else(|| SaddleError::Solver("matrix is not symmetric positive definite".into()))?;
-    Ok(diagonal.iter().map(|l| 2.0 * l.ln()).sum())
+    let mut acc = rgsafemath_core::Sum2::new();
+    for l in diagonal {
+        acc.add(2.0 * rgsafemath_core::ln_certified(l));
+    }
+    Ok(acc.value())
 }
 
 /// Diagonal of the lower Cholesky factor of the symmetric matrix `a` of
@@ -1861,7 +1867,7 @@ fn contour_factor(
     split: &contour_band::BandSplit,
 ) -> Result<ContourFactor, SaddleError> {
     let n = a.nrows();
-    let (sin, cos) = (0.5 * std::f64::consts::PI * (1.0 + node)).sin_cos();
+    let (sin, cos) = rgsafemath_core::sincospi_certified(0.5 * (1.0 + node));
     let (shift, height) = (centre + radius * cos, radius * sin);
     let half = 0.5 * weight * radius;
     let mut max_abs = 0.0_f64;
@@ -1896,7 +1902,7 @@ fn contour_factor(
             let upper = lu.U();
             for k in 0..n {
                 let entry = upper[(k, k)];
-                let pivot = entry.re.hypot(entry.im);
+                let pivot = rgsafemath_core::hypot_certified(entry.re, entry.im);
                 if !pivot.is_finite() || pivot <= tol {
                     return Err(SaddleError::Singular(k));
                 }

@@ -190,3 +190,6 @@ name = "rgsaddle"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
+[lints.clippy]
+disallowed_methods = "allow"

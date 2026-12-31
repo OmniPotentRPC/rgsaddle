@@ -58,7 +58,7 @@ pub(super) fn pair_hessian(x: &Array1<f64>, cell: Option<&Cell>) -> Array2<f64> 
             return;
         }
         let e = diff / r;
-        let w = (-params.a * (r / r_nn - 1.0)).exp();
+        let w = rgsafemath_core::exp_certified(-params.a * (r / r_nn - 1.0));
         for a in 0..3 {
             for b in 0..3 {
                 let v = w * e[a] * e[b];

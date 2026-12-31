@@ -198,7 +198,8 @@ impl Rng {
     fn normal(&mut self) -> f64 {
         let u1 = 1.0 - self.uniform();
         let u2 = self.uniform();
-        (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
+        (-2.0 * rgsafemath_core::ln_certified(u1)).sqrt()
+            * rgsafemath_core::cos_certified(std::f64::consts::TAU * u2)
     }
 }
 
@@ -640,7 +641,7 @@ where
         velocity = &velocity + &(&gradient * (-0.5 * dt_over_mass));
         *positions = &*positions + &(&velocity * (0.5 * dt));
 
-        let damp = (-gamma * dt).exp();
+        let damp = rgsafemath_core::exp_certified(-gamma * dt);
         let noise = (thermal_over_mass * (1.0 - damp * damp)).sqrt();
         for value in velocity.iter_mut() {
             *value = damp * *value + noise * rng.normal();
@@ -687,7 +688,7 @@ where
                 if !d_log_volume.is_finite() {
                     return Err(SaddleError::NonFinite("NPT barostat volume factor"));
                 }
-                (d_log_volume / 3.0).exp()
+                rgsafemath_core::exp_certified(d_log_volume / 3.0)
             }
             NptBarostat::Berendsen => {
                 let drive = config.target_pressure_ev_a3 - internal_pressure;
@@ -696,7 +697,7 @@ where
                 if !raw.is_finite() {
                     return Err(SaddleError::NonFinite("NPT barostat volume factor"));
                 }
-                raw.clamp(0.995, 1.005).cbrt()
+                rgsafemath_core::cbrt_certified(raw.clamp(0.995, 1.005))
             }
         };
         if !length_factor.is_finite() || length_factor <= 0.0 {
@@ -713,7 +714,8 @@ where
 
         let completed = step + 1;
         if completed > config.equilibration_steps {
-            let lattice = determinant(*cell).abs().cbrt() / config.repeats as f64;
+            let lattice =
+                rgsafemath_core::cbrt_certified(determinant(*cell).abs()) / config.repeats as f64;
             if !lattice.is_finite() {
                 return Err(SaddleError::NonFinite("NPT lattice sample"));
             }

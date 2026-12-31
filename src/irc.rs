@@ -1377,7 +1377,8 @@ fn lowest_via_fd<S: PointSurface>(
     let mut reduced_seed = space.reduce(metric.multiply_sqrt(seed.view())?.view());
     if reduced_seed.dot(&reduced_seed).sqrt() <= 64.0 * f64::EPSILON {
         reduced_seed = Array1::from_iter(
-            (0..space.dimension()).map(|i| ((i + 1) as f64 * 1.618033988749895).sin()),
+            (0..space.dimension())
+                .map(|i| rgsafemath_core::sin_certified((i + 1) as f64 * 1.618033988749895)),
         );
     }
     let h = FdHvp {

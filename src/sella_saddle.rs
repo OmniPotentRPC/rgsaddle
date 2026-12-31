@@ -1720,16 +1720,16 @@ fn atomic_ceiling(delta: f64) -> f64 {
 /// Geometric mean of absolute Ritz values. Sella's first Hessian is
 /// this scale times the identity before the multi-secant correction.
 fn geometric_curvature(lams: &Array1<f64>) -> f64 {
-    let mut acc = 0.0;
+    let mut acc = rgsafemath_core::Sum2::new();
     let mut count = 0.0;
     for lam in lams.iter() {
-        acc += lam.abs().max(1e-12).ln();
+        acc.add(rgsafemath_core::ln_certified(lam.abs().max(1e-12)));
         count += 1.0;
     }
     if count == 0.0 {
         1.0
     } else {
-        (acc / count).exp()
+        rgsafemath_core::exp_certified(acc.value() / count)
     }
 }
 

@@ -442,10 +442,11 @@ impl SplitMix64 {
         }
         let u1 = self.uniform01().max(1.0e-16);
         let u2 = self.uniform01();
-        let r = (-2.0 * u1.ln()).sqrt();
+        let r = (-2.0 * rgsafemath_core::ln_certified(u1)).sqrt();
         let theta = std::f64::consts::TAU * u2;
-        let z0 = r * theta.cos();
-        let z1 = r * theta.sin();
+        let (sin_t, cos_t) = rgsafemath_core::sincos_certified(theta);
+        let z0 = r * cos_t;
+        let z1 = r * sin_t;
         self.spare = Some(z1);
         z0
     }
