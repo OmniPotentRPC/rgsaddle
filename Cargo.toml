@@ -59,7 +59,7 @@ readcon-db = { version = "0.4.0", optional = true }
 # terminal image through its LevelSetConstraint, the dimer rotation memory
 # uses LbfgsPairs::push_positive, connect steps with Sqnm, and the conjugate
 # translation of the minimum mode measures its length with bb1_length.
-rgmin = "2.3.4"
+rgmin = "2.5.0"
 # rgmin turns on the C API of eindir-core 0.8.
 # Asking for the same line keeps one copy of the eindir C symbols.
 eindir-core = "0.8.1"

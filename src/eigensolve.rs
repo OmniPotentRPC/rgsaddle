@@ -24,7 +24,6 @@ use crate::linalg::{modified_gram_schmidt, symmetrize_vt_av};
 
 mod contour_band;
 mod inertia;
-mod tridiagonal;
 pub use inertia::{Inertia, pencil_inertia, pencil_inertia_gap, pencil_window_limit};
 
 /// Where the dense eigen runs. dlpk CUDA is the only device waist.
@@ -182,8 +181,23 @@ pub fn exact_eigh(a: ArrayView2<f64>) -> Result<(Array1<f64>, Array2<f64>), Sadd
     if n > SAME_DIGITS_LIMIT {
         faer_eigh(&work)
     } else {
-        tridiagonal::tridiagonal_eigh(work.view())
+        tridiagonal_eigh(&work)
     }
+}
+
+/// [`rgmin::sym_eigh`], whose digits are the same on every processor. faer picks
+/// its kernels from the instructions of the processor, so its last digits differ
+/// between machines.
+fn tridiagonal_eigh(a: &Array2<f64>) -> Result<(Array1<f64>, Array2<f64>), SaddleError> {
+    if !a.iter().all(|v| v.is_finite()) {
+        return Err(SaddleError::NonFinite("tridiagonal_eigh"));
+    }
+    let entries: Vec<f64> = a.iter().copied().collect();
+    let solver = |error: String| SaddleError::Solver(error);
+    let eig = rgmin::sym_eigh(&entries, a.nrows()).map_err(|error| solver(error.to_string()))?;
+    let vectors =
+        Array2::from_shape_vec(a.dim(), eig.vectors).map_err(|error| solver(error.to_string()))?;
+    Ok((Array1::from_vec(eig.values), vectors))
 }
 
 /// Relative singularity, zero-mode, and backward eigenpair-residual threshold
@@ -433,7 +447,7 @@ pub fn faer_eigh(a: &Array2<f64>) -> Result<(Array1<f64>, Array2<f64>), SaddleEr
                 work[(j, i)] = s;
             }
         }
-        tridiagonal::tridiagonal_eigh(work.view())
+        tridiagonal_eigh(&work)
     }
     #[cfg(feature = "faer")]
     {
@@ -622,7 +636,7 @@ pub fn exact_eigvalsh(a: ArrayView2<f64>) -> Result<Array1<f64>, SaddleError> {
                 work[(j, i)] = s;
             }
         }
-        Ok(tridiagonal::tridiagonal_eigh(work.view())?.0)
+        Ok(tridiagonal_eigh(&work)?.0)
     }
 }
 
