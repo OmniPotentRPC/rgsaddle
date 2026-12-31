@@ -37,7 +37,7 @@ use crate::minmode::PointSurface;
 use crate::pes::{CartesianPes, HessUpdate};
 use crate::topology::{
     AtomMap, InternalTopology, LinearBend, PlanarWatch, TopologyCheck, TopologyConfig, Wilson,
-    arm_angle, check_chart, is_bent,
+    arm_angle, check_chart_frozen, is_bent, zero_frozen_columns,
 };
 
 /// Why an automatic chart was rebuilt.
@@ -115,7 +115,7 @@ pub(super) struct AutoState {
 }
 
 impl AutoState {
-    fn from_topology(topology: &InternalTopology, elements: &[u8], epoch: u64) -> Self {
+    pub(super) fn from_topology(topology: &InternalTopology, elements: &[u8], epoch: u64) -> Self {
         Self {
             elements: elements.to_vec(),
             lattice: topology.constraints().lattice(),
@@ -127,6 +127,18 @@ impl AutoState {
             epoch,
             pending: None,
         }
+    }
+
+    pub(super) fn elements(&self) -> &[u8] {
+        &self.elements
+    }
+
+    pub(super) fn lattice(&self) -> Option<[[f64; 3]; 3]> {
+        self.lattice
+    }
+
+    pub(super) fn config(&self) -> &TopologyConfig {
+        &self.config
     }
 
     pub(super) fn sv_tol(&self) -> f64 {
@@ -193,6 +205,20 @@ impl InternalPes {
         Self::from_topology(x, masses, &topology, elements)
     }
 
+    /// Automatic active-region internals with frozen real atoms held fixed.
+    pub fn auto_frozen(
+        x: Array1<f64>,
+        masses: Array1<f64>,
+        elements: &[u8],
+        cell: Option<&Cell>,
+        frozen: &[bool],
+        config: &TopologyConfig,
+    ) -> Result<Self, SaddleError> {
+        let topology =
+            InternalTopology::from_geometry_frozen(elements, x.view(), cell, frozen, config)?;
+        Self::from_topology(x, masses, &topology, elements)
+    }
+
     /// Wrap a topology built at `x` for atoms `elements`.
     pub fn from_topology(
         x: Array1<f64>,
@@ -216,6 +242,7 @@ impl InternalPes {
             hess: BfgsModel::identity(nint),
             update: HessUpdate::Bfgs,
             dummies: topology.dummy_positions().to_owned(),
+            frozen: topology.frozen().to_vec(),
             auto: Some(Box::new(AutoState::from_topology(topology, elements, 0))),
         };
         pes.guess_hessian();
@@ -264,7 +291,7 @@ impl InternalPes {
             None => (None, crate::topology::PAPER_SV_TOL),
         };
         let frame = self.frame();
-        check_chart(&self.chart, pins, frame.view(), n_real, tol)
+        check_chart_frozen(&self.chart, pins, frame.view(), n_real, &self.frozen, tol)
     }
 
     /// Whether the chart is out of date at the current geometry.
@@ -340,16 +367,23 @@ impl InternalPes {
         let config = auto.config.clone();
         let epoch = auto.epoch + 1;
         let x = self.cart.position().to_owned();
-        let topology = InternalTopology::from_lattice(&elements, x.view(), lattice, &config)?;
+        let topology = InternalTopology::from_lattice_frozen(
+            &elements,
+            x.view(),
+            lattice,
+            &self.frozen,
+            &config,
+        )?;
         let new_chart = topology.constraints().clone();
         let new_frame = topology.frame(x.view())?;
-        let j_new = effective_jacobian(
+        let mut j_new = effective_jacobian(
             &new_chart,
             topology.pins(),
             &new_frame,
             x.len(),
             config.sv_tol,
         )?;
+        zero_frozen_columns(&mut j_new, &self.frozen);
 
         let old_frame = self.frame();
         let (h_new, carry) = match self.effective_jacobian(&old_frame) {
@@ -407,13 +441,15 @@ impl InternalPes {
                 "effective Jacobian needs an automatic chart".into(),
             ));
         };
-        effective_jacobian(
+        let mut j = effective_jacobian(
             &self.chart,
             &auto.pins,
             frame,
             self.cart.position().len(),
             auto.config.sv_tol,
-        )
+        )?;
+        zero_frozen_columns(&mut j, &self.frozen);
+        Ok(j)
     }
 
     /// Put the dummies on their pins for the real positions `x`,
@@ -501,7 +537,8 @@ impl InternalPes {
             let Ok(j) = self.effective_jacobian(&frame) else {
                 return Ok((best.0, best.1, false));
             };
-            let dx = Wilson::new(&j, cfg.sv_tol)?.solve(&r);
+            let mut dx = Wilson::new(&j, cfg.sv_tol)?.solve(&r);
+            self.mask_displacement(&mut dx);
             if !all_finite(&dx) {
                 return Ok((best.0, best.1, false));
             }
@@ -548,7 +585,9 @@ impl InternalPes {
             }
         };
         self.dummies = dummies;
-        Ok(&x1 - &x0)
+        let mut dx = &x1 - &x0;
+        self.mask_displacement(&mut dx);
+        Ok(dx)
     }
 
     /// [`Self::kick`] on an automatic chart: iterative back-transform
@@ -570,18 +609,20 @@ impl InternalPes {
             ));
         }
         let (_, g0) = surface.eval(self.cart.position())?;
+        let g0_active = self.mask_gradient(g0.view());
         let frame0 = self.frame();
         let q0 = self.chart.values(frame0.view())?;
         let j0 = self.effective_jacobian(&frame0)?;
-        let g0_int = Wilson::new(&j0, sv_tol)?.gradient(&g0);
+        let g0_int = Wilson::new(&j0, sv_tol)?.gradient(&g0_active);
         let dx = self.move_auto(dq)?;
         let (e, g1) = self.cart.kick_from(surface, dx.view(), g0.view())?;
+        let g1_active = self.mask_gradient(g1.view());
         let frame1 = self.frame();
         let q1 = self.chart.values(frame1.view());
         let j1 = self.effective_jacobian(&frame1);
         match (q1, j1) {
             (Ok(q1), Ok(j1)) => {
-                let g1_int = Wilson::new(&j1, sv_tol)?.gradient(&g1);
+                let g1_int = Wilson::new(&j1, sv_tol)?.gradient(&g1_active);
                 let mut step = &q1 - &q0;
                 for (k, wrap) in self.dihedral_mask().iter().enumerate() {
                     if *wrap {

@@ -101,7 +101,9 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_sella_min_create=. Purpose: Create a Sella minimum session. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_min_create_on=. Purpose: Same, retracting on a live Constraints chart. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_min_create_internal=. Purpose: Same, QN in the internals chart (Sella InternalPES). Parameters: the declaration. Units: the caller's.
+- =rgsaddle_sella_min_create_internal_frozen=. Purpose: QN in the internals chart with frozen atoms held fixed, ABI minor 88. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_min_create_auto_internal=. Purpose: QN in automatic redundant internals, ABI minor 86. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_sella_min_create_auto_internal_frozen=. Purpose: QN in automatic active-region internals with frozen atoms held fixed, ABI minor 88. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_min_create_cell=. Purpose: QN in packed [x; cell_params]. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_min_create_cell_internal=. Purpose: Packed [q_int; cell_params]. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_min_step=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
@@ -115,7 +117,9 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_sella_saddle_create=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_create_on=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_create_internal=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_sella_saddle_create_internal_frozen=. Purpose: P-RFO in the internals chart with frozen atoms held fixed, ABI minor 88. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_create_auto_internal=. Purpose: P-RFO in automatic redundant internals, ABI minor 86. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_sella_saddle_create_auto_internal_frozen=. Purpose: P-RFO in automatic active-region internals with frozen atoms held fixed, ABI minor 88. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_create_cell=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_create_cell_internal=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_step=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.

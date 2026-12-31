@@ -459,6 +459,95 @@ static int sella_saddle_round_trip(void) {
     return fail("auto-internal sella_min_step", RGSADDLE_SOLVER);
   }
   rgsaddle_sella_min_free(auto_min);
+
+  /* Frozen active-region auto-internal Sella min & saddle (ABI minor 88). */
+  const uint8_t fixed[3] = {1, 0, 0};
+  const uint8_t bad_fixed[3] = {2, 0, 0};
+  const uint8_t all_fixed[3] = {1, 1, 1};
+  if (rgsaddle_sella_min_create_auto_internal_frozen(&mcfg, 3, h2o, masses,
+                                                     elems, NULL, bad_fixed,
+                                                     NULL) != NULL ||
+      rgsaddle_sella_min_create_auto_internal_frozen(&mcfg, 3, h2o, masses,
+                                                     elems, NULL, all_fixed,
+                                                     NULL) != NULL ||
+      rgsaddle_sella_saddle_create_auto_internal_frozen(&scfg, 3, h2o, masses,
+                                                        elems, NULL, bad_fixed,
+                                                        NULL) != NULL ||
+      rgsaddle_sella_saddle_create_auto_internal_frozen(&scfg, 3, h2o, masses,
+                                                        elems, NULL, all_fixed,
+                                                        NULL) != NULL) {
+    return fail("frozen auto-internal must reject invalid or all-fixed masks",
+                RGSADDLE_INVALID_PARAMETER);
+  }
+  RgsaddleSellaMin *fmin = rgsaddle_sella_min_create_auto_internal_frozen(
+      &mcfg, 3, h2o, masses, elems, NULL, fixed, &topo);
+  if (!fmin) {
+    return fail("sella_min_create_auto_internal_frozen", RGSADDLE_SHAPE);
+  }
+  if (rgsaddle_sella_min_step(fmin, triatomic_surface, &tri, &rep) !=
+      RGSADDLE_OK) {
+    return fail("frozen auto-internal sella_min_step", RGSADDLE_SOLVER);
+  }
+  double fpos[9];
+  if (rgsaddle_sella_min_position(fmin, fpos) != RGSADDLE_OK ||
+      fpos[0] != h2o[0] || fpos[1] != h2o[1] || fpos[2] != h2o[2]) {
+    fprintf(stderr, "frozen atom moved in sella_min: %g %g %g\n", fpos[0],
+            fpos[1], fpos[2]);
+    return 1;
+  }
+  rgsaddle_sella_min_free(fmin);
+
+  RgsaddleSellaSaddle *fsad = rgsaddle_sella_saddle_create_auto_internal_frozen(
+      &scfg, 3, h2o, masses, elems, NULL, fixed, &topo);
+  if (!fsad) {
+    return fail("sella_saddle_create_auto_internal_frozen", RGSADDLE_SHAPE);
+  }
+  if (rgsaddle_sella_saddle_step(fsad, triatomic_surface, &tri, &rep) !=
+      RGSADDLE_OK) {
+    return fail("frozen auto-internal sella_saddle_step", RGSADDLE_SOLVER);
+  }
+  if (rgsaddle_sella_saddle_position(fsad, fpos) != RGSADDLE_OK ||
+      fpos[0] != h2o[0] || fpos[1] != h2o[1] || fpos[2] != h2o[2]) {
+    fprintf(stderr, "frozen atom moved in sella_saddle: %g %g %g\n", fpos[0],
+            fpos[1], fpos[2]);
+    return 1;
+  }
+  rgsaddle_sella_saddle_free(fsad);
+
+  /* Hand-specified frozen internal sessions (ABI minor 88). */
+  rgsaddle_constraints_config_t ccfg;
+  memset(&ccfg, 0, sizeof ccfg);
+  ccfg.version.major = RGSADDLE_ABI_MAJOR;
+  ccfg.version.minor = RGSADDLE_ABI_MINOR;
+  RgsaddleConstraints *cons = rgsaddle_constraints_create(&ccfg, 3);
+  if (!cons ||
+      rgsaddle_constraints_fix_bond(cons, 0, 1, h2o, NULL) != RGSADDLE_OK ||
+      rgsaddle_constraints_fix_bond(cons, 0, 2, h2o, NULL) != RGSADDLE_OK ||
+      rgsaddle_constraints_fix_bond(cons, 1, 2, h2o, NULL) != RGSADDLE_OK) {
+    return fail("build frozen internal constraints", RGSADDLE_SHAPE);
+  }
+  RgsaddleSellaMin *hmin = rgsaddle_sella_min_create_internal_frozen(
+      &mcfg, 3, h2o, masses, cons, fixed);
+  RgsaddleSellaSaddle *hsad = rgsaddle_sella_saddle_create_internal_frozen(
+      &scfg, 3, h2o, masses, cons, fixed);
+  if (!hmin || !hsad) {
+    return fail("sella_*_create_internal_frozen", RGSADDLE_SHAPE);
+  }
+  if (rgsaddle_sella_min_step(hmin, triatomic_surface, &tri, &rep) !=
+          RGSADDLE_OK ||
+      rgsaddle_sella_min_position(hmin, fpos) != RGSADDLE_OK ||
+      fpos[0] != h2o[0] || fpos[1] != h2o[1] || fpos[2] != h2o[2]) {
+    return fail("hand-specified frozen sella_min step", RGSADDLE_SOLVER);
+  }
+  if (rgsaddle_sella_saddle_step(hsad, triatomic_surface, &tri, &rep) !=
+          RGSADDLE_OK ||
+      rgsaddle_sella_saddle_position(hsad, fpos) != RGSADDLE_OK ||
+      fpos[0] != h2o[0] || fpos[1] != h2o[1] || fpos[2] != h2o[2]) {
+    return fail("hand-specified frozen sella_saddle step", RGSADDLE_SOLVER);
+  }
+  rgsaddle_sella_min_free(hmin);
+  rgsaddle_sella_saddle_free(hsad);
+  rgsaddle_constraints_free(cons);
   return 0;
 }
 

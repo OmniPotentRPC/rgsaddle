@@ -183,6 +183,30 @@ impl SellaMinSession {
         })
     }
 
+    /// QN in the internals chart (Sella `InternalPES`) with frozen real atoms
+    /// held fixed in every Jacobian, force gate, and Cartesian move.
+    pub fn on_internal_frozen(
+        config: SellaMinConfig,
+        x: Array1<f64>,
+        masses: Array1<f64>,
+        chart: Constraints,
+        frozen: &[bool],
+    ) -> Result<Self, SaddleError> {
+        let pes = InternalPes::new(x, masses, chart)?.with_frozen(frozen)?;
+        let n_free = pes.n_int().max(1);
+        let geom = SellaGeom::Chart(pes.chart().clone());
+        let delta = config.delta * n_free as f64;
+        Ok(Self {
+            pes: SellaPes::Internal(pes),
+            config,
+            geom,
+            delta,
+            rho: 1.0,
+            restarts: 0,
+            last_rebuild: None,
+        })
+    }
+
     /// QN in automatic internals: bonds, angles, dihedrals and dummy
     /// atoms found from the geometry (see [`crate::InternalTopology`]).
     ///
@@ -197,7 +221,21 @@ impl SellaMinSession {
         cell: Option<&crate::mic::Cell>,
         topology: &crate::TopologyConfig,
     ) -> Result<Self, SaddleError> {
-        let pes = InternalPes::auto(x, masses, elements, cell, topology)?;
+        Self::on_auto_internal_frozen(config, x, masses, elements, cell, &[], topology)
+    }
+
+    /// QN in automatic active-region internals with frozen real atoms held
+    /// fixed in topology construction, Jacobians, force gate, and moves.
+    pub fn on_auto_internal_frozen(
+        config: SellaMinConfig,
+        x: Array1<f64>,
+        masses: Array1<f64>,
+        elements: &[u8],
+        cell: Option<&crate::mic::Cell>,
+        frozen: &[bool],
+        topology: &crate::TopologyConfig,
+    ) -> Result<Self, SaddleError> {
+        let pes = InternalPes::auto_frozen(x, masses, elements, cell, frozen, topology)?;
         let n_free = pes.n_int().max(1);
         let geom = SellaGeom::Chart(pes.chart().clone());
         let delta = config.delta * n_free as f64;
@@ -578,7 +616,10 @@ impl SellaMinSession {
         if !g.iter().all(|v| v.is_finite()) {
             return Err(SaddleError::NonFinite("sella gradient"));
         }
-        let max_force = self.config.force_gate.value(g.view());
+        let max_force = self
+            .config
+            .force_gate
+            .value(pes.mask_gradient(g.view()).view());
         if max_force <= self.config.force_tol {
             return Ok(SellaMinReport {
                 energy,
@@ -618,7 +659,10 @@ impl SellaMinSession {
         if !energy.is_finite() || !g1.iter().all(|v| v.is_finite()) {
             return Err(SaddleError::NonFinite("sella gradient"));
         }
-        let max_force = self.config.force_gate.value(g1.view());
+        let max_force = self
+            .config
+            .force_gate
+            .value(pes.mask_gradient(g1.view()).view());
         (self.rho, self.delta) = accepted_trust(
             self.delta,
             pred,

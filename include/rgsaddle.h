@@ -1548,6 +1548,14 @@ RgsaddleSellaMin *rgsaddle_sella_min_create_internal(
     const double *position, const double *masses,
     const RgsaddleConstraints *cons);
 /**
+ * QN in the internals chart with frozen atoms held fixed, ABI minor 88.
+ * `cons` is copied; `fixed` is NULL or `n_atoms` bytes in {0, 1}.
+ */
+RgsaddleSellaMin *rgsaddle_sella_min_create_internal_frozen(
+    const rgsaddle_sella_min_config_t *config, int64_t n_atoms,
+    const double *position, const double *masses,
+    const RgsaddleConstraints *cons, const uint8_t *fixed);
+/**
  * QN in automatic redundant internals, ABI minor 86. `elements` holds n_atoms
  * atomic numbers; `cell` is row-major 3x3 or NULL for a non-periodic molecule;
  * `topology` is NULL for published defaults.
@@ -1556,6 +1564,16 @@ RgsaddleSellaMin *rgsaddle_sella_min_create_auto_internal(
     const rgsaddle_sella_min_config_t *config, int64_t n_atoms,
     const double *position, const double *masses, const uint8_t *elements,
     const double *cell, const rgsaddle_topology_config_t *topology);
+/**
+ * QN in automatic active-region internals with frozen atoms held fixed, ABI minor 88.
+ * `elements` holds n_atoms atomic numbers; `cell` is row-major 3x3 or NULL;
+ * `fixed` is NULL or n_atoms bytes in {0, 1}; `topology` is NULL for defaults.
+ */
+RgsaddleSellaMin *rgsaddle_sella_min_create_auto_internal_frozen(
+    const rgsaddle_sella_min_config_t *config, int64_t n_atoms,
+    const double *position, const double *masses, const uint8_t *elements,
+    const double *cell, const uint8_t *fixed,
+    const rgsaddle_topology_config_t *topology);
 /**
  * QN in packed [x; cell_params]. `cell` is row-major 3x3. `mask` is
  * 9 ints (nonzero = free); NULL means all nine free.
@@ -1610,6 +1628,14 @@ RgsaddleSellaSaddle *rgsaddle_sella_saddle_create_internal(
     const double *position, const double *masses,
     const RgsaddleConstraints *cons);
 /**
+ * P-RFO in the internals chart with frozen atoms held fixed, ABI minor 88.
+ * `cons` is copied; `fixed` is NULL or `n_atoms` bytes in {0, 1}.
+ */
+RgsaddleSellaSaddle *rgsaddle_sella_saddle_create_internal_frozen(
+    const rgsaddle_sella_saddle_config_t *config, int64_t n_atoms,
+    const double *position, const double *masses,
+    const RgsaddleConstraints *cons, const uint8_t *fixed);
+/**
  * P-RFO in automatic redundant internals, ABI minor 86. `elements` holds
  * n_atoms atomic numbers; `cell` is row-major 3x3 or NULL for a non-periodic
  * molecule; `topology` is NULL for published defaults.
@@ -1618,6 +1644,16 @@ RgsaddleSellaSaddle *rgsaddle_sella_saddle_create_auto_internal(
     const rgsaddle_sella_saddle_config_t *config, int64_t n_atoms,
     const double *position, const double *masses, const uint8_t *elements,
     const double *cell, const rgsaddle_topology_config_t *topology);
+/**
+ * P-RFO in automatic active-region internals with frozen atoms held fixed, ABI minor 88.
+ * `elements` holds n_atoms atomic numbers; `cell` is row-major 3x3 or NULL;
+ * `fixed` is NULL or n_atoms bytes in {0, 1}; `topology` is NULL for defaults.
+ */
+RgsaddleSellaSaddle *rgsaddle_sella_saddle_create_auto_internal_frozen(
+    const rgsaddle_sella_saddle_config_t *config, int64_t n_atoms,
+    const double *position, const double *masses, const uint8_t *elements,
+    const double *cell, const uint8_t *fixed,
+    const rgsaddle_topology_config_t *topology);
 RgsaddleSellaSaddle *rgsaddle_sella_saddle_create_cell(
     const rgsaddle_sella_saddle_config_t *config, int64_t n_atoms,
     const double *position, const double *masses, const double *cell,

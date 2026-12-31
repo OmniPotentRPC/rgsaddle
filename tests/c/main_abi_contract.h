@@ -1242,4 +1242,42 @@ _Static_assert(
              default: 0),
     "rgsaddle_saddle_index_with_modes_batched signature");
 
+typedef RgsaddleSellaMin *(*abi88_signature_rgsaddle_sella_min_create_internal_frozen)(
+    const rgsaddle_sella_min_config_t *, int64_t, const double *,
+    const double *, const RgsaddleConstraints *, const uint8_t *);
+_Static_assert(
+    _Generic(&rgsaddle_sella_min_create_internal_frozen,
+             abi88_signature_rgsaddle_sella_min_create_internal_frozen: 1,
+             default: 0),
+    "rgsaddle_sella_min_create_internal_frozen signature");
+
+typedef RgsaddleSellaMin *(*abi88_signature_rgsaddle_sella_min_create_auto_internal_frozen)(
+    const rgsaddle_sella_min_config_t *, int64_t, const double *,
+    const double *, const uint8_t *, const double *, const uint8_t *,
+    const rgsaddle_topology_config_t *);
+_Static_assert(
+    _Generic(&rgsaddle_sella_min_create_auto_internal_frozen,
+             abi88_signature_rgsaddle_sella_min_create_auto_internal_frozen: 1,
+             default: 0),
+    "rgsaddle_sella_min_create_auto_internal_frozen signature");
+
+typedef RgsaddleSellaSaddle *(*abi88_signature_rgsaddle_sella_saddle_create_internal_frozen)(
+    const rgsaddle_sella_saddle_config_t *, int64_t, const double *,
+    const double *, const RgsaddleConstraints *, const uint8_t *);
+_Static_assert(
+    _Generic(&rgsaddle_sella_saddle_create_internal_frozen,
+             abi88_signature_rgsaddle_sella_saddle_create_internal_frozen: 1,
+             default: 0),
+    "rgsaddle_sella_saddle_create_internal_frozen signature");
+
+typedef RgsaddleSellaSaddle *(*abi88_signature_rgsaddle_sella_saddle_create_auto_internal_frozen)(
+    const rgsaddle_sella_saddle_config_t *, int64_t, const double *,
+    const double *, const uint8_t *, const double *, const uint8_t *,
+    const rgsaddle_topology_config_t *);
+_Static_assert(
+    _Generic(&rgsaddle_sella_saddle_create_auto_internal_frozen,
+             abi88_signature_rgsaddle_sella_saddle_create_auto_internal_frozen: 1,
+             default: 0),
+    "rgsaddle_sella_saddle_create_auto_internal_frozen signature");
+
 #endif

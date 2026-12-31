@@ -1571,6 +1571,62 @@ pub unsafe extern "C" fn rgsaddle_sella_min_create_internal(
     }
 }
 
+unsafe fn parse_optional_fixed(fixed: *const u8, n_atoms: usize) -> Option<Vec<bool>> {
+    if fixed.is_null() {
+        return Some(Vec::new());
+    }
+    let bytes = unsafe { slice::from_raw_parts(fixed, n_atoms) };
+    if bytes.iter().any(|&b| b > 1) {
+        return None;
+    }
+    Some(bytes.iter().map(|&b| b != 0).collect())
+}
+
+/// # Safety
+/// `cons` is copied; the caller still owns it. `fixed` is NULL or `n_atoms`
+/// bytes in `{0, 1}`. QN runs in internals with frozen atoms held fixed
+/// (ABI minor 88).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_sella_min_create_internal_frozen(
+    config: *const RgsaddleSellaMinConfig,
+    n_atoms: i64,
+    position: *const f64,
+    masses: *const f64,
+    cons: *const RgsaddleConstraints,
+    fixed: *const u8,
+) -> *mut RgsaddleSellaMin {
+    if config.is_null() || position.is_null() || masses.is_null() || cons.is_null() || n_atoms < 1 {
+        return std::ptr::null_mut();
+    }
+    let cfg = unsafe { &*config };
+    if cfg.version.major != RGSADDLE_ABI_MAJOR {
+        return std::ptr::null_mut();
+    }
+    let Some(force_gate) = force_gate_of(cfg.force_gate) else {
+        return std::ptr::null_mut();
+    };
+    let chart = unsafe { &*cons };
+    if chart.n_atoms != n_atoms {
+        return std::ptr::null_mut();
+    }
+    let Some(dof) = f64_len(&[3, n_atoms]) else {
+        return std::ptr::null_mut();
+    };
+    let Some(n_mass) = f64_len(&[n_atoms]) else {
+        return std::ptr::null_mut();
+    };
+    let Some(frozen) = (unsafe { parse_optional_fixed(fixed, n_mass) }) else {
+        return std::ptr::null_mut();
+    };
+    let x = Array1::from(unsafe { slice::from_raw_parts(position, dof) }.to_vec());
+    let m = Array1::from(unsafe { slice::from_raw_parts(masses, n_mass) }.to_vec());
+    let sella = sella_min_config(cfg, force_gate);
+    match SellaMinSession::on_internal_frozen(sella, x, m, chart.cons.clone(), &frozen) {
+        Ok(session) => Box::into_raw(Box::new(RgsaddleSellaMin { session, n_atoms })),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
 unsafe fn parse_topology_config(
     topology: *const RgsaddleTopologyConfig,
 ) -> Option<crate::TopologyConfig> {
@@ -1695,6 +1751,62 @@ pub unsafe extern "C" fn rgsaddle_sella_min_create_auto_internal(
     let z = unsafe { slice::from_raw_parts(elements, n_mass) };
     let sella = sella_min_config(cfg, force_gate);
     match SellaMinSession::on_auto_internal(sella, x, m, z, lc.as_ref(), &topo) {
+        Ok(session) => Box::into_raw(Box::new(RgsaddleSellaMin { session, n_atoms })),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// # Safety
+/// `elements` holds `n_atoms` atomic numbers; `cell` is 9 doubles or NULL;
+/// `fixed` is NULL or `n_atoms` bytes in `{0, 1}`; `topology` is a live config
+/// or NULL for defaults. QN runs in automatic active-region internals
+/// (ABI minor 88).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_sella_min_create_auto_internal_frozen(
+    config: *const RgsaddleSellaMinConfig,
+    n_atoms: i64,
+    position: *const f64,
+    masses: *const f64,
+    elements: *const u8,
+    cell: *const f64,
+    fixed: *const u8,
+    topology: *const RgsaddleTopologyConfig,
+) -> *mut RgsaddleSellaMin {
+    if config.is_null()
+        || position.is_null()
+        || masses.is_null()
+        || elements.is_null()
+        || n_atoms < 1
+    {
+        return std::ptr::null_mut();
+    }
+    let cfg = unsafe { &*config };
+    if cfg.version.major != RGSADDLE_ABI_MAJOR {
+        return std::ptr::null_mut();
+    }
+    let Some(force_gate) = force_gate_of(cfg.force_gate) else {
+        return std::ptr::null_mut();
+    };
+    let Some(topo) = (unsafe { parse_topology_config(topology) }) else {
+        return std::ptr::null_mut();
+    };
+    let Some(lc) = (unsafe { parse_optional_cell(cell) }) else {
+        return std::ptr::null_mut();
+    };
+    let Some(dof) = f64_len(&[3, n_atoms]) else {
+        return std::ptr::null_mut();
+    };
+    let Some(n_mass) = f64_len(&[n_atoms]) else {
+        return std::ptr::null_mut();
+    };
+    let Some(frozen) = (unsafe { parse_optional_fixed(fixed, n_mass) }) else {
+        return std::ptr::null_mut();
+    };
+    let x = Array1::from(unsafe { slice::from_raw_parts(position, dof) }.to_vec());
+    let m = Array1::from(unsafe { slice::from_raw_parts(masses, n_mass) }.to_vec());
+    let z = unsafe { slice::from_raw_parts(elements, n_mass) };
+    let sella = sella_min_config(cfg, force_gate);
+    match SellaMinSession::on_auto_internal_frozen(sella, x, m, z, lc.as_ref(), &frozen, &topo) {
         Ok(session) => Box::into_raw(Box::new(RgsaddleSellaMin { session, n_atoms })),
         Err(_) => std::ptr::null_mut(),
     }
@@ -2091,6 +2203,55 @@ pub unsafe extern "C" fn rgsaddle_sella_saddle_create_internal(
 }
 
 /// # Safety
+/// `cons` is copied; the caller still owns it. `fixed` is NULL or `n_atoms`
+/// bytes in `{0, 1}`. P-RFO runs in internals with frozen atoms held fixed
+/// (ABI minor 88).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_sella_saddle_create_internal_frozen(
+    config: *const RgsaddleSellaSaddleConfig,
+    n_atoms: i64,
+    position: *const f64,
+    masses: *const f64,
+    cons: *const RgsaddleConstraints,
+    fixed: *const u8,
+) -> *mut RgsaddleSellaSaddle {
+    if config.is_null() || position.is_null() || masses.is_null() || cons.is_null() || n_atoms < 1 {
+        return std::ptr::null_mut();
+    }
+    let cfg = unsafe { &*config };
+    if cfg.version.major != RGSADDLE_ABI_MAJOR {
+        return std::ptr::null_mut();
+    }
+    let Some(force_gate) = force_gate_of(cfg.force_gate) else {
+        return std::ptr::null_mut();
+    };
+    let chart = unsafe { &*cons };
+    if chart.n_atoms != n_atoms {
+        return std::ptr::null_mut();
+    }
+    let Some(dof) = f64_len(&[3, n_atoms]) else {
+        return std::ptr::null_mut();
+    };
+    let Some(n_mass) = f64_len(&[n_atoms]) else {
+        return std::ptr::null_mut();
+    };
+    let Some(frozen) = (unsafe { parse_optional_fixed(fixed, n_mass) }) else {
+        return std::ptr::null_mut();
+    };
+    let x = Array1::from(unsafe { slice::from_raw_parts(position, dof) }.to_vec());
+    let m = Array1::from(unsafe { slice::from_raw_parts(masses, n_mass) }.to_vec());
+    let sella = sella_saddle_config(cfg, force_gate);
+    match SellaSaddleSession::on_internal_frozen(sella, x, m, chart.cons.clone(), &frozen) {
+        Ok(session) => Box::into_raw(Box::new(RgsaddleSellaSaddle {
+            session,
+            n_atoms,
+            hvp: None,
+        })),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// # Safety
 /// `elements` holds `n_atoms` atomic numbers; `cell` is 9 doubles or NULL;
 /// `topology` is a live config or NULL for defaults. P-RFO runs in automatic
 /// redundant internals (ABI minor 86).
@@ -2136,6 +2297,66 @@ pub unsafe extern "C" fn rgsaddle_sella_saddle_create_auto_internal(
     let z = unsafe { slice::from_raw_parts(elements, n_mass) };
     let sella = sella_saddle_config(cfg, force_gate);
     match SellaSaddleSession::on_auto_internal(sella, x, m, z, lc.as_ref(), &topo) {
+        Ok(session) => Box::into_raw(Box::new(RgsaddleSellaSaddle {
+            session,
+            n_atoms,
+            hvp: None,
+        })),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// # Safety
+/// `elements` holds `n_atoms` atomic numbers; `cell` is 9 doubles or NULL;
+/// `fixed` is NULL or `n_atoms` bytes in `{0, 1}`; `topology` is a live config
+/// or NULL for defaults. P-RFO runs in automatic active-region internals
+/// (ABI minor 88).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_sella_saddle_create_auto_internal_frozen(
+    config: *const RgsaddleSellaSaddleConfig,
+    n_atoms: i64,
+    position: *const f64,
+    masses: *const f64,
+    elements: *const u8,
+    cell: *const f64,
+    fixed: *const u8,
+    topology: *const RgsaddleTopologyConfig,
+) -> *mut RgsaddleSellaSaddle {
+    if config.is_null()
+        || position.is_null()
+        || masses.is_null()
+        || elements.is_null()
+        || n_atoms < 1
+    {
+        return std::ptr::null_mut();
+    }
+    let cfg = unsafe { &*config };
+    if cfg.version.major != RGSADDLE_ABI_MAJOR {
+        return std::ptr::null_mut();
+    }
+    let Some(force_gate) = force_gate_of(cfg.force_gate) else {
+        return std::ptr::null_mut();
+    };
+    let Some(topo) = (unsafe { parse_topology_config(topology) }) else {
+        return std::ptr::null_mut();
+    };
+    let Some(lc) = (unsafe { parse_optional_cell(cell) }) else {
+        return std::ptr::null_mut();
+    };
+    let Some(dof) = f64_len(&[3, n_atoms]) else {
+        return std::ptr::null_mut();
+    };
+    let Some(n_mass) = f64_len(&[n_atoms]) else {
+        return std::ptr::null_mut();
+    };
+    let Some(frozen) = (unsafe { parse_optional_fixed(fixed, n_mass) }) else {
+        return std::ptr::null_mut();
+    };
+    let x = Array1::from(unsafe { slice::from_raw_parts(position, dof) }.to_vec());
+    let m = Array1::from(unsafe { slice::from_raw_parts(masses, n_mass) }.to_vec());
+    let z = unsafe { slice::from_raw_parts(elements, n_mass) };
+    let sella = sella_saddle_config(cfg, force_gate);
+    match SellaSaddleSession::on_auto_internal_frozen(sella, x, m, z, lc.as_ref(), &frozen, &topo) {
         Ok(session) => Box::into_raw(Box::new(RgsaddleSellaSaddle {
             session,
             n_atoms,

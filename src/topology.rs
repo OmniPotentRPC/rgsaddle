@@ -61,6 +61,7 @@ use crate::constraints::{Constraints, Equality};
 use crate::covalent::{atomic_number, covalent_radius, element_symbol};
 use crate::eigensolve::exact_eigh;
 use crate::error::SaddleError;
+use crate::internal::{CartAxis, Translation};
 use crate::mic::Cell;
 use crate::vec3::{add3, cross3, dot3, norm3, scale3, sub3};
 
@@ -332,6 +333,52 @@ pub struct TopologyCheck {
     pub complete: bool,
 }
 
+/// Validate a per-atom frozen mask for `n_atoms` real atoms.
+///
+/// An empty or all-false mask returns an empty vector (unconstrained).
+/// Any non-empty mask with length other than `n_atoms` returns
+/// [`SaddleError::Shape`]; an all-true mask returns
+/// [`SaddleError::Invalid`].
+pub(crate) fn validate_frozen(frozen: &[bool], n_atoms: usize) -> Result<Vec<bool>, SaddleError> {
+    if frozen.is_empty() {
+        return Ok(Vec::new());
+    }
+    if frozen.len() != n_atoms {
+        return Err(SaddleError::Shape(
+            "frozen mask must have one entry per atom".into(),
+        ));
+    }
+    if !frozen.iter().any(|&f| f) {
+        return Ok(Vec::new());
+    }
+    if frozen.iter().all(|&f| f) {
+        return Err(SaddleError::Invalid(
+            "frozen mask leaves no mobile atoms".into(),
+        ));
+    }
+    Ok(frozen.to_vec())
+}
+
+/// Zero the three Cartesian columns belonging to each frozen real atom.
+pub(crate) fn zero_frozen_columns(mat: &mut Array2<f64>, frozen: &[bool]) {
+    let nrows = mat.nrows();
+    let ncols = mat.ncols();
+    for (atom, &is_frozen) in frozen.iter().enumerate() {
+        if !is_frozen {
+            continue;
+        }
+        let base = 3 * atom;
+        if base + 3 > ncols {
+            continue;
+        }
+        for row in 0..nrows {
+            mat[(row, base)] = 0.0;
+            mat[(row, base + 1)] = 0.0;
+            mat[(row, base + 2)] = 0.0;
+        }
+    }
+}
+
 /// Internals of one geometry: the chart, the dummy pins, and the map of
 /// real atoms to Wilson frame slots.
 #[derive(Clone, Debug)]
@@ -342,6 +389,7 @@ pub struct InternalTopology {
     dummy_xyz: Array1<f64>,
     linear: Vec<LinearBend>,
     planar: Vec<PlanarWatch>,
+    frozen: Vec<bool>,
     check: TopologyCheck,
     config: TopologyConfig,
 }
@@ -369,6 +417,24 @@ impl InternalTopology {
         Self::from_lattice(elements, x, cell.map(lattice_of), config)
     }
 
+    /// Build active-region internals with frozen atoms held fixed.
+    ///
+    /// `frozen` is either empty (unconstrained) or one flag per real atom
+    /// with at least one mobile atom (`false`). Frozen-frozen bonds are
+    /// omitted, welding stops once every mobile atom connects to at least
+    /// one frozen atom, and any remaining rank deficit in the active
+    /// `3 * n_mobile` subspace is completed by greedy single-atom Cartesian
+    /// [`Translation`] anchors.
+    pub fn from_geometry_frozen(
+        elements: &[u8],
+        x: ArrayView1<f64>,
+        cell: Option<&Cell>,
+        frozen: &[bool],
+        config: &TopologyConfig,
+    ) -> Result<Self, SaddleError> {
+        Self::from_lattice_frozen(elements, x, cell.map(lattice_of), frozen, config)
+    }
+
     /// [`Self::from_geometry_with`] for a lattice given as one cell
     /// vector per row.
     pub(crate) fn from_lattice(
@@ -377,8 +443,20 @@ impl InternalTopology {
         lattice: Option<[[f64; 3]; 3]>,
         config: &TopologyConfig,
     ) -> Result<Self, SaddleError> {
+        Self::from_lattice_frozen(elements, x, lattice, &[], config)
+    }
+
+    /// [`Self::from_geometry_frozen`] for a lattice given as one cell
+    /// vector per row.
+    pub(crate) fn from_lattice_frozen(
+        elements: &[u8],
+        x: ArrayView1<f64>,
+        lattice: Option<[[f64; 3]; 3]>,
+        frozen: &[bool],
+        config: &TopologyConfig,
+    ) -> Result<Self, SaddleError> {
         config.validate()?;
-        let mut b = Builder::new(elements, x, lattice, config)?;
+        let mut b = Builder::new(elements, x, lattice, frozen, config)?;
         b.find_bonds()?;
         b.find_angles_and_dummies();
         b.add_planar_impropers();
@@ -479,14 +557,20 @@ impl InternalTopology {
         Ok(join_frame(x, self.dummy_xyz.view()))
     }
 
+    /// Frozen real-atom mask; empty when no atoms are frozen.
+    pub fn frozen(&self) -> &[bool] {
+        &self.frozen
+    }
+
     /// Measure the topology at `x` (with the stored dummy positions).
     pub fn check_at(&self, x: ArrayView1<f64>) -> Result<TopologyCheck, SaddleError> {
         let frame = self.frame(x)?;
-        check_chart(
+        check_chart_frozen(
             &self.chart,
             Some(&self.pins),
             frame.view(),
             self.map.n_real(),
+            &self.frozen,
             self.config.sv_tol,
         )
     }
@@ -594,6 +678,7 @@ struct Builder<'a> {
     inv_rows: Option<[[f64; 3]; 3]>,
     widths: [f64; 3],
     radii: Vec<f64>,
+    frozen: Vec<bool>,
     bonds: BTreeSet<BondKey>,
     nbrs: Vec<Vec<Nbr>>,
     angles: BTreeSet<AngleKey>,
@@ -612,6 +697,7 @@ struct DummyBuild {
 struct Primitives {
     n: usize,
     pos: Vec<[f64; 3]>,
+    frozen: Vec<bool>,
     bonds: Vec<BondKey>,
     angles: Vec<AngleKey>,
     dihedrals: Vec<DihedralKey>,
@@ -625,6 +711,7 @@ impl<'a> Builder<'a> {
         z: &'a [u8],
         x: ArrayView1<f64>,
         lattice: Option<[[f64; 3]; 3]>,
+        frozen: &[bool],
         cfg: &'a TopologyConfig,
     ) -> Result<Self, SaddleError> {
         let n = z.len();
@@ -641,6 +728,7 @@ impl<'a> Builder<'a> {
         if !x.iter().all(|v| v.is_finite()) {
             return Err(SaddleError::NonFinite("topology positions"));
         }
+        let frozen = validate_frozen(frozen, n)?;
         let mut radii = Vec::with_capacity(n);
         for &zi in z {
             radii.push(covalent_radius(zi).ok_or_else(|| {
@@ -680,6 +768,7 @@ impl<'a> Builder<'a> {
             inv_rows,
             widths,
             radii,
+            frozen,
             bonds: BTreeSet::new(),
             nbrs: vec![Vec::new(); n],
             angles: BTreeSet::new(),
@@ -688,6 +777,24 @@ impl<'a> Builder<'a> {
             linear: Vec::new(),
             planar: Vec::new(),
         })
+    }
+
+    fn has_frozen(&self) -> bool {
+        !self.frozen.is_empty()
+    }
+
+    fn is_frozen(&self, atom: usize) -> bool {
+        self.frozen.get(atom).copied().unwrap_or(false)
+    }
+
+    fn all_mobile_anchored(&self, labels: &[usize], n_comp: usize) -> bool {
+        let mut comp_has_frozen = vec![false; n_comp];
+        for i in 0..self.n {
+            if self.is_frozen(i) {
+                comp_has_frozen[labels[i]] = true;
+            }
+        }
+        (0..self.n).all(|i| self.is_frozen(i) || comp_has_frozen[labels[i]])
     }
 
     fn shift_vec(&self, s: Shift) -> [f64; 3] {
@@ -822,6 +929,9 @@ impl<'a> Builder<'a> {
             let mut found = Vec::new();
             for i in 0..self.n {
                 for j in i..self.n {
+                    if self.has_frozen() && self.is_frozen(i) && self.is_frozen(j) {
+                        continue;
+                    }
                     if !first && labels[i] == labels[j] {
                         continue;
                     }
@@ -846,7 +956,12 @@ impl<'a> Builder<'a> {
             first = false;
             let (lab, count) = self.components();
             labels = lab;
-            if count == 1 {
+            let done = if self.has_frozen() {
+                self.all_mobile_anchored(&labels, count)
+            } else {
+                count == 1
+            };
+            if done {
                 break;
             }
             rounds += 1;
@@ -1146,6 +1261,7 @@ impl<'a> Builder<'a> {
         Primitives {
             n: self.n,
             pos: self.pos,
+            frozen: self.frozen,
             bonds: self.bonds.into_iter().collect(),
             angles: self.angles.into_iter().collect(),
             dihedrals: self.dihedrals.into_iter().collect(),
@@ -1282,7 +1398,74 @@ impl Primitives {
                 dummy_xyz[3 * k + c] = frame[3 * (n_real + k) + c];
             }
         }
-        let check = check_chart(&chart, Some(&pins), frame.view(), n_real, cfg.sv_tol)?;
+        if !self.frozen.is_empty() {
+            let mut j_eff = crate::pes_internal::effective_jacobian(
+                &chart,
+                &pins,
+                &frame,
+                3 * n_real,
+                cfg.sv_tol,
+            )?;
+            zero_frozen_columns(&mut j_eff, &self.frozen);
+            let wilson = Wilson::new(&j_eff, cfg.sv_tol)?;
+            let n_mobile = self.frozen.iter().filter(|&&f| !f).count();
+            let active_dof = 3 * n_mobile;
+            if wilson.rank() < active_dof {
+                let mut basis: Vec<Array1<f64>> = (0..wilson.rank())
+                    .map(|col| wilson.right_basis().column(col).to_owned())
+                    .collect();
+                let sv_tol2 = cfg.sv_tol * cfg.sv_tol;
+                while basis.len() < active_dof {
+                    let mut best: Option<(usize, CartAxis, usize, f64)> = None;
+                    for (atom, &is_frozen) in self.frozen.iter().enumerate() {
+                        if is_frozen {
+                            continue;
+                        }
+                        for axis in CartAxis::ALL {
+                            let slot = 3 * atom + axis.index();
+                            let proj2: f64 = basis.iter().map(|q| q[slot] * q[slot]).sum();
+                            let res2 = (1.0 - proj2).max(0.0);
+                            if best.is_none_or(|b| res2 > b.3) {
+                                best = Some((atom, axis, slot, res2));
+                            }
+                        }
+                    }
+                    let Some((atom, axis, slot, res2)) = best else {
+                        break;
+                    };
+                    if res2 <= sv_tol2 {
+                        break;
+                    }
+                    chart.fix_translation(
+                        Translation::new(vec![atom], axis)?,
+                        frame.view(),
+                        None,
+                    )?;
+                    let mut v = Array1::zeros(3 * n_real);
+                    v[slot] = 1.0;
+                    for _ in 0..2 {
+                        for q in &basis {
+                            let d = v.dot(q);
+                            v.scaled_add(-d, q);
+                        }
+                    }
+                    let vn = v.dot(&v).sqrt();
+                    if vn <= cfg.sv_tol {
+                        break;
+                    }
+                    v /= vn;
+                    basis.push(v);
+                }
+            }
+        }
+        let check = check_chart_frozen(
+            &chart,
+            Some(&pins),
+            frame.view(),
+            n_real,
+            &self.frozen,
+            cfg.sv_tol,
+        )?;
         Ok(InternalTopology {
             chart,
             pins,
@@ -1290,6 +1473,7 @@ impl Primitives {
             dummy_xyz,
             linear: self.linear,
             planar: self.planar,
+            frozen: self.frozen,
             check,
             config: cfg.clone(),
         })
@@ -1340,6 +1524,10 @@ impl Wilson {
 
     pub(crate) fn rank(&self) -> usize {
         self.sigma.len()
+    }
+
+    pub(crate) fn right_basis(&self) -> &Array2<f64> {
+        &self.v
     }
 
     pub(crate) fn smallest_kept(&self) -> f64 {
@@ -1420,13 +1608,107 @@ pub fn check_chart(
     n_real: usize,
     sv_tol: f64,
 ) -> Result<TopologyCheck, SaddleError> {
+    check_chart_frozen(chart, pins, frame, n_real, &[], sv_tol)
+}
+
+/// Measure `chart` at the Wilson frame `frame` with optional frozen real atoms.
+///
+/// When `frozen` is empty or all-false, this matches [`check_chart`] against
+/// the rigid quotient. When any real atom is frozen, frozen columns of the
+/// Wilson Jacobian are masked, `rigid_dof` and `rigid_leak` are zero, and
+/// completeness requires full rank `3 * (n_mobile + n_dummy)` in the active
+/// subspace (and full rank in the active pin nullspace when dummy pins exist).
+pub fn check_chart_frozen(
+    chart: &Constraints,
+    pins: Option<&Constraints>,
+    frame: ArrayView1<f64>,
+    n_real: usize,
+    frozen: &[bool],
+    sv_tol: f64,
+) -> Result<TopologyCheck, SaddleError> {
     let p = frame.len();
+    if 3 * n_real > p {
+        return Err(SaddleError::Shape(
+            "n_real does not fit the Wilson frame".into(),
+        ));
+    }
+    let frozen_mask = validate_frozen(frozen, n_real)?;
+    let has_frozen = !frozen_mask.is_empty();
     let n_int = chart.equalities().len();
-    let b = chart.jacobian(frame)?;
+    let mut b = chart.jacobian(frame)?;
+    if has_frozen {
+        zero_frozen_columns(&mut b, &frozen_mask);
+    }
     let wilson = Wilson::new(&b, sv_tol)?;
     let rank = wilson.rank();
 
     let (unwrapped, periodic_network) = unwrap_frame(chart, frame)?;
+    if has_frozen {
+        let active_cols: Vec<usize> = (0..p)
+            .filter(|&col| {
+                let atom = col / 3;
+                atom >= n_real || !frozen_mask[atom]
+            })
+            .collect();
+        let active_dof = active_cols.len();
+        let n_mobile = frozen_mask.iter().filter(|&&f| !f).count();
+        let real_dof = 3 * n_mobile;
+        let expected_rank = active_dof;
+        let (pin_rank, pinned_rank, pinned_expected) = match pins {
+            Some(pc) if !pc.equalities().is_empty() => {
+                let jp = pc.jacobian(frame)?;
+                let mut jp_act = Array2::zeros((jp.nrows(), active_dof));
+                for (dst, &src) in active_cols.iter().enumerate() {
+                    for row in 0..jp.nrows() {
+                        jp_act[(row, dst)] = jp[(row, src)];
+                    }
+                }
+                let gp = jp_act.t().dot(&jp_act);
+                let (lam, vec) = exact_eigh(gp.view())?;
+                let tol2 = sv_tol * sv_tol;
+                let free: Vec<usize> = (0..active_dof).filter(|&k| lam[k] <= tol2).collect();
+                let pin_rank = active_dof - free.len();
+                let mut z = Array2::zeros((active_dof, free.len()));
+                for (c, &k) in free.iter().enumerate() {
+                    for r in 0..active_dof {
+                        z[(r, c)] = vec[(r, k)];
+                    }
+                }
+                let mut b_act = Array2::zeros((b.nrows(), active_dof));
+                for (dst, &src) in active_cols.iter().enumerate() {
+                    for row in 0..b.nrows() {
+                        b_act[(row, dst)] = b[(row, src)];
+                    }
+                }
+                let bz = b_act.dot(&z);
+                let wz = Wilson::new(&bz, sv_tol)?;
+                (pin_rank, wz.rank(), free.len())
+            }
+            _ => (0, rank, expected_rank),
+        };
+        let complete = rank == expected_rank && pinned_rank == pinned_expected;
+        return Ok(TopologyCheck {
+            n_int,
+            frame_dof: p,
+            rigid_dof: 0,
+            rank,
+            expected_rank,
+            redundancy: n_int.saturating_sub(rank),
+            real_dof,
+            pin_rank,
+            pinned_rank,
+            pinned_expected,
+            smallest_sv: if rank == 0 {
+                0.0
+            } else {
+                wilson.smallest_kept()
+            },
+            rigid_leak: 0.0,
+            periodic_network,
+            complete,
+        });
+    }
+
     let rigid = rigid_vertical(&unwrapped, periodic_network);
     let rigid_dof = rigid.1;
     let leak = max_rigid_leak(&b, &rigid.0)?;
@@ -1453,11 +1735,6 @@ pub fn check_chart(
         _ => (0, rank, expected_rank),
     };
 
-    if 3 * n_real > unwrapped.len() {
-        return Err(SaddleError::Shape(
-            "n_real does not fit the Wilson frame".into(),
-        ));
-    }
     let real_rigid = rigid_vertical(
         &unwrapped.slice(ndarray::s![..3 * n_real]).to_owned(),
         periodic_network,
@@ -2010,5 +2287,129 @@ mod tests {
         assert_eq!(m.frame_of_real(3), Some(3));
         assert_eq!(m.real_of_frame(4), None);
         assert!(!m.is_dummy(2));
+    }
+
+    #[test]
+    fn frozen_periodic_slab_skips_frozen_bonds_and_completes_active_rank() {
+        let a = 2.77;
+        let dz = 2.26;
+        let cell = Cell::from_vectors(
+            [2.0 * a, 0.0, 0.0],
+            [a, a * (3.0_f64).sqrt(), 0.0],
+            [0.0, 0.0, 15.0],
+            [0.0, 0.0, 0.0],
+        )
+        .unwrap();
+        let mut rows = Vec::new();
+        let mut elements = Vec::new();
+        let mut frozen = Vec::new();
+        // Bottom two frozen Pt layers (8 atoms)
+        for layer in 0..2 {
+            let shift_x = if layer == 1 { 0.5 * a } else { 0.0 };
+            let shift_y = if layer == 1 {
+                a / (2.0 * (3.0_f64).sqrt())
+            } else {
+                0.0
+            };
+            for ix in 0..2 {
+                for iy in 0..2 {
+                    rows.push([
+                        (ix as f64) * a + 0.5 * (iy as f64) * a + shift_x,
+                        (iy as f64) * 0.5 * a * (3.0_f64).sqrt() + shift_y,
+                        (layer as f64) * dz,
+                    ]);
+                    elements.push(78u8);
+                    frozen.push(true);
+                }
+            }
+        }
+        // Mobile top Pt layer (4 atoms) + mobile Pt adatom (1 atom)
+        for ix in 0..2 {
+            for iy in 0..2 {
+                rows.push([
+                    (ix as f64) * a + 0.5 * (iy as f64) * a,
+                    (iy as f64) * 0.5 * a * (3.0_f64).sqrt(),
+                    2.0 * dz,
+                ]);
+                elements.push(78u8);
+                frozen.push(false);
+            }
+        }
+        rows.push([0.5 * a, a / (2.0 * (3.0_f64).sqrt()), 3.0 * dz]);
+        elements.push(78u8);
+        frozen.push(false);
+
+        let x = pack_cart(&rows);
+        let topo = InternalTopology::from_geometry_frozen(
+            &elements,
+            x.view(),
+            Some(&cell),
+            &frozen,
+            &TopologyConfig::default(),
+        )
+        .unwrap();
+        // No bond connects two frozen atoms.
+        for eq in topo.constraints().equalities() {
+            if let Equality::Bond { atoms, .. } = eq {
+                assert!(
+                    !(frozen[atoms[0]] && frozen[atoms[1]]),
+                    "unexpected frozen-frozen bond {atoms:?}"
+                );
+            }
+        }
+        let k = topo.check();
+        assert!(k.complete, "{k:?}");
+        assert_eq!(k.rigid_dof, 0);
+        assert_eq!(k.rigid_leak, 0.0);
+        assert_eq!(k.real_dof, 15);
+        assert_eq!(k.rank, k.expected_rank);
+    }
+
+    #[test]
+    fn frozen_under_anchored_mobile_atom_adds_cartesian_translation_anchors() {
+        let z = vec![78u8, 6];
+        let x = pack_cart(&[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]]);
+        let frozen = vec![true, false];
+        let topo = InternalTopology::from_geometry_frozen(
+            &z,
+            x.view(),
+            None,
+            &frozen,
+            &TopologyConfig::default(),
+        )
+        .unwrap();
+        let k = topo.check();
+        assert!(k.complete, "{k:?}");
+        assert_eq!(k.real_dof, 3);
+        assert_eq!(k.rank, 3);
+        let n_trans = topo
+            .constraints()
+            .equalities()
+            .iter()
+            .filter(|e| matches!(e, Equality::Translation { .. }))
+            .count();
+        assert_eq!(n_trans, 2);
+
+        // Validation errors: wrong length and all-frozen.
+        assert!(
+            InternalTopology::from_geometry_frozen(
+                &z,
+                x.view(),
+                None,
+                &[true],
+                &TopologyConfig::default()
+            )
+            .is_err()
+        );
+        assert!(
+            InternalTopology::from_geometry_frozen(
+                &z,
+                x.view(),
+                None,
+                &[true, true],
+                &TopologyConfig::default()
+            )
+            .is_err()
+        );
     }
 }

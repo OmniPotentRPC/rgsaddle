@@ -183,7 +183,7 @@ Every public module exported by =src/lib.rs=, with its public types, free functi
 | =stencil= | Types: =Action=, =ArtControl=, =BandBuilder=, =Chain=, =Climb=, =Controller=, =Coupling=, =CouplingForces=, =Delta=, =Euclidean=, =EvalPool=, =Fixed=, =FromBand=, =FromPoint=, =ImageId=, =Mesh=, =MeshEvent=, =Metric=, =Point=, =PointBuilder=, =Preset=, =Report=, =Role=, =Sides=, =Stencil=, =StencilReport=, =StencilStatus=, =StencilView=, =Surface=, =TangentRule=, =Triad=. Functions: =ascend=, =coupling_forces=, =coupling_forces_into=, =curvature_along=, =perp=, =perp_into=, =reflect=, =reflect_into=, =unit_tangent=, =unit_tangent_into=. Constants: =BAND_PRESET_SEAM=, =EVAL_BLOCK= |
 | =strain_rate= | Types: =CurvatureBound=, =ElasticDipole=, =Estimate=, =HopVariant=, =SaddleSeed=, =SearchReason=, =Strain=, =StrainResponse=, =TranslationalSplit=, =Trust=, =TrustPolicy=, =VineyardConfig=, =VineyardReport=. Functions: =activation_volume=, =angular_scale_rad_s=, =arrhenius=, =compliance_from_stiffness=, =cubic_rotations=, =dense_hessian=, =double_dot=, =elastic_dipole=, =from_voigt=, =mass_weight_atom_hessian=, =mass_weight_hessian=, =rotation_x=, =split_translational_modes=, =symmetrize=, =transform_tensor=, =vineyard_prefactor=, =vineyard_prefactor_dense=, =vineyard_prefactor_dense_matrices=, =vineyard_prefactor_from_spectra=, =vineyard_prefactor_lanczos=, =vineyard_prefactor_slq=, =vineyard_prefactor_weighted=, =voigt=. Constants: =BOLTZMANN_EV_PER_K=, =LINEAR_FOLD_EV=, =NEGATIVE_CURVATURE=, =VOIGT= |
 | =tangent= | Types: =TangentKind=, =SplineTangents=. Functions: =compute_tangent=, =spline_tangents=, =spline_resample= |
-| =topology= | Types: =AtomMap=, =DummyHost=, =InternalTopology=, =LinearBend=, =PlanarWatch=, =TopologyCheck=, =TopologyConfig=. Functions: =check_chart=. Constants: =PAPER_SV_TOL= |
+| =topology= | Types: =AtomMap=, =DummyHost=, =InternalTopology=, =LinearBend=, =PlanarWatch=, =TopologyCheck=, =TopologyConfig=. Functions: =check_chart=, =check_chart_frozen=. Constants: =PAPER_SV_TOL= |
 | =trics= | Types: =TricConfig=, =TricInversionConfig=, =TricPrimitive=, =TricSystem=, =TricsConfig=, =TricsReport=, =TricsSegment=. Functions: =diagnostic_matrix=, =interpolate_tric_segment=, =tric_segments=, =tric_systems=, =trics_path=. Constants: =TRICS_SPLICE_TOLERANCE_ANGSTROM= |
 | =trust= | Types: =RestrictedStep=, =TrustRegion= |
 | =vocn= | Types: =Found=, =Primitive=, =VocnFound=, =VocnPrimitive= |
@@ -235,7 +235,7 @@ Every public configuration struct, its public fields, and the corresponding chai
 | =Index1Config= | =fd_dr= (=with_fd_dr=), =force_tol= (=with_force_tol=), =mode= (=with_mode=), =sparse_pattern= (=with_sparse_pattern=), =trust_radius= (=with_trust_radius=), =update= (=with_update=) |
 | =IndexCheck= | =escape= (=with_escape=), =escapes= (=with_escapes=), =lowest= (=with_lowest=), =max_actions= (=with_max_actions=), =negative= (=with_negative=), =step= (=with_step=) |
 | =IndexKConfig= | =block= (=with_block=), =k= (=with_k=), =max_block_iterations= (=with_max_block_iterations=), =residual_tol= (=with_residual_tol=), =search= (=with_search=) |
-| =InternalPes= | =with_dummies= (=InternalPes::with_dummies=, =with_vocn=) |
+| =InternalPes= | =with_dummies= (=InternalPes::with_dummies=, =with_frozen=, =with_vocn=) |
 | =InternalWeights= | =angle= (=with_angle=), =bond= (=with_bond=), =dihedral= (=with_dihedral=), =other= (=with_other=), =translation= (=with_translation=) |
 | =IrcConfig= | =adaptive= (=with_adaptive=), =dr= (=with_dr=), =dx= (=with_dx=), =eigen_kind= (=with_eigen_kind=), =force_gate= (=with_force_gate=), =force_tol= (=with_force_tol=), =kick= (=with_kick=), =kind= (=with_kind=), =krylov_dim= (=with_krylov_dim=), =max_inner= (=with_max_inner=), =max_step= (=with_max_step=), =min_step= (=with_min_step=) |
 | =JointHessianConfig= | =coordinate_step= (=with_coordinate_step=), =stationary_tolerance= (=with_stationary_tolerance=), =stress_step= (=with_stress_step=) |
@@ -337,7 +337,15 @@ From minor 88, =rgsaddle_saddle_index_with_modes_batched= certifies a point
 with batched surface requests (=n_images >= 1=, =image == -1=) and/or a
 batched analytic Hessian vector product callback
 =rgsaddle_minmode_hvp_batch_fn= (backed in Rust by
-=PointSurface::hessian_vectors_batch= and =PointSurface::eval_batch=).
+=PointSurface::hessian_vectors_batch= and =PointSurface::eval_batch=), and
+=rgsaddle_sella_min_create_internal_frozen=,
+=rgsaddle_sella_min_create_auto_internal_frozen=,
+=rgsaddle_sella_saddle_create_internal_frozen=, and
+=rgsaddle_sella_saddle_create_auto_internal_frozen= open Sella minimum and
+saddle internal-coordinate sessions with a per-atom frozen mask (skipping
+frozen-frozen bonds, stopping welding once mobile atoms anchor to frozen
+atoms, masking frozen Wilson Jacobian columns and forces, and adding greedy
+single-atom Cartesian =Translation= anchors when needed for full active rank).
 The Rust function =irc::launch_shift= and its C binding from minor 85,
 =rgsaddle_irc_launch_shift=, check whether a residual force
 can make the first step of one branch go uphill. For three atoms, pass three

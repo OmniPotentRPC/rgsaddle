@@ -340,7 +340,7 @@ pub use covalent::{
 };
 pub use topology::{
     AtomMap, DummyHost, InternalTopology, LinearBend, PlanarWatch, TopologyCheck, TopologyConfig,
-    check_chart,
+    check_chart, check_chart_frozen,
 };
 
 pub use qn::{
