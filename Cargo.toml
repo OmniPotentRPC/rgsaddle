@@ -64,7 +64,7 @@ rgmin = "2.3.4"
 # Asking for the same line keeps one copy of the eindir C symbols.
 eindir-core = "0.8.1"
 ndarray = "0.17"
-rgsafemath-core = { version = "0.20", features = ["ndarray"] }
+rgsafemath-core = { version = "0.25", features = ["ndarray"] }
 faer = { version = "0.24.4", optional = true, default-features = false, features = ["std", "linalg"] }
 rayon = "1.12"
 thiserror = "2"
