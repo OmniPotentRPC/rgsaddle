@@ -538,6 +538,8 @@ The importable package is =rgsaddle=. =rgsaddle._core= is the nanobind extension
   and end at the saddle of Newton's method.
 - =tests/nichols_saddle.rs= — Nichols step against i-PI on the same Hessian and gradient, Muller-Brown saddles, quadratic saddle
 - =tests/prfo_saddle.rs= — partitioned RFO against the augmented Hessian, trust sphere changes the mode ratio
+- =tests/exact_eigh_accuracy.rs=: =exact_eigh= against known spectra from 2 to 129 rows, with near-equal, equal and graded eigenvalues.
+  Through 128 rows its digits are pinned.
 - =tests/sella_symmetrized_ritz.rs=: the Sella saddle walk on a linear gradient field with an antisymmetric Jacobian part.
   With the atom ceiling off, the walk keeps its evaluation counts and positions bit for bit.
   =symmetrized_ritz= stops the first finite-difference diagonalization two evaluations sooner.
