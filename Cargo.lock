@@ -2084,9 +2084,8 @@ dependencies = [
 
 [[package]]
 name = "rgmin"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c1ea50f62cf1861dc51b12d7b9a913fb1b40dffdfd61d1ef30bb4221f185bdf"
+version = "2.5.0"
+source = "git+https://github.com/OmniPotentRPC/rgmin?rev=bcf75a61b32e21610ed6c76d2cf55f092a583816#bcf75a61b32e21610ed6c76d2cf55f092a583816"
 dependencies = [
  "dlpk",
  "eindir-core",
