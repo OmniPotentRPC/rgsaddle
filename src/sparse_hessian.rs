@@ -295,11 +295,12 @@ const LINKCELL_MAX_CELLS: i64 = 16_777_216;
 
 /// Partner stencil past which a thin cell uses the image walk.
 ///
-/// linkcell clamps the bin edge to the shortest width, so a thin
-/// axis fills the long axes with bins of that width and every bin keeps
-/// a partner for each image inside the cutoff. The partner count over
-/// all bins is past the budget, so the search uses the image walk.
-/// Ordinary cells stay on the linked-cell list.
+/// Linkcell clamps the bin edge to the shortest width when that width
+/// times 16 is under the cutoff. The long axes then fill with bins of
+/// that width, and the partner count over all bins is past this budget,
+/// so the search uses the image walk. A shorter axis that is not that
+/// flat keeps a coarser edge. An ordinary cell stays on the linked-cell
+/// list.
 const LINKCELL_PARTNER_BUDGET: i64 = 1_000_000;
 
 struct LinkcellStencil {
@@ -308,13 +309,36 @@ struct LinkcellStencil {
     partners: i64,
 }
 
-/// Bin edge of linkcell 0.9: `default_edge` is `cutoff / k` with `k` in
-/// 1..=6 from the ideal-gas occupancy, then `target_edge` clamps it to
-/// the shortest cell width.
-fn linkcell_bin_edge(widths: [f64; 3], n: usize, cutoff: f64) -> f64 {
+/// Bin edge of a linkcell 0.10 cutoff search that was given no hint.
+///
+/// `search_edge` takes [`default_edge`] for an ordinary cell and for a
+/// cell whose shortest width times 16 is under the cutoff, and
+/// `cutoff / `[`thin_split`] when a width is shorter than the cutoff but
+/// not that flat. The edge is then held to the cutoff, or to the shortest
+/// width on that flat cell. An axis shorter than the edge is one bin.
+fn linkcell_bin_edge(cell: &Cell, n: usize, cutoff: f64) -> f64 {
+    const THIN_IMAGES: f64 = 16.0;
+    let widths = cell.widths();
+    let shortest = widths.into_iter().fold(f64::INFINITY, f64::min);
+    let flat = shortest * THIN_IMAGES < cutoff;
+    let longest = if flat { shortest } else { shortest.max(cutoff) };
+    let edge = if shortest < cutoff && !flat {
+        cutoff / thin_split(cell, n, cutoff)
+    } else {
+        default_edge(cell, n, cutoff)
+    };
+    edge.min(longest)
+}
+
+/// Bin edge when the caller did not pass one, outside the [`thin_split`] band.
+///
+/// `k = round((atoms_per_cell / (2 * 8))^(1/4))` clamped to `1..=6`, and
+/// the edge is `cutoff / k`. `8` is the cell-visit cost in units of one
+/// candidate check.
+fn default_edge(cell: &Cell, n: usize, cutoff: f64) -> f64 {
     const VISIT_COST: f64 = 8.0;
     let mut per = n as f64;
-    for width in widths {
+    for width in cell.widths() {
         let cells = (width / cutoff).floor().clamp(1.0, 1.0e7);
         per /= cells;
     }
@@ -324,17 +348,46 @@ fn linkcell_bin_edge(widths: [f64; 3], n: usize, cutoff: f64) -> f64 {
     } else {
         1.0
     };
-    let mut edge = cutoff / k;
-    if !(edge.is_finite() && edge > 0.0) {
-        edge = cutoff;
+    let edge = cutoff / k;
+    if edge.is_finite() && edge > 0.0 {
+        edge
+    } else {
+        cutoff
     }
-    for width in widths {
-        edge = edge.min(width);
-    }
-    edge
 }
 
-/// Images, bins, and partner entries `pairs_within` would build.
+/// `k` in `cutoff / k` for a cell with an axis shorter than the cutoff.
+///
+/// Half steps from 1 to 6. The cost of each `k` is the bins an atom's bin
+/// reaches, times the candidates of one, a visit's overhead, and a visit's
+/// fixed cost. A slanted cell uses the larger overhead.
+fn thin_split(cell: &Cell, n: usize, cutoff: f64) -> f64 {
+    const TILE: f64 = 8.0;
+    const VISIT_COST: f64 = 8.0;
+    let overhead = if cell.is_ortho() { 4.0 } else { 6.0 };
+    let widths = cell.widths();
+    let (mut best, mut least) = (1.0, f64::INFINITY);
+    for halves in 2..=12u8 {
+        let k = 0.5 * f64::from(halves);
+        let (mut per, mut reached) = (n as f64, 1.0);
+        for width in widths {
+            let bins = (width * k / cutoff).floor().max(1.0);
+            per /= bins;
+            reached *= 2.0 * (cutoff * bins / width).ceil() + 1.0;
+        }
+        let cost = reached * (per.max(TILE) + overhead + VISIT_COST / per);
+        if cost < least {
+            (best, least) = (k, cost);
+        }
+        // Smaller bins only add visits from here on.
+        if per <= TILE {
+            break;
+        }
+    }
+    best
+}
+
+/// Estimated images, bins, and partner entries of `pairs_within`.
 ///
 /// `None` when a count is not finite. The caller then leaves the search
 /// to linkcell, which reports that input as an error.
@@ -344,7 +397,7 @@ fn linkcell_stencil(cell: &Cell, n: usize, cutoff: f64) -> Option<LinkcellStenci
     {
         return None;
     }
-    let edge = linkcell_bin_edge(widths, n, cutoff);
+    let edge = linkcell_bin_edge(cell, n, cutoff);
     if !(edge.is_finite() && edge > 0.0) {
         return None;
     }
@@ -3404,6 +3457,63 @@ mod tests {
         assert!(
             mesh.to_string().contains("linked-cell mesh is too fine"),
             "{mesh}"
+        );
+    }
+
+    /// Widths 0.38, 2000, 2000 at cutoff 6 sit in linkcell's thin band.
+    /// The 0.10 edge keeps the bin count inside the cap and the partner
+    /// stencil past the budget, so the search takes the image walk.
+    #[test]
+    fn wide_thin_slab_takes_the_image_walk() {
+        let cutoff = 6.0;
+        let cell = Cell::ortho(0.38, 2000.0, 2000.0).unwrap();
+        let query = widened_cutoff(cutoff);
+        assert!(
+            thin_cell_uses_image_walk(&cell, 2, query),
+            "the wide thin slab takes the image walk"
+        );
+        let flat = Cell::ortho(0.2, 10.0, 10.0).unwrap();
+        assert!(
+            thin_cell_uses_image_walk(&flat, 2, query),
+            "a cell flatter than the cutoff over 16 still walks"
+        );
+        let ordinary = Cell::ortho(10.0, 10.0, 10.0).unwrap();
+        assert!(
+            !thin_cell_uses_image_walk(&ordinary, 2, query),
+            "an ordinary cell stays on the linked-cell list"
+        );
+        let positions = array![0.0, 0.0, 0.0, 0.1, 3.0, 4.0];
+        let points = coords_of(positions.view());
+        let pattern =
+            SparsityPattern::from_positions(positions.view(), Some(&cell), cutoff, 0.0).unwrap();
+        assert_eq!(
+            oracle_pairs(&points, Some(&cell), cutoff),
+            pattern_pairs(&pattern)
+        );
+    }
+
+    /// A cell whose shortest width is under the cutoff, and at least the
+    /// cutoff over 16, keeps the pairs of the image oracle.
+    #[test]
+    fn moderate_thin_cell_matches_the_brute_force_oracle() {
+        let cutoff = 6.0;
+        let cell = Cell::ortho(0.5, 10.0, 10.0).unwrap();
+        let n = 6usize;
+        assert!(
+            !thin_cell_uses_image_walk(&cell, n, widened_cutoff(cutoff)),
+            "the 0.10 stencil of this cell stays under the partner budget"
+        );
+        let mut raw = Vec::new();
+        for atom in 0..n as u64 {
+            raw.extend_from_slice(&[u01(3, atom) * 0.5, u01(4, atom) * 10.0, u01(5, atom) * 10.0]);
+        }
+        let positions = Array1::from(raw);
+        let points = coords_of(positions.view());
+        let pattern =
+            SparsityPattern::from_positions(positions.view(), Some(&cell), cutoff, 0.0).unwrap();
+        assert_eq!(
+            oracle_pairs(&points, Some(&cell), cutoff),
+            pattern_pairs(&pattern)
         );
     }
 

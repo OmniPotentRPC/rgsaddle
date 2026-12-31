@@ -80,8 +80,8 @@ zerocopy = { version = "0.8", features = ["derive"] }
 # linkcell and this crate share one minimage, so the two move together.
 # Only the Rust API of both is used. Without default features neither
 # exports its C functions from this library.
-linkcell = { version = "0.9.0", default-features = false }
-minimage = { version = "0.3.6", default-features = false }
+linkcell = { version = "0.10.0", default-features = false }
+minimage = { version = "0.4.0", default-features = false }
 proptest = { version = "1.6", optional = true }
 rug = { version = "1.27", optional = true }
 # The reproduction harness constructs rgpot-core's generated schema, whose
@@ -89,8 +89,9 @@ rug = { version = "1.27", optional = true }
 capnp = { version = "0.20", optional = true }
 libloading = { version = "0.8.9", optional = true }
 rgpot-core = { version = "4.1.0", features = ["profile"], optional = true }
-# rgmin 2.3.4 takes rgdesc-core 0.5 types. 0.5.3 is the first release
-# on linkcell 0.9.
+# rgmin 2.3.4 takes rgdesc-core 0.5 types. 0.5.3 and rgpot-core 4.1 still
+# build on linkcell 0.9, but only inside, so no type of the second copy
+# meets one of this crate.
 rgdesc-core = { version = "0.5.3", optional = true }
 rgdesc-conf = { version = "0.5.3", optional = true }
 # rgdesc-conf 0.5.3 reads rgconf 0.10, so `conf` reads the same one.

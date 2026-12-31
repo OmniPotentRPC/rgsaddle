@@ -80,8 +80,12 @@ mod translated_bits {
 /// proof. The other entry points keep both obligations in one harness
 /// because that pair finishes in a few seconds.
 ///
-/// The heavy callee is not replaced. On these inputs it is not reached,
-/// and a `kani::stub` of it would drop the real function from the proof.
+/// On these inputs the session is not reached.
+/// `rgsaddle_band_create` and `rgsaddle_band_create_solid` build that
+/// session in `open_band`, which under `cfg(kani)` panics, so a proof
+/// that succeeds shows the checks rejected the input.
+/// A `kani::stub` is not used, because it would drop the real function
+/// from the proof.
 /// There is no scheduled leftover. A harness that does not report
 /// `VERIFICATION SUCCESSFUL` fails the shard.
 #[cfg(all(kani, feature = "capi"))]
