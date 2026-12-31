@@ -1,9 +1,10 @@
 #+title: Cyclic block factorization
 #+options: toc:nil num:nil author:nil
 
-=block_cyclic= factors a ring of at least three beads.
+=block_cyclic= factors a ring of at least two beads.
 Each diagonal block is an =n= by =n= matrix supplied by the caller.
 Every neighbor coupling, including the corner that closes the ring, is =-spring= times the identity.
+Two beads are each other's neighbor on both sides, so their coupling is =-2 spring=.
 The open chain is eliminated by block Thomas.
 The last bead is the Schur complement of that chain.
 The log absolute determinant and the negative count add across those complements (Haynsworth).
@@ -31,9 +32,30 @@ Forming =spring * spring= overflows for a large finite spring, and scaling twice
 When every rotation meets a zero complement, the ring is assembled into one dense matrix of =beads * n= rows and factored from its spectrum.
 If that spectrum has full rank, the assembled inverse replaces the block Thomas factors.
 The log absolute determinant and the negative count then come from the assembled eigenvalues.
+The dense matrix has =(beads * n)^2= entries, which is about 19 GB for 64 beads of 762 coordinates.
+
+* Refusal in place of the dense matrix
+=CyclicConfig::dense_fallback= is on by default.
+With it off, =factor_cyclic_with= and =logdet_cyclic_with= never form the dense matrix.
+They return =SaddleError::CyclicRefused= with the number of rows and one of two causes.
+
+=CyclicRefusal::Singular= means that the ring is singular.
+The solves of the block factor propose a vector \(x\), and the smallest \(\lvert\lambda\rvert\) of a symmetric matrix is at most \(\lVert M x \rVert / \lVert x \rVert\).
+The ring is refused when that bound is inside the relative zero tolerance of the whole ring.
+The bound does not rest on the accuracy of the factor, so an inexact factor cannot make a regular ring look singular.
+The scale of this tolerance is the largest row norm of the blocks or the absolute spring, whichever is larger.
+
+=CyclicRefusal::NoBlockFactor= means that no bead order gave a usable factor and that no vector showed a singular ring.
+An order is not usable when it meets a zero or non-finite complement, or when its solves leave a residual far above that tolerance.
+Such a ring can be regular: three beads of one coordinate, with every diagonal entry and the spring equal to 1, have the eigenvalues 2, 2, and -1.
+
+Both settings give the same result for a regular ring whose first order is accurate.
+They can differ in two cases, because the default tests each complement only against its own size.
+The rounding of a complement grows with the number of beads, so the default can accept a singular ring and return the logarithm of a rounding error.
+A nearly zero complement inside the chain can cost the default most of its digits, where the other setting takes the next order.
 
 * Singular criterion
-=SaddleError::Singular= is returned only when an assembled eigenvalue lies inside the relative zero tolerance.
+With the dense matrix allowed, =SaddleError::Singular= is returned only when an assembled eigenvalue lies inside the relative zero tolerance.
 The tolerance is =relative_zero_tolerance(scale, n)=, with =scale= the largest absolute eigenvalue and =n= the number of rows.
 An eigenvalue is inside the tolerance when its absolute value is less than or equal to that product.
 A zero complement of one rotation is not this error when another rotation, or the assembled spectrum, has full rank.

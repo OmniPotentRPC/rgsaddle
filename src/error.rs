@@ -69,6 +69,15 @@ pub enum SaddleError {
     /// A dense factorization or spectrum hit a zero or underflowed pivot or mode.
     #[error("singular matrix at pivot or mode {0}")]
     Singular(usize),
+    /// A cyclic block matrix needs its dense matrix and the caller turned
+    /// that off with `CyclicConfig::dense_fallback`.
+    #[error("ring of {rows} rows refused without its dense matrix: {cause}")]
+    CyclicRefused {
+        /// Beads times coordinates of a bead.
+        rows: usize,
+        /// Why the block factor alone does not answer.
+        cause: CyclicRefusal,
+    },
     /// A solution-landscape search stopped because a configured limit was met.
     ///
     /// The counts are the nodes already accepted and the force evaluations
@@ -86,4 +95,25 @@ pub enum SaddleError {
         /// Force evaluations performed before the search stopped.
         evaluations: usize,
     },
+}
+
+/// Reason of [`SaddleError::CyclicRefused`].
+#[derive(Clone, Copy, Debug, Error, PartialEq)]
+#[non_exhaustive]
+pub enum CyclicRefusal {
+    /// The ring is singular.
+    #[error(
+        "it is singular, with an eigenvalue of at most {eigenvalue:.1e} inside the zero tolerance {tolerance:.1e}"
+    )]
+    Singular {
+        /// `‖Mx‖ / ‖x‖` of the vector found, a bound on the smallest `|λ|`.
+        eigenvalue: f64,
+        /// Relative zero tolerance of the whole ring.
+        tolerance: f64,
+    },
+    /// No order of the beads has a usable block factor, and no vector shows
+    /// that the ring is singular. Each order meets a zero or non-finite
+    /// complement, or its factor does not solve the ring.
+    #[error("no order of its beads has a usable block factor, and it was not found to be singular")]
+    NoBlockFactor,
 }
