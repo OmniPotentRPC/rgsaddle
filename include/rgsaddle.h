@@ -30,12 +30,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "rgsaddle/dlpack.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 #define RGSADDLE_ABI_MAJOR 2u
-#define RGSADDLE_ABI_MINOR 86u
+#define RGSADDLE_ABI_MINOR 87u
 
 /**
  * Band config flags bit 0. When set, each evaluation calls the surface
@@ -3405,6 +3407,149 @@ rgsaddle_status_t rgsaddle_saddle_index_with_modes(
     rgsaddle_minmode_hvp_fn hvp, void *hvp_user, rgsaddle_saddle_index_t *out,
     double *curvatures, int64_t capacity, double *modes,
     int64_t mode_capacity);
+
+/**
+ * Stream-ordered transfer callback between two contiguous float64 DLPack
+ * tensors of equal element count, ABI minor 87. Required when any active
+ * workspace tensor lives on a non-host-accessible device such as kDLCUDA or
+ * kDLROCM.
+ */
+typedef rgsaddle_status_t (*rgsaddle_dlpack_copy_fn)(void *user, DLTensor *dst,
+                                                     const DLTensor *src,
+                                                     void *stream);
+
+/**
+ * Single-geometry DLPack surface evaluation request, ABI minor 87. position
+ * holds 3 * n_atoms contiguous float64 coordinates on the workspace device;
+ * the callback writes scalar energy to *energy and 3 * n_atoms contiguous
+ * float64 gradients into gradient on the workspace device.
+ */
+typedef struct {
+  rgsaddle_version_t version;
+  uint64_t flags;
+  int64_t n_atoms;
+  const DLTensor *position;
+  DLTensor *gradient;
+  double *energy;
+  void *stream;
+} rgsaddle_dlpack_surface_request_t;
+
+/**
+ * Single-geometry DLPack surface evaluation callback, ABI minor 87. Returns
+ * RGSADDLE_OK on success and must not unwind across the C boundary.
+ */
+typedef rgsaddle_status_t (*rgsaddle_dlpack_surface_fn)(
+    void *user, rgsaddle_dlpack_surface_request_t *request);
+
+/**
+ * Single-geometry DLPack analytic Cartesian Hessian-vector product request,
+ * ABI minor 87. position and vector hold 3 * n_atoms contiguous float64
+ * entries on the workspace device; the callback writes the Hessian action into
+ * action on the workspace device.
+ */
+typedef struct {
+  rgsaddle_version_t version;
+  uint64_t flags;
+  int64_t n_atoms;
+  const DLTensor *position;
+  const DLTensor *vector;
+  DLTensor *action;
+  void *stream;
+} rgsaddle_dlpack_hvp_request_t;
+
+/**
+ * Single-geometry DLPack analytic Hessian-vector product callback, ABI minor
+ * 87. Returns RGSADDLE_OK on success and must not unwind across the C boundary.
+ */
+typedef rgsaddle_status_t (*rgsaddle_dlpack_hvp_fn)(
+    void *user, rgsaddle_dlpack_hvp_request_t *request);
+
+/**
+ * Reusable caller-owned DLPack device-buffer workspace for zero-copy stepping
+ * of SellaSaddle and MinMode sessions, ABI minor 87. version.major must equal
+ * RGSADDLE_ABI_MAJOR and flags must be 0. position and gradient must point to
+ * contiguous float64 tensors of 3 * n_atoms elements; vector and action are
+ * required when an explicit DLPack HVP callback is supplied and may be NULL
+ * otherwise. copy may be NULL when every active tensor lives on a
+ * host-accessible device (kDLCPU, kDLCUDAHost, kDLCUDAManaged, kDLROCMHost).
+ */
+typedef struct {
+  rgsaddle_version_t version;
+  uint64_t flags;
+  int64_t n_atoms;
+  DLTensor *position;
+  DLTensor *gradient;
+  DLTensor *vector;
+  DLTensor *action;
+  void *stream;
+  rgsaddle_dlpack_copy_fn copy;
+  void *copy_user;
+} rgsaddle_dlpack_workspace_t;
+
+/**
+ * Return 1 when device is directly host-accessible (kDLCPU, kDLCUDAHost,
+ * kDLCUDAManaged, kDLROCMHost) and 0 otherwise, ABI minor 87.
+ */
+int32_t rgsaddle_dlpack_device_is_host_accessible(DLDevice device);
+
+/**
+ * Validate that tensor describes a contiguous float64 DLPack tensor of
+ * expected_len elements, ABI minor 87.
+ */
+rgsaddle_status_t rgsaddle_dlpack_validate_f64_tensor(const DLTensor *tensor,
+                                                      int64_t expected_len);
+
+/**
+ * Take one Sella saddle step using reusable caller-owned DLPack device
+ * buffers, ABI minor 87. When hvp is non-NULL, analytic Hessian-vector
+ * products run through workspace->vector and workspace->action; otherwise any
+ * host HVP registered with rgsaddle_sella_saddle_set_hvp or finite differences
+ * on surface are used.
+ */
+rgsaddle_status_t rgsaddle_sella_saddle_step_dlpack(
+    RgsaddleSellaSaddle *session, rgsaddle_dlpack_workspace_t *workspace,
+    rgsaddle_dlpack_surface_fn surface, void *user, rgsaddle_dlpack_hvp_fn hvp,
+    void *hvp_user, rgsaddle_report_t *out);
+
+/**
+ * Take one minimum-mode step using reusable caller-owned DLPack device
+ * buffers, ABI minor 87. When hvp is non-NULL, analytic Hessian-vector
+ * products run through workspace->vector and workspace->action; otherwise any
+ * host HVP registered with rgsaddle_minmode_set_hvp or finite differences on
+ * surface are used.
+ */
+rgsaddle_status_t rgsaddle_minmode_step_dlpack(
+    RgsaddleMinMode *session, rgsaddle_dlpack_workspace_t *workspace,
+    rgsaddle_dlpack_surface_fn surface, void *user, rgsaddle_dlpack_hvp_fn hvp,
+    void *hvp_user, rgsaddle_report_t *out);
+
+/**
+ * Write the current Cartesian position of a Sella saddle session into a
+ * contiguous float64 DLPack tensor, ABI minor 87. copy may be NULL for
+ * host-accessible devices.
+ */
+rgsaddle_status_t rgsaddle_sella_saddle_position_dlpack(
+    const RgsaddleSellaSaddle *session, DLTensor *out,
+    rgsaddle_dlpack_copy_fn copy, void *copy_user, void *stream);
+
+/**
+ * Write the current Cartesian position of a minimum-mode session into a
+ * contiguous float64 DLPack tensor, ABI minor 87. copy may be NULL for
+ * host-accessible devices.
+ */
+rgsaddle_status_t rgsaddle_minmode_position_dlpack(
+    const RgsaddleMinMode *session, DLTensor *out, rgsaddle_dlpack_copy_fn copy,
+    void *copy_user, void *stream);
+
+/**
+ * Write the current unit mode estimate of a minimum-mode session into a
+ * contiguous float64 DLPack tensor, ABI minor 87. copy may be NULL for
+ * host-accessible devices.
+ */
+rgsaddle_status_t rgsaddle_minmode_mode_dlpack(const RgsaddleMinMode *session,
+                                               DLTensor *out,
+                                               rgsaddle_dlpack_copy_fn copy,
+                                               void *copy_user, void *stream);
 
 #ifdef __cplusplus
 }

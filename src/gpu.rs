@@ -19,16 +19,19 @@
 //! and on a device. Errors are [`SaddleError::Shape`] for incompatible
 //! shapes and [`SaddleError::Solver`] for a failed factorisation.
 
+use std::ffi::c_void;
+use std::mem::{align_of, size_of};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use dlpk::sys::{DLDevice, DLDeviceType};
-use ndarray::{Array1, Array2, ArrayView2};
+use dlpk::sys::{DLDataType, DLDataTypeCode, DLDevice, DLDeviceType, DLTensor};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rgmin::vecops::{Vector, dot};
 
 use crate::eigensolve::exact_eigh;
 use crate::error::SaddleError;
 use crate::linalg::modified_gram_schmidt;
+use crate::minmode::PointSurface;
 
 /// Sella `SELLA_GPU_MIN_DIM` default: matrices with fewer than 200 rows stay on
 /// the host.
@@ -485,6 +488,591 @@ fn host_project(h: ArrayView2<f64>, u: ArrayView2<f64>) -> Array2<f64> {
     out
 }
 
+/// Whether a DLPack device tag can be read and written directly from host
+/// memory without an explicit device transfer callback.
+///
+/// True for `kDLCPU`, `kDLCUDAHost`, `kDLCUDAManaged`, and `kDLROCMHost`.
+/// Discrete device tags such as `kDLCUDA` and `kDLROCM` return false so callers
+/// never dereference device pointers on the host.
+pub fn device_is_host_accessible(device: DLDevice) -> bool {
+    matches!(
+        device.device_type,
+        DLDeviceType::kDLCPU
+            | DLDeviceType::kDLCUDAHost
+            | DLDeviceType::kDLCUDAManaged
+            | DLDeviceType::kDLROCMHost
+    )
+}
+
+/// Validate that `tensor` describes a contiguous `f64` buffer of exactly
+/// `expected_len` elements and return its validated `byte_offset`.
+///
+/// Accepts any positive dimension count whose checked product equals
+/// `expected_len` (for example `[3 * n_atoms]` or `[n_atoms, 3]`) with either
+/// `strides == NULL` or non-negative C-contiguous strides.
+///
+/// # Safety
+///
+/// When `tensor.ndim > 0`, `tensor.shape` must be readable for `tensor.ndim`
+/// `i64` elements, and when `tensor.strides` is non-null it must also be
+/// readable for `tensor.ndim` `i64` elements.
+///
+/// # Errors
+///
+/// [`SaddleError::Shape`] when `expected_len == 0`, `data` or `shape` is null,
+/// `dtype` is not 64-bit IEEE float with one lane, `ndim < 1`, any dimension is
+/// non-positive, the product overflows or differs from `expected_len`, strides
+/// are negative or not C-contiguous, `byte_offset` is unaligned or overflows,
+/// or a host-accessible pointer is not `align_of::<f64>()`-aligned.
+pub unsafe fn validate_f64_dlpack_tensor(
+    tensor: &DLTensor,
+    expected_len: usize,
+) -> Result<usize, SaddleError> {
+    if expected_len == 0 {
+        return Err(SaddleError::Shape(
+            "DLPack tensor length must be positive".into(),
+        ));
+    }
+    let byte_len = expected_len
+        .checked_mul(size_of::<f64>())
+        .filter(|&n| n <= isize::MAX as usize)
+        .ok_or_else(|| SaddleError::Shape("DLPack tensor byte length overflows".into()))?;
+    if tensor.data.is_null() {
+        return Err(SaddleError::Shape(
+            "DLPack tensor data pointer is null".into(),
+        ));
+    }
+    if tensor.dtype.code != DLDataTypeCode::kDLFloat
+        || tensor.dtype.bits != 64
+        || tensor.dtype.lanes != 1
+    {
+        return Err(SaddleError::Shape(
+            "DLPack tensor dtype must be contiguous float64 with one lane".into(),
+        ));
+    }
+    if tensor.ndim < 1 {
+        return Err(SaddleError::Shape(
+            "DLPack tensor ndim must be positive".into(),
+        ));
+    }
+    if tensor.shape.is_null() {
+        return Err(SaddleError::Shape(
+            "DLPack tensor shape pointer is null".into(),
+        ));
+    }
+    let ndim = usize::try_from(tensor.ndim)
+        .map_err(|_| SaddleError::Shape("DLPack tensor ndim is invalid".into()))?;
+    // SAFETY: Caller guarantees shape has `ndim` readable `i64` entries.
+    let shape = unsafe { std::slice::from_raw_parts(tensor.shape, ndim) };
+    let mut total: usize = 1;
+    for &dim in shape {
+        if dim <= 0 {
+            return Err(SaddleError::Shape(
+                "DLPack tensor shape dimensions must be positive".into(),
+            ));
+        }
+        let dim_u = usize::try_from(dim)
+            .map_err(|_| SaddleError::Shape("DLPack tensor shape dimension overflows".into()))?;
+        total = total
+            .checked_mul(dim_u)
+            .ok_or_else(|| SaddleError::Shape("DLPack tensor element count overflows".into()))?;
+    }
+    if total != expected_len {
+        return Err(SaddleError::Shape(format!(
+            "DLPack tensor has {total} elements, expected {expected_len}"
+        )));
+    }
+    if !tensor.strides.is_null() {
+        // SAFETY: Caller guarantees non-null strides has `ndim` readable `i64` entries.
+        let strides = unsafe { std::slice::from_raw_parts(tensor.strides, ndim) };
+        let mut expected_stride: i64 = 1;
+        for d in (0..ndim).rev() {
+            let stride = strides[d];
+            if stride < 0 {
+                return Err(SaddleError::Shape(
+                    "DLPack tensor strides must be non-negative".into(),
+                ));
+            }
+            if shape[d] > 1 && stride != expected_stride {
+                return Err(SaddleError::Shape(
+                    "DLPack tensor must be C-contiguous".into(),
+                ));
+            }
+            expected_stride = expected_stride
+                .checked_mul(shape[d])
+                .ok_or_else(|| SaddleError::Shape("DLPack tensor stride overflows".into()))?;
+        }
+    }
+    let align = align_of::<f64>();
+    if !tensor.byte_offset.is_multiple_of(align as u64) {
+        return Err(SaddleError::Shape(
+            "DLPack tensor byte_offset is not float64-aligned".into(),
+        ));
+    }
+    let byte_offset = usize::try_from(tensor.byte_offset)
+        .map_err(|_| SaddleError::Shape("DLPack tensor byte_offset overflows usize".into()))?;
+    if byte_offset > isize::MAX as usize {
+        return Err(SaddleError::Shape(
+            "DLPack tensor byte_offset exceeds isize::MAX".into(),
+        ));
+    }
+    if device_is_host_accessible(tensor.device) {
+        let base = tensor.data as usize;
+        let addr = base
+            .checked_add(byte_offset)
+            .ok_or_else(|| SaddleError::Shape("DLPack host tensor address overflows".into()))?;
+        if addr.checked_add(byte_len).is_none() {
+            return Err(SaddleError::Shape(
+                "DLPack host tensor extent overflows address space".into(),
+            ));
+        }
+        if !addr.is_multiple_of(align) {
+            return Err(SaddleError::Shape(
+                "DLPack host tensor data pointer is not float64-aligned".into(),
+            ));
+        }
+    }
+    Ok(byte_offset)
+}
+
+/// Stream-ordered transfer bridge between two validated contiguous `f64`
+/// DLPack tensors of identical length.
+///
+/// Host-accessible tensors (`kDLCPU`, `kDLCUDAHost`, `kDLCUDAManaged`,
+/// `kDLROCMHost`) are accessed directly in place without calling this trait.
+/// Discrete device tensors (`kDLCUDA`, `kDLROCM`, and similar) delegate
+/// host-to-device and device-to-host copies through this trait so `rgsaddle`
+/// stays independent of vendor GPU runtimes.
+pub trait DlpackTransfer: Sync {
+    /// Copy all elements from `src` into `dst`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaddleError::Surface`] or [`SaddleError::Solver`] when the
+    /// underlying device copy fails.
+    fn copy(&self, dst: &mut DLTensor, src: &DLTensor) -> Result<(), SaddleError>;
+}
+
+fn host_f64_tensor(ptr: *mut f64, shape: &mut [i64; 1], strides: &mut [i64; 1]) -> DLTensor {
+    DLTensor {
+        data: ptr.cast::<c_void>(),
+        device: DLDevice {
+            device_type: DLDeviceType::kDLCPU,
+            device_id: 0,
+        },
+        ndim: 1,
+        dtype: DLDataType {
+            code: DLDataTypeCode::kDLFloat,
+            bits: 64,
+            lanes: 1,
+        },
+        shape: shape.as_mut_ptr(),
+        strides: strides.as_mut_ptr(),
+        byte_offset: 0,
+    }
+}
+
+/// Write `src` into a validated contiguous `f64` DLPack tensor `dst`.
+///
+/// Host-accessible tensors are written directly in place with zero staging
+/// copy; discrete device tensors copy through `transfer`.
+///
+/// # Safety
+///
+/// `dst` must describe a valid writable buffer of `src.len()` `f64` elements on
+/// `dst.device` with valid `shape` (and `strides` when non-null) metadata.
+///
+/// # Errors
+///
+/// [`SaddleError::Shape`] when `dst` fails [`validate_f64_dlpack_tensor`],
+/// [`SaddleError::Solver`] when `dst` is on a discrete device and `transfer` is
+/// `None`, or the error returned by `transfer`.
+pub unsafe fn write_f64_dlpack_tensor(
+    dst: &mut DLTensor,
+    src: &[f64],
+    transfer: Option<&dyn DlpackTransfer>,
+) -> Result<(), SaddleError> {
+    let offset = unsafe { validate_f64_dlpack_tensor(dst, src.len())? };
+    if device_is_host_accessible(dst.device) {
+        // SAFETY: `validate_f64_dlpack_tensor` checked non-null, alignment,
+        // offset, and length; caller guarantees writable backing memory.
+        let ptr = unsafe { dst.data.cast::<u8>().add(offset).cast::<f64>() };
+        let out = unsafe { std::slice::from_raw_parts_mut(ptr, src.len()) };
+        out.copy_from_slice(src);
+        return Ok(());
+    }
+    let Some(xfer) = transfer else {
+        return Err(SaddleError::Solver(
+            "discrete DLPack tensor write requires a transfer callback".into(),
+        ));
+    };
+    let len_i64 = i64::try_from(src.len())
+        .map_err(|_| SaddleError::Shape("DLPack tensor length exceeds i64::MAX".into()))?;
+    let mut shape = [len_i64];
+    let mut strides = [1_i64];
+    let host_src = host_f64_tensor(src.as_ptr().cast_mut(), &mut shape, &mut strides);
+    xfer.copy(dst, &host_src)
+}
+
+/// Read a validated contiguous `f64` DLPack tensor `src` into `dst`.
+///
+/// Host-accessible tensors are read directly in place with zero staging copy;
+/// discrete device tensors copy through `transfer`.
+///
+/// # Safety
+///
+/// `src` must describe a valid readable buffer of `dst.len()` `f64` elements on
+/// `src.device` with valid `shape` (and `strides` when non-null) metadata.
+///
+/// # Errors
+///
+/// [`SaddleError::Shape`] when `src` fails [`validate_f64_dlpack_tensor`],
+/// [`SaddleError::Solver`] when `src` is on a discrete device and `transfer` is
+/// `None`, or the error returned by `transfer`.
+pub unsafe fn read_f64_dlpack_tensor(
+    src: &DLTensor,
+    dst: &mut [f64],
+    transfer: Option<&dyn DlpackTransfer>,
+) -> Result<(), SaddleError> {
+    let offset = unsafe { validate_f64_dlpack_tensor(src, dst.len())? };
+    if device_is_host_accessible(src.device) {
+        // SAFETY: `validate_f64_dlpack_tensor` checked non-null, alignment,
+        // offset, and length; caller guarantees readable backing memory.
+        let ptr = unsafe { src.data.cast::<u8>().add(offset).cast::<f64>() };
+        let input = unsafe { std::slice::from_raw_parts(ptr, dst.len()) };
+        dst.copy_from_slice(input);
+        return Ok(());
+    }
+    let Some(xfer) = transfer else {
+        return Err(SaddleError::Solver(
+            "discrete DLPack tensor read requires a transfer callback".into(),
+        ));
+    };
+    let len_i64 = i64::try_from(dst.len())
+        .map_err(|_| SaddleError::Shape("DLPack tensor length exceeds i64::MAX".into()))?;
+    let mut shape = [len_i64];
+    let mut strides = [1_i64];
+    let mut host_dst = host_f64_tensor(dst.as_mut_ptr(), &mut shape, &mut strides);
+    xfer.copy(&mut host_dst, src)
+}
+
+struct SendDlTensor(DLTensor);
+
+// SAFETY: The caller guarantees the DLPack descriptors and their backing
+// device allocations stay alive for the lifetime of `DlpackDeviceWorkspace`
+// and are accessed only through the workspace mutex.
+unsafe impl Send for SendDlTensor {}
+
+struct DlpackSlots {
+    position: SendDlTensor,
+    gradient: SendDlTensor,
+    vector: Option<SendDlTensor>,
+    action: Option<SendDlTensor>,
+}
+
+/// Reusable caller-owned DLPack device-buffer workspace for stepping
+/// [`crate::sella_saddle::SellaSaddleSession`] and
+/// [`crate::minmode::MinModeSession`] without per-step device allocations.
+pub struct DlpackDeviceWorkspace {
+    n_atoms: usize,
+    dof: usize,
+    slots: Mutex<DlpackSlots>,
+}
+
+impl DlpackDeviceWorkspace {
+    /// Validate and bind reusable `position` and `gradient` DLPack tensors for
+    /// `n_atoms` atoms (`3 * n_atoms` contiguous `f64` entries each).
+    ///
+    /// # Safety
+    ///
+    /// The backing allocations and `shape`/`strides` pointers inside `position`
+    /// and `gradient` must remain valid and unaliased for the lifetime of this
+    /// workspace.
+    ///
+    /// # Errors
+    ///
+    /// [`SaddleError::Shape`] when `n_atoms == 0`, `3 * n_atoms` overflows, or
+    /// either tensor fails [`validate_f64_dlpack_tensor`].
+    pub unsafe fn new(
+        n_atoms: usize,
+        position: DLTensor,
+        gradient: DLTensor,
+    ) -> Result<Self, SaddleError> {
+        if n_atoms == 0 {
+            return Err(SaddleError::Shape(
+                "DLPack workspace requires at least one atom".into(),
+            ));
+        }
+        let dof = n_atoms
+            .checked_mul(3)
+            .ok_or_else(|| SaddleError::Shape("DLPack workspace dof overflows".into()))?;
+        unsafe {
+            validate_f64_dlpack_tensor(&position, dof)?;
+            validate_f64_dlpack_tensor(&gradient, dof)?;
+        }
+        Ok(Self {
+            n_atoms,
+            dof,
+            slots: Mutex::new(DlpackSlots {
+                position: SendDlTensor(position),
+                gradient: SendDlTensor(gradient),
+                vector: None,
+                action: None,
+            }),
+        })
+    }
+
+    /// Validate and attach reusable `vector` and `action` DLPack tensors for
+    /// analytic Hessian-vector product evaluations (`3 * n_atoms` contiguous
+    /// `f64` entries each).
+    ///
+    /// # Safety
+    ///
+    /// The backing allocations and `shape`/`strides` pointers inside `vector`
+    /// and `action` must remain valid for the lifetime of this workspace.
+    ///
+    /// # Errors
+    ///
+    /// [`SaddleError::Shape`] when either tensor fails
+    /// [`validate_f64_dlpack_tensor`].
+    pub unsafe fn set_hvp_buffers(
+        &mut self,
+        vector: DLTensor,
+        action: DLTensor,
+    ) -> Result<(), SaddleError> {
+        unsafe {
+            validate_f64_dlpack_tensor(&vector, self.dof)?;
+            validate_f64_dlpack_tensor(&action, self.dof)?;
+        }
+        let slots = self
+            .slots
+            .get_mut()
+            .unwrap_or_else(|poison| poison.into_inner());
+        slots.vector = Some(SendDlTensor(vector));
+        slots.action = Some(SendDlTensor(action));
+        Ok(())
+    }
+
+    /// Number of atoms bound to this workspace.
+    pub fn n_atoms(&self) -> usize {
+        self.n_atoms
+    }
+
+    /// Number of Cartesian degrees of freedom (`3 * n_atoms`).
+    pub fn dof(&self) -> usize {
+        self.dof
+    }
+
+    /// Whether both `vector` and `action` HVP tensors are attached.
+    pub fn has_hvp_buffers(&self) -> bool {
+        let slots = self
+            .slots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        slots.vector.is_some() && slots.action.is_some()
+    }
+
+    /// Whether every bound tensor (including HVP buffers when `include_hvp` is
+    /// true) lives on a host-accessible device.
+    pub fn all_host_accessible(&self, include_hvp: bool) -> bool {
+        let slots = self
+            .slots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let base_ok = device_is_host_accessible(slots.position.0.device)
+            && device_is_host_accessible(slots.gradient.0.device);
+        if !include_hvp {
+            return base_ok;
+        }
+        base_ok
+            && slots
+                .vector
+                .as_ref()
+                .is_some_and(|t| device_is_host_accessible(t.0.device))
+            && slots
+                .action
+                .as_ref()
+                .is_some_and(|t| device_is_host_accessible(t.0.device))
+    }
+}
+
+/// [`PointSurface`] adapter over a reusable [`DlpackDeviceWorkspace`].
+///
+/// Writes trial Cartesian coordinates into the workspace `position` tensor,
+/// invokes the caller's device surface callback to populate scalar energy and
+/// the `gradient` tensor, and optionally evaluates analytic Hessian-vector
+/// products through the `vector` and `action` tensors.
+pub struct DlpackPointSurface<'a, F, H> {
+    workspace: &'a DlpackDeviceWorkspace,
+    transfer: Option<&'a dyn DlpackTransfer>,
+    surface: F,
+    hvp: Option<H>,
+    evaluations: AtomicUsize,
+}
+
+impl<'a, F>
+    DlpackPointSurface<'a, F, fn(&DLTensor, &DLTensor, &mut DLTensor) -> Result<(), SaddleError>>
+where
+    F: Fn(&DLTensor, &mut DLTensor) -> Result<f64, SaddleError> + Sync,
+{
+    /// Build a DLPack point surface without an analytic HVP callback.
+    pub fn new(workspace: &'a DlpackDeviceWorkspace, surface: F) -> Self {
+        Self {
+            workspace,
+            transfer: None,
+            surface,
+            hvp: None,
+            evaluations: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl<'a, F, H> DlpackPointSurface<'a, F, H>
+where
+    F: Fn(&DLTensor, &mut DLTensor) -> Result<f64, SaddleError> + Sync,
+    H: Fn(&DLTensor, &DLTensor, &mut DLTensor) -> Result<(), SaddleError> + Sync,
+{
+    /// Build a DLPack point surface with an analytic device HVP callback.
+    ///
+    /// # Errors
+    ///
+    /// [`SaddleError::Shape`] when `workspace` does not have HVP buffers
+    /// attached via [`DlpackDeviceWorkspace::set_hvp_buffers`].
+    pub fn new_with_hvp(
+        workspace: &'a DlpackDeviceWorkspace,
+        surface: F,
+        hvp: H,
+    ) -> Result<Self, SaddleError> {
+        if !workspace.has_hvp_buffers() {
+            return Err(SaddleError::Shape(
+                "DLPack analytic HVP requires workspace vector and action tensors".into(),
+            ));
+        }
+        Ok(Self {
+            workspace,
+            transfer: None,
+            surface,
+            hvp: Some(hvp),
+            evaluations: AtomicUsize::new(0),
+        })
+    }
+
+    /// Attach a stream-ordered transfer bridge for discrete device tensors.
+    pub fn set_transfer(&mut self, transfer: &'a dyn DlpackTransfer) {
+        self.transfer = Some(transfer);
+    }
+
+    /// Number of surface evaluations executed through this adapter.
+    pub fn evaluations(&self) -> usize {
+        self.evaluations.load(Ordering::Relaxed)
+    }
+}
+
+impl<F, H> PointSurface for DlpackPointSurface<'_, F, H>
+where
+    F: Fn(&DLTensor, &mut DLTensor) -> Result<f64, SaddleError> + Sync,
+    H: Fn(&DLTensor, &DLTensor, &mut DLTensor) -> Result<(), SaddleError> + Sync,
+{
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let dof = self.workspace.dof();
+        if x.len() != dof {
+            return Err(SaddleError::Shape(format!(
+                "DLPack surface expected {dof} coordinates, got {}",
+                x.len()
+            )));
+        }
+        let mut slots = self
+            .workspace
+            .slots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let owned;
+        let x_slice = match x.as_slice() {
+            Some(s) => s,
+            None => {
+                owned = x.to_vec();
+                &owned
+            }
+        };
+        let DlpackSlots {
+            position, gradient, ..
+        } = &mut *slots;
+        unsafe { write_f64_dlpack_tensor(&mut position.0, x_slice, self.transfer)? };
+        let energy = (self.surface)(&position.0, &mut gradient.0)?;
+        self.evaluations.fetch_add(1, Ordering::Relaxed);
+        if !energy.is_finite() {
+            return Err(SaddleError::NonFinite("dlpack surface energy"));
+        }
+        let mut grad = vec![0.0; dof];
+        unsafe { read_f64_dlpack_tensor(&gradient.0, &mut grad, self.transfer)? };
+        if grad.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("dlpack surface gradient"));
+        }
+        Ok((energy, Array1::from(grad)))
+    }
+
+    fn hessian_vector(
+        &self,
+        x: ArrayView1<f64>,
+        v: ArrayView1<f64>,
+    ) -> Result<Option<Array1<f64>>, SaddleError> {
+        let Some(hvp) = &self.hvp else {
+            return Ok(None);
+        };
+        let dof = self.workspace.dof();
+        if x.len() != dof || v.len() != dof {
+            return Err(SaddleError::Shape(format!(
+                "DLPack HVP expected {dof} entries, got {} and {}",
+                x.len(),
+                v.len()
+            )));
+        }
+        let mut slots = self
+            .workspace
+            .slots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let DlpackSlots {
+            position,
+            vector: Some(vector),
+            action: Some(action),
+            ..
+        } = &mut *slots
+        else {
+            return Err(SaddleError::Shape(
+                "DLPack analytic HVP requires workspace vector and action tensors".into(),
+            ));
+        };
+        let owned_x;
+        let x_slice = match x.as_slice() {
+            Some(s) => s,
+            None => {
+                owned_x = x.to_vec();
+                &owned_x
+            }
+        };
+        let owned_v;
+        let v_slice = match v.as_slice() {
+            Some(s) => s,
+            None => {
+                owned_v = v.to_vec();
+                &owned_v
+            }
+        };
+        unsafe {
+            write_f64_dlpack_tensor(&mut position.0, x_slice, self.transfer)?;
+            write_f64_dlpack_tensor(&mut vector.0, v_slice, self.transfer)?;
+        }
+        hvp(&position.0, &vector.0, &mut action.0)?;
+        let mut out = vec![0.0; dof];
+        unsafe { read_f64_dlpack_tensor(&action.0, &mut out, self.transfer)? };
+        if out.iter().any(|val| !val.is_finite()) {
+            return Err(SaddleError::NonFinite("dlpack Hessian product"));
+        }
+        Ok(Some(Array1::from(out)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -636,5 +1224,345 @@ mod tests {
         let x = vecs.column(0).to_owned();
         let y = Sphere.retract(&x, &Sphere.project(&x, &Array1::from(vec![0.1, -0.2])));
         assert!((nrm2(y.view()) - 1.0).abs() < 1e-12);
+    }
+
+    fn make_tensor(
+        buf: &mut [f64],
+        device_type: DLDeviceType,
+        shape: &mut [i64],
+        strides: Option<&mut [i64]>,
+        byte_offset: u64,
+    ) -> DLTensor {
+        DLTensor {
+            data: buf.as_mut_ptr().cast::<c_void>(),
+            device: DLDevice {
+                device_type,
+                device_id: 0,
+            },
+            ndim: shape.len() as i32,
+            dtype: DLDataType {
+                code: DLDataTypeCode::kDLFloat,
+                bits: 64,
+                lanes: 1,
+            },
+            shape: shape.as_mut_ptr(),
+            strides: strides.map_or(std::ptr::null_mut(), |s| s.as_mut_ptr()),
+            byte_offset,
+        }
+    }
+
+    #[test]
+    fn dlpack_device_host_accessibility_classifies_devices() {
+        for ty in [
+            DLDeviceType::kDLCPU,
+            DLDeviceType::kDLCUDAHost,
+            DLDeviceType::kDLCUDAManaged,
+            DLDeviceType::kDLROCMHost,
+        ] {
+            assert!(device_is_host_accessible(DLDevice {
+                device_type: ty,
+                device_id: 0,
+            }));
+        }
+        for ty in [
+            DLDeviceType::kDLCUDA,
+            DLDeviceType::kDLROCM,
+            DLDeviceType::kDLOpenCL,
+            DLDeviceType::kDLVulkan,
+            DLDeviceType::kDLMetal,
+        ] {
+            assert!(!device_is_host_accessible(DLDevice {
+                device_type: ty,
+                device_id: 0,
+            }));
+        }
+    }
+
+    #[test]
+    fn dlpack_validation_accepts_contiguous_and_rejects_invalid_tensors() {
+        let mut buf = [0.0_f64; 8];
+        let mut shape2d = [2_i64, 3];
+        let mut strides2d = [3_i64, 1];
+        let t_ok = make_tensor(
+            &mut buf,
+            DLDeviceType::kDLCPU,
+            &mut shape2d,
+            Some(&mut strides2d),
+            16,
+        );
+        assert_eq!(unsafe { validate_f64_dlpack_tensor(&t_ok, 6).unwrap() }, 16);
+
+        let t_null_strides = make_tensor(&mut buf, DLDeviceType::kDLCPU, &mut shape2d, None, 0);
+        assert_eq!(
+            unsafe { validate_f64_dlpack_tensor(&t_null_strides, 6).unwrap() },
+            0
+        );
+
+        let mut bad_strides = [4_i64, 1];
+        let t_noncontig = make_tensor(
+            &mut buf,
+            DLDeviceType::kDLCPU,
+            &mut shape2d,
+            Some(&mut bad_strides),
+            0,
+        );
+        assert!(unsafe { validate_f64_dlpack_tensor(&t_noncontig, 6).is_err() });
+
+        let mut t_f32 = make_tensor(&mut buf, DLDeviceType::kDLCPU, &mut shape2d, None, 0);
+        t_f32.dtype.bits = 32;
+        assert!(unsafe { validate_f64_dlpack_tensor(&t_f32, 6).is_err() });
+
+        let mut t_unaligned = make_tensor(&mut buf, DLDeviceType::kDLCPU, &mut shape2d, None, 4);
+        assert!(unsafe { validate_f64_dlpack_tensor(&t_unaligned, 6).is_err() });
+        t_unaligned.byte_offset = 0;
+        t_unaligned.data = std::ptr::null_mut();
+        assert!(unsafe { validate_f64_dlpack_tensor(&t_unaligned, 6).is_err() });
+    }
+
+    struct QuadraticSaddle;
+
+    impl PointSurface for QuadraticSaddle {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            let e = -0.5 * x[0] * x[0] + 1.5 * x[1] * x[1] + 2.0 * x[2] * x[2];
+            let g = Array1::from(vec![-x[0], 3.0 * x[1], 4.0 * x[2]]);
+            Ok((e, g))
+        }
+
+        fn hessian_vector(
+            &self,
+            _x: ArrayView1<f64>,
+            v: ArrayView1<f64>,
+        ) -> Result<Option<Array1<f64>>, SaddleError> {
+            Ok(Some(Array1::from(vec![-v[0], 3.0 * v[1], 4.0 * v[2]])))
+        }
+    }
+
+    struct SimulatedDeviceTransfer {
+        copies: AtomicUsize,
+    }
+
+    impl DlpackTransfer for SimulatedDeviceTransfer {
+        fn copy(&self, dst: &mut DLTensor, src: &DLTensor) -> Result<(), SaddleError> {
+            self.copies.fetch_add(1, Ordering::Relaxed);
+            // Both buffers are host memory in this simulation, tagged as kDLCUDA.
+            let ndim = usize::try_from(src.ndim).unwrap();
+            let shape = unsafe { std::slice::from_raw_parts(src.shape, ndim) };
+            let len: usize = shape.iter().map(|&d| d as usize).product();
+            let src_ptr = unsafe {
+                src.data
+                    .cast::<u8>()
+                    .add(src.byte_offset as usize)
+                    .cast::<f64>()
+            };
+            let dst_ptr = unsafe {
+                dst.data
+                    .cast::<u8>()
+                    .add(dst.byte_offset as usize)
+                    .cast::<f64>()
+            };
+            let src_s = unsafe { std::slice::from_raw_parts(src_ptr, len) };
+            let dst_s = unsafe { std::slice::from_raw_parts_mut(dst_ptr, len) };
+            dst_s.copy_from_slice(src_s);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn dlpack_host_accessible_stepping_matches_direct_sessions_with_zero_transfers() {
+        use crate::minmode::{MinModeConfig, MinModeKind, MinModeSession};
+        use crate::sella_saddle::{SellaSaddleConfig, SellaSaddleSession};
+
+        let x0 = Array1::from(vec![0.18, -0.22, 0.14]);
+        let mode0 = Array1::from(vec![0.9, 0.3, -0.2]);
+
+        let mut pos_buf = [0.0_f64; 3];
+        let mut grad_buf = [0.0_f64; 3];
+        let mut vec_buf = [0.0_f64; 3];
+        let mut act_buf = [0.0_f64; 3];
+        let mut shape = [1_i64, 3];
+        let mut strides = [3_i64, 1];
+
+        let mut ws = unsafe {
+            DlpackDeviceWorkspace::new(
+                1,
+                make_tensor(
+                    &mut pos_buf,
+                    DLDeviceType::kDLCUDAManaged,
+                    &mut shape,
+                    Some(&mut strides),
+                    0,
+                ),
+                make_tensor(
+                    &mut grad_buf,
+                    DLDeviceType::kDLCUDAManaged,
+                    &mut shape,
+                    Some(&mut strides),
+                    0,
+                ),
+            )
+            .unwrap()
+        };
+        unsafe {
+            ws.set_hvp_buffers(
+                make_tensor(
+                    &mut vec_buf,
+                    DLDeviceType::kDLCUDAManaged,
+                    &mut shape,
+                    Some(&mut strides),
+                    0,
+                ),
+                make_tensor(
+                    &mut act_buf,
+                    DLDeviceType::kDLCUDAManaged,
+                    &mut shape,
+                    Some(&mut strides),
+                    0,
+                ),
+            )
+            .unwrap();
+        }
+        assert!(ws.all_host_accessible(true));
+
+        let xfer = SimulatedDeviceTransfer {
+            copies: AtomicUsize::new(0),
+        };
+        let mut dl_surface = DlpackPointSurface::new_with_hvp(
+            &ws,
+            |pos, grad| {
+                let x = unsafe { std::slice::from_raw_parts(pos.data.cast::<f64>(), 3) };
+                let g = unsafe { std::slice::from_raw_parts_mut(grad.data.cast::<f64>(), 3) };
+                g[0] = -x[0];
+                g[1] = 3.0 * x[1];
+                g[2] = 4.0 * x[2];
+                Ok(-0.5 * x[0] * x[0] + 1.5 * x[1] * x[1] + 2.0 * x[2] * x[2])
+            },
+            |_pos, vec_t, act_t| {
+                let v = unsafe { std::slice::from_raw_parts(vec_t.data.cast::<f64>(), 3) };
+                let a = unsafe { std::slice::from_raw_parts_mut(act_t.data.cast::<f64>(), 3) };
+                a[0] = -v[0];
+                a[1] = 3.0 * v[1];
+                a[2] = 4.0 * v[2];
+                Ok(())
+            },
+        )
+        .unwrap();
+        dl_surface.set_transfer(&xfer);
+
+        // SellaSaddleSession parity.
+        let masses = Array1::from(vec![1.0]);
+        let mut sella_ref =
+            SellaSaddleSession::new(SellaSaddleConfig::default(), x0.clone(), masses.clone())
+                .unwrap();
+        let mut sella_dl =
+            SellaSaddleSession::new(SellaSaddleConfig::default(), x0.clone(), masses).unwrap();
+        for _ in 0..8 {
+            let r_ref = sella_ref.step(&QuadraticSaddle).unwrap();
+            let r_dl = sella_dl.step(&dl_surface).unwrap();
+            assert_eq!(r_ref.at_saddle, r_dl.at_saddle);
+            assert_eq!(
+                sella_ref.position().as_slice(),
+                sella_dl.position().as_slice()
+            );
+            if r_ref.at_saddle {
+                break;
+            }
+        }
+        assert!(sella_dl.position().iter().all(|v| v.abs() < 1e-4));
+
+        // MinModeSession parity.
+        let cfg = MinModeConfig::default()
+            .with_kind(MinModeKind::Lanczos)
+            .with_force_tol(1e-6);
+        let mut mm_ref = MinModeSession::new(cfg.clone(), x0.clone(), mode0.clone()).unwrap();
+        let mut mm_dl = MinModeSession::new(cfg, x0, mode0).unwrap();
+        for _ in 0..8 {
+            let r_ref = mm_ref.step(&QuadraticSaddle).unwrap();
+            let r_dl = mm_dl.step(&dl_surface).unwrap();
+            assert_eq!(r_ref.status, r_dl.status);
+            assert_eq!(mm_ref.position().as_slice(), mm_dl.position().as_slice());
+            assert_eq!(mm_ref.mode().as_slice(), mm_dl.mode().as_slice());
+        }
+        assert_eq!(
+            xfer.copies.load(Ordering::Relaxed),
+            0,
+            "host-accessible managed buffers must step zero-copy without transfer callbacks"
+        );
+        assert!(dl_surface.evaluations() > 0);
+    }
+
+    #[test]
+    fn dlpack_discrete_device_requires_transfer_and_steps_bit_exact() {
+        use crate::sella_saddle::{SellaSaddleConfig, SellaSaddleSession};
+
+        let x0 = Array1::from(vec![0.12, -0.19, 0.08]);
+        let mut pos_buf = [0.0_f64; 3];
+        let mut grad_buf = [0.0_f64; 3];
+        let mut shape = [3_i64];
+        let mut strides = [1_i64];
+
+        let ws = unsafe {
+            DlpackDeviceWorkspace::new(
+                1,
+                make_tensor(
+                    &mut pos_buf,
+                    DLDeviceType::kDLCUDA,
+                    &mut shape,
+                    Some(&mut strides),
+                    0,
+                ),
+                make_tensor(
+                    &mut grad_buf,
+                    DLDeviceType::kDLCUDA,
+                    &mut shape,
+                    Some(&mut strides),
+                    0,
+                ),
+            )
+            .unwrap()
+        };
+        assert!(!ws.all_host_accessible(false));
+
+        let eval_fn = |pos: &DLTensor, grad: &mut DLTensor| {
+            let x = unsafe { std::slice::from_raw_parts(pos.data.cast::<f64>(), 3) };
+            let g = unsafe { std::slice::from_raw_parts_mut(grad.data.cast::<f64>(), 3) };
+            g[0] = -x[0];
+            g[1] = 3.0 * x[1];
+            g[2] = 4.0 * x[2];
+            Ok(-0.5 * x[0] * x[0] + 1.5 * x[1] * x[1] + 2.0 * x[2] * x[2])
+        };
+
+        // Without transfer callback, discrete kDLCUDA must refuse cleanly.
+        let dl_no_xfer = DlpackPointSurface::new(&ws, eval_fn);
+        assert!(dl_no_xfer.eval(x0.view()).is_err());
+
+        // With transfer callback, discrete stepping matches direct stepping bit-for-bit.
+        let xfer = SimulatedDeviceTransfer {
+            copies: AtomicUsize::new(0),
+        };
+        let mut dl_xfer = DlpackPointSurface::new(&ws, eval_fn);
+        dl_xfer.set_transfer(&xfer);
+
+        struct FdQuadratic;
+        impl PointSurface for FdQuadratic {
+            fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+                QuadraticSaddle.eval(x)
+            }
+        }
+
+        let masses = Array1::from(vec![1.0]);
+        let mut sella_ref =
+            SellaSaddleSession::new(SellaSaddleConfig::default(), x0.clone(), masses.clone())
+                .unwrap();
+        let mut sella_dl =
+            SellaSaddleSession::new(SellaSaddleConfig::default(), x0, masses).unwrap();
+        for _ in 0..4 {
+            let _ = sella_ref.step(&FdQuadratic).unwrap();
+            let _ = sella_dl.step(&dl_xfer).unwrap();
+            assert_eq!(
+                sella_ref.position().as_slice(),
+                sella_dl.position().as_slice()
+            );
+        }
+        assert!(xfer.copies.load(Ordering::Relaxed) >= 2 * dl_xfer.evaluations());
     }
 }

@@ -38,7 +38,7 @@ use crate::tangent::TangentKind;
 /// The RGSADDLE ABI MAJOR.
 pub const RGSADDLE_ABI_MAJOR: u32 = 2;
 /// The RGSADDLE ABI MINOR.
-pub const RGSADDLE_ABI_MINOR: u32 = 86;
+pub const RGSADDLE_ABI_MINOR: u32 = 87;
 
 /// A band, min-mode or OCI-NEB config of this minor or newer certifies
 /// the saddle index at convergence by default.
@@ -668,20 +668,20 @@ impl<S: BandSurface + ?Sized> BandSurface for BandHvp<'_, S> {
     }
 }
 
-struct PointHvp<'a> {
-    inner: &'a CSurface,
+struct PointHvp<'a, S: ?Sized> {
+    inner: &'a S,
     hvp: RgsaddleMinmodeHvpFn,
     user: *mut c_void,
 }
 
 // The host owns the callback's thread safety. Sessions call it only
 // from the thread that entered the step.
-unsafe impl Sync for PointHvp<'_> {}
-unsafe impl Send for PointHvp<'_> {}
+unsafe impl<S: ?Sized + Sync> Sync for PointHvp<'_, S> {}
+unsafe impl<S: ?Sized + Sync> Send for PointHvp<'_, S> {}
 
-impl PointSurface for PointHvp<'_> {
+impl<S: PointSurface + ?Sized> PointSurface for PointHvp<'_, S> {
     fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
-        PointSurface::eval(self.inner, x)
+        self.inner.eval(x)
     }
 
     fn excluded_modes(&self, x: ArrayView1<f64>) -> Result<Array2<f64>, SaddleError> {
@@ -3922,6 +3922,8 @@ mod stencil;
 pub use stencil::*;
 mod dimer;
 pub use dimer::*;
+mod dlpack;
+pub use dlpack::*;
 #[cfg(feature = "descriptor-core")]
 mod descriptor_band;
 #[cfg(feature = "descriptor-core")]

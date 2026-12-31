@@ -176,6 +176,7 @@ generation = false
 [package.metadata.capi.install.include]
 asset = [
     { from = "include/rgsaddle.h", to = "" },
+    { from = "include/rgsaddle/dlpack.h", to = "rgsaddle" },
     { from = "include/rgsaddle/session.hpp", to = "rgsaddle" },
     { from = "include/rgsaddle/stencil.hpp", to = "rgsaddle" },
 ]
