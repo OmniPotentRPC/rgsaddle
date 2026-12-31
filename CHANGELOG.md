@@ -7,6 +7,13 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 <!-- towncrier release notes start -->
 
+## [3.9.0] - 2026-12-30
+
+### Added
+
+- Add zero-copy DLPack device-buffer stepping for `SellaSaddle` and `MinMode` sessions in Rust (`src/gpu.rs`, `device_is_host_accessible`, `validate_f64_dlpack_tensor`, `DlpackTransfer`, `DlpackDeviceWorkspace`, `DlpackPointSurface`) and C ABI minor 87 (`include/rgsaddle/dlpack.h`, `rgsaddle_dlpack_device_is_host_accessible`, `rgsaddle_dlpack_validate_f64_tensor`, `rgsaddle_dlpack_copy_fn`, `rgsaddle_dlpack_surface_request_t`, `rgsaddle_dlpack_surface_fn`, `rgsaddle_dlpack_hvp_request_t`, `rgsaddle_dlpack_hvp_fn`, `rgsaddle_dlpack_workspace_t`, `rgsaddle_sella_saddle_step_dlpack`, `rgsaddle_minmode_step_dlpack`, `rgsaddle_sella_saddle_position_dlpack`, `rgsaddle_minmode_position_dlpack`, `rgsaddle_minmode_mode_dlpack`). Host-accessible buffers (`kDLCPU`, `kDLCUDAHost`, `kDLCUDAManaged`, `kDLROCMHost`) step directly in place with zero staging transfers; discrete device buffers use caller-supplied stream-ordered transfer callbacks.
+
+
 ## [3.8.0] - 2026-12-30
 
 ### Added
