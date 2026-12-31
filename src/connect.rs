@@ -1079,7 +1079,7 @@ fn scale_copy(mode: &[f64], factor: f64) -> Vec<f64> {
 fn spread_seed(n: usize, mode: &[f64]) -> Vec<f64> {
     let mut seed = vec![0.0; n];
     for (i, value) in seed.iter_mut().enumerate() {
-        *value = ((i + 1) as f64 * 1.618033988749895).sin();
+        *value = rgsafemath_core::sin_certified((i + 1) as f64 * 1.618033988749895);
     }
     let projection = dot(&seed, mode);
     for (value, mode_value) in seed.iter_mut().zip(mode) {

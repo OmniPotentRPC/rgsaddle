@@ -461,19 +461,20 @@ fn assembled_factor(
         scale = scale.max(lam.abs());
     }
     let floor = relative_zero_tolerance(scale, ntot);
-    let mut log_abs = 0.0;
+    let mut log_abs = rgsafemath_core::ReproAcc::new();
     let mut n_neg = 0usize;
     let mut inv_lam = vec![0.0; ntot];
     for (col, lam) in evals.iter().copied().enumerate() {
         if lam.abs() <= floor {
             return Ok(None);
         }
-        log_abs += lam.abs().ln();
+        log_abs.add(rgsafemath_core::ln_certified(lam.abs()));
         if lam < -floor {
             n_neg += 1;
         }
         inv_lam[col] = 1.0 / lam;
     }
+    let log_abs = log_abs.finalize();
     if !log_abs.is_finite() {
         return Err(SaddleError::NonFinite("cyclic logdet"));
     }
@@ -558,19 +559,20 @@ fn inverse_and_inertia(block: &[f64], n: usize) -> Result<(Vec<f64>, f64, usize)
         }
     }
     let floor = relative_zero_tolerance(scale, n);
-    let mut log_abs = 0.0;
+    let mut log_abs = rgsafemath_core::ReproAcc::new();
     let mut n_neg = 0usize;
     let mut inv_lam = vec![0.0; n];
     for (col, lam) in evals.iter().copied().enumerate() {
         if lam.abs() <= floor {
             return Err(SaddleError::Singular(0));
         }
-        log_abs += lam.abs().ln();
+        log_abs.add(rgsafemath_core::ln_certified(lam.abs()));
         if lam < -floor {
             n_neg += 1;
         }
         inv_lam[col] = 1.0 / lam;
     }
+    let log_abs = log_abs.finalize();
     let inv = gemm_symmetric_inverse(&vectors, &inv_lam)?;
     Ok((inv, log_abs, n_neg))
 }

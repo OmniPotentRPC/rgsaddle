@@ -1053,7 +1053,7 @@ pub fn arrhenius(prefactor_hz: f64, barrier: f64, temperature_k: f64) -> f64 {
     if exponent > 700.0 {
         return f64::INFINITY;
     }
-    prefactor_hz * exponent.exp()
+    rgsafemath_core::exp_certified(exponent) * prefactor_hz
 }
 
 /// Proper rotations of the cubic point group, identity first. There are 24.
@@ -1292,14 +1292,14 @@ pub fn vineyard_prefactor_weighted(
             "Vineyard products need exactly one missing saddle mode".into(),
         ));
     }
-    let mut log_ratio = 0.0;
+    let mut log_ratio = rgsafemath_core::Sum2::new();
     for lambda in min_lambda {
         if !(lambda.is_finite() && *lambda > 0.0) {
             return Err(SaddleError::Invalid(
                 "minimum eigenvalues in the Vineyard product must be positive".into(),
             ));
         }
-        log_ratio += 0.5 * lambda.ln();
+        log_ratio.add(0.5 * rgsafemath_core::ln_certified(*lambda));
     }
     for lambda in sad_lambda {
         if !(lambda.is_finite() && *lambda > 0.0) {
@@ -1307,11 +1307,12 @@ pub fn vineyard_prefactor_weighted(
                 "saddle eigenvalues in the Vineyard product must be positive".into(),
             ));
         }
-        log_ratio -= 0.5 * lambda.ln();
+        log_ratio.add(-0.5 * rgsafemath_core::ln_certified(*lambda));
     }
     let extra = (min_lambda.len() - sad_lambda.len()) as f64;
-    log_ratio -= extra * (2.0 * std::f64::consts::PI).ln();
-    let hertz = log_ratio.exp() * angular_scale_rad_s().powf(extra);
+    log_ratio.add(-extra * rgsafemath_core::ln_certified(2.0 * std::f64::consts::PI));
+    let hertz = rgsafemath_core::exp_certified(log_ratio.value())
+        * rgsafemath_core::pow_certified(angular_scale_rad_s(), extra);
     if !hertz.is_finite() || hertz <= 0.0 {
         return Err(SaddleError::NonFinite("Vineyard prefactor"));
     }
@@ -1607,8 +1608,14 @@ pub fn vineyard_prefactor_from_spectra(
             sad_pos.len()
         )));
     }
-    let log_det_ratio =
-        min_pos.iter().map(|v| v.ln()).sum::<f64>() - sad_pos.iter().map(|v| v.ln()).sum::<f64>();
+    let mut log_det_acc = rgsafemath_core::Sum2::new();
+    for &v in &min_pos {
+        log_det_acc.add(rgsafemath_core::ln_certified(v));
+    }
+    for &v in &sad_pos {
+        log_det_acc.add(-rgsafemath_core::ln_certified(v));
+    }
+    let log_det_ratio = log_det_acc.value();
     let prefactor_hz = vineyard_prefactor_weighted(&min_pos, &sad_pos)?;
     Ok(VineyardReport {
         prefactor_hz,
@@ -1776,7 +1783,7 @@ pub fn vineyard_prefactor_slq<A: HessianAction, B: HessianAction>(
         seed.wrapping_add(0x517cc1b727220a95),
     )?;
     let scale_hz = angular_scale_rad_s() / (2.0 * std::f64::consts::PI);
-    let prefactor_hz = (0.5 * slq.delta_logdet).exp() * scale_hz;
+    let prefactor_hz = rgsafemath_core::exp_certified(0.5 * slq.delta_logdet) * scale_hz;
     if !prefactor_hz.is_finite() || prefactor_hz <= 0.0 {
         return Err(SaddleError::NonFinite("SLQ Vineyard prefactor"));
     }
@@ -1820,14 +1827,14 @@ pub fn vineyard_prefactor(
             "Vineyard products need exactly one missing saddle mode".into(),
         ));
     }
-    let mut log_ratio = 0.0;
+    let mut log_ratio = rgsafemath_core::Sum2::new();
     for lambda in min_lambda {
         if !(lambda.is_finite() && *lambda > 0.0) {
             return Err(SaddleError::Invalid(
                 "minimum eigenvalues in the Vineyard product must be positive".into(),
             ));
         }
-        log_ratio += 0.5 * lambda.ln();
+        log_ratio.add(0.5 * rgsafemath_core::ln_certified(*lambda));
     }
     for lambda in sad_lambda {
         if !(lambda.is_finite() && *lambda > 0.0) {
@@ -1835,12 +1842,13 @@ pub fn vineyard_prefactor(
                 "saddle eigenvalues in the Vineyard product must be positive".into(),
             ));
         }
-        log_ratio -= 0.5 * lambda.ln();
+        log_ratio.add(-0.5 * rgsafemath_core::ln_certified(*lambda));
     }
     let extra = (min_lambda.len() - sad_lambda.len()) as f64;
-    log_ratio -= 0.5 * extra * mass_amu.ln();
-    log_ratio -= extra * (2.0 * std::f64::consts::PI).ln();
-    let hertz = log_ratio.exp() * angular_scale_rad_s().powf(extra);
+    log_ratio.add(-0.5 * extra * rgsafemath_core::ln_certified(mass_amu));
+    log_ratio.add(-extra * rgsafemath_core::ln_certified(2.0 * std::f64::consts::PI));
+    let hertz = rgsafemath_core::exp_certified(log_ratio.value())
+        * rgsafemath_core::pow_certified(angular_scale_rad_s(), extra);
     if !hertz.is_finite() || hertz <= 0.0 {
         return Err(SaddleError::NonFinite("Vineyard prefactor"));
     }

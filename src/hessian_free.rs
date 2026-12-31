@@ -615,7 +615,7 @@ fn slq_probe(
         }
     }
     let (evals, evecs) = exact_eigh(t.view())?;
-    let mut acc = 0.0;
+    let mut acc = rgsafemath_core::Sum2::new();
     for i in 0..msz {
         let theta = evals[i];
         if theta <= 0.0 {
@@ -624,9 +624,9 @@ fn slq_probe(
             )));
         }
         let w = evecs[(0, i)];
-        acc += w * w * theta.ln();
+        acc.add(w * w * rgsafemath_core::ln_certified(theta));
     }
-    Ok(n as f64 * acc)
+    Ok(n as f64 * acc.value())
 }
 
 /// Estimate `logdet H_a - logdet H_b` by stochastic Lanczos quadrature with

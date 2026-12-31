@@ -104,7 +104,9 @@ pub(crate) fn dneb_component_into(
             .for_each(|h, &f| *h = f / force_perp_norm);
         let overlap = dneb.dot(&scratch);
         let switching = 2.0 / std::f64::consts::PI
-            * ((force_perp_norm * force_perp_norm) / (spring_perp_norm * spring_perp_norm)).atan();
+            * rgsafemath_core::atan_certified(
+                (force_perp_norm * force_perp_norm) / (spring_perp_norm * spring_perp_norm),
+            );
         Zip::from(dneb)
             .and(scratch.view())
             .for_each(|d, &h| *d = (*d - h * overlap) * switching);

@@ -12,8 +12,8 @@ Lengths are a `u8` or an `i8`. The same harnesses with an `i64`
 nondeterministic length did not finish in 90 seconds, and a hosted
 runner was stopped while `cap_max_abs` was still running. That was the
 encoding of the length, not an unsupported construct. No harness is
-deferred to a schedule. The session body is not reached. One body is
-replaced under `cfg(kani)`, described below, because leaving it in the
+deferred to a schedule. The session body is not reached. Two bodies are
+replaced under `cfg(kani)`, described below, because leaving them in the
 proof drops the build. Every other callee is the real function.
 A shard that does not report success fails the workflow.
 
@@ -26,13 +26,22 @@ on a default build). With the feature off every dense spectrum comes
 from Jacobi rotations, at any order. The sella harnesses do not enable a
 feature or a dependency the other shards lack.
 
-`rgsaddle_indexk_step_at` is the one stub. Its null checks stay in
+`rgsaddle_indexk_step_at` is the first stub. Its null checks stay in
 `step_with`, which the harness calls. The session step after those
 checks is `step_with_body`. Under `cfg(kani)` that function returns
 before the session, because the real body calls `catch_unwind` and
 Kani 0.68 still requires that intrinsic to return `i32` (the toolchain
 returns `bool`). Replacing only that body keeps the real checks in the
-proof. Every other harness calls the real function with no stub.
+proof.
+
+`rgsaddle_band_create` and `rgsaddle_band_create_solid` share the second
+stub. Their checks stay in `band_from_parts`, and the session is built
+in `open_band`. That session reaches thread locals with a destructor in
+`minimage` 0.4 and `linkcell` 0.10, and the standard library reaches
+`catch_unwind` for them. A thread local without a destructor compiles.
+Under `cfg(kani)` `open_band` panics, so a proof that succeeds also
+shows that no null or short input reaches it. A harness other than
+these two and `indexk_step_at_null_and_short` calls the real function.
 
 `model-checking/kani-github-action` defaults to `cargo-kani` with no
 arguments. That command enables `faer` and compiles `pulp` before this

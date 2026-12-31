@@ -236,6 +236,50 @@ def test_all_features_cargo_is_limited_to_two_jobs():
         ), path
 
 
+# The pixi runner disk holds one target directory plus target/with-descriptor.
+# Line tables stay equal on dev and test. Opt level, debug assertions, and
+# overflow checks stay in Cargo.toml.
+GATE_CARGO_DISK = (
+    "CARGO_INCREMENTAL=0",
+    "CARGO_PROFILE_DEV_DEBUG=line-tables-only",
+    "CARGO_PROFILE_TEST_DEBUG=line-tables-only",
+)
+
+
+def test_gate_cargo_tasks_shrink_target_output():
+    manifest = tomllib.loads((ROOT / "pixi.toml").read_text(encoding="utf-8"))
+    tasks = manifest["tasks"]
+    gate = []
+    other = []
+    for name, value in tasks.items():
+        command = value if isinstance(value, str) else ""
+        if not re.search(r"\bcargo\s+(?:build|test|clippy)\b", command):
+            continue
+        if str(name).startswith("gate-"):
+            gate.append((name, command))
+        else:
+            other.append((name, command))
+    assert {name for name, _ in gate} == {
+        "gate-cargo-build",
+        "gate-cargo-test",
+        "gate-clippy",
+        "gate-capi-build",
+        "gate-capi-test",
+    }
+    for name, command in gate:
+        words = command.split()
+        for piece in GATE_CARGO_DISK:
+            assert piece in words, name
+        assert "CARGO_PROFILE_DEV_OPT_LEVEL" not in command, name
+        assert "CARGO_PROFILE_TEST_OPT_LEVEL" not in command, name
+        assert "DEBUG_ASSERTIONS" not in command, name
+        assert "OVERFLOW_CHECKS" not in command, name
+    assert {name for name, _ in other} == {"test", "clippy"}
+    for name, command in other:
+        assert "CARGO_INCREMENTAL" not in command, name
+        assert "CARGO_PROFILE_" not in command, name
+
+
 def write_executable(path: pathlib.Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(textwrap.dedent(text).lstrip(), encoding="utf-8")

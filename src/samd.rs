@@ -228,7 +228,7 @@ pub fn t_exp(i: usize, t0: f64, tf: f64, n: usize) -> f64 {
     if t0 <= 0.0 || tf <= 0.0 {
         return t0;
     }
-    t0 * (tf / t0).powf((i as f64) / (n.max(1) as f64))
+    t0 * rgsafemath_core::pow_certified(tf / t0, (i as f64) / (n.max(1) as f64))
 }
 
 /// Controls of [`SamdSession`]: the Verlet step, the thermostat coupling
@@ -564,8 +564,8 @@ fn bdp_scale(k: f64, k_target: f64, d: f64, dt: f64, tau: f64, r: ArrayView1<f64
     if k <= 1e-12 {
         return None;
     }
-    let edttau = (-dt / tau).exp();
-    let edttau2 = (-dt / (2.0 * tau)).exp();
+    let edttau = rgsafemath_core::exp_certified(-dt / tau);
+    let edttau2 = rgsafemath_core::exp_certified(-dt / (2.0 * tau));
     let r2 = dot(r, r);
     let alpha2 = edttau
         + k * (1.0 - edttau) * r2 / (d * k)

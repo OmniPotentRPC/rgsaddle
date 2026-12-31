@@ -1892,7 +1892,7 @@ impl ComplexBandLu {
             let mut best = 0.0_f64;
             for t in 0..=km {
                 let slot = kv + t + j * ld;
-                let mag = re[slot].hypot(im[slot]);
+                let mag = rgsafemath_core::hypot_certified(re[slot], im[slot]);
                 if mag > best {
                     best = mag;
                     jp = t;

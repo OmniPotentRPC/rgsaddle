@@ -1142,6 +1142,18 @@ unsafe fn band_from_parts(
     let Some(parsed) = (unsafe { parse_band_config(cfg, n_images, dof, solid) }) else {
         return std::ptr::null_mut();
     };
+    open_band(cfg, n_images, n_atoms, parsed, initial)
+}
+
+/// Build the session after the checks in [`band_from_parts`].
+#[cfg(not(kani))]
+fn open_band(
+    cfg: &RgsaddleBandConfig,
+    n_images: i64,
+    n_atoms: i64,
+    parsed: ParsedBand,
+    initial: Array2<f64>,
+) -> *mut RgsaddleBand {
     let per_image = parsed.per_image;
     let climbing_request = cfg.version.minor >= 22;
     let method = parsed.method;
@@ -1169,6 +1181,22 @@ unsafe fn band_from_parts(
         }
         Err(_) => std::ptr::null_mut(),
     }
+}
+
+/// The checks in [`band_from_parts`] are the Kani contract. The session
+/// reads thread locals with a destructor in `minimage` and `linkcell`.
+/// The standard library reaches `catch_unwind` for them, which this
+/// verifier cannot lower. The panic makes the proof fail if a rejected
+/// input gets this far.
+#[cfg(kani)]
+fn open_band(
+    _cfg: &RgsaddleBandConfig,
+    _n_images: i64,
+    _n_atoms: i64,
+    _parsed: ParsedBand,
+    _initial: Array2<f64>,
+) -> *mut RgsaddleBand {
+    unreachable!("a rejected input reached the band session")
 }
 
 struct GivenBand {

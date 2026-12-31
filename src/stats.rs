@@ -158,7 +158,7 @@ pub fn equilibrate(
     let (mean_a, error_a, _, _) = block_mean(halves[0], half_blocks);
     let (mean_b, error_b, _, _) = block_mean(halves[1], half_blocks);
     let drift = (mean_a - mean_b).abs();
-    let error = error_a.hypot(error_b);
+    let error = rgsafemath_core::hypot_certified(error_a, error_b);
     let roundoff = roundoff(tail);
     let passed = is_flat(tail, roundoff) || drift <= (K * error).max(roundoff);
     let report = EquilibrationReport {
@@ -331,7 +331,8 @@ impl Rng {
     pub fn normal(&mut self) -> f64 {
         let u1 = ((self.u64() >> 11) as f64 * (1.0 / ((1u64 << 53) as f64))).max(1.0e-16);
         let u2 = (self.u64() >> 11) as f64 * (1.0 / ((1u64 << 53) as f64));
-        (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
+        (-2.0 * rgsafemath_core::ln_certified(u1)).sqrt()
+            * rgsafemath_core::cos_certified(std::f64::consts::TAU * u2)
     }
 }
 

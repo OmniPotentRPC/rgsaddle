@@ -759,7 +759,7 @@ fn angle_grad(
     if !denom.is_finite() || denom <= f64::MIN_POSITIVE {
         return Err(SaddleError::NonFinite("constraint angle"));
     }
-    let (sin_t, cos_t) = rgsafemath_core::angle_rad(&u, &v).sin_cos();
+    let (sin_t, cos_t) = rgsafemath_core::sincos_certified(rgsafemath_core::angle_rad(&u, &v));
     // The direction is the difference of two unit vectors and as long as
     // the sine. Under this sine it keeps less than half of its digits.
     if sin_t.is_nan() || sin_t <= f64::EPSILON.sqrt() {
@@ -802,7 +802,7 @@ fn dihedral_value(
     {
         return Err(SaddleError::NonFinite("constraint dihedral"));
     }
-    Ok(numer.atan2(denom))
+    Ok(rgsafemath_core::atan2_certified(numer, denom))
 }
 
 fn dihedral_grad(

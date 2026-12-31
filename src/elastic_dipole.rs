@@ -529,7 +529,9 @@ impl PeriodicElastic {
                     return Err(SaddleError::NonFinite("infinite-cell barrier"));
                 }
                 let rate_hz = rate.prefactor_hz
-                    * (-infinite_barrier / (BOLTZMANN_EV_PER_K * rate.temperature_k)).exp();
+                    * rgsafemath_core::exp_certified(
+                        -infinite_barrier / (BOLTZMANN_EV_PER_K * rate.temperature_k),
+                    );
                 if !rate_hz.is_finite() {
                     return Err(SaddleError::NonFinite("corrected harmonic rate"));
                 }
@@ -641,10 +643,11 @@ fn barnett_second(
     let mut sum = [[[[0.0; 3]; 3]; 3]; 3];
     for q in 0..points {
         let phi = std::f64::consts::PI * q as f64 / points as f64;
+        let (sin_phi, cos_phi) = rgsafemath_core::sincos_certified(phi);
         let z = [
-            phi.cos() * u[0] + phi.sin() * v[0],
-            phi.cos() * u[1] + phi.sin() * v[1],
-            phi.cos() * u[2] + phi.sin() * v[2],
+            cos_phi * u[0] + sin_phi * v[0],
+            cos_phi * u[1] + sin_phi * v[1],
+            cos_phi * u[2] + sin_phi * v[2],
         ];
         let ms = invert3(acoustic(constants, z))?;
         let mut zt = [[0.0; 3]; 3];

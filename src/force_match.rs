@@ -1025,7 +1025,7 @@ fn buck_force(
     let r2 = dot3(p.xij, p.xij);
     let r = r2.sqrt();
     let r8 = r2.powi(4);
-    let expterm = (-rho * r).exp();
+    let expterm = rgsafemath_core::exp_certified(-rho * r);
     add_col(jac, p, -rho * expterm / r, col);
     add_col(jac, p, 6.0 / r8, col + 1);
     add_dnonlin(dfn, p, rho * expterm - expterm / r, q, col);
@@ -1040,7 +1040,7 @@ fn morse_force(
     dfn: &mut Array3<f64>,
 ) {
     let r = dot3(p.xij, p.xij).sqrt();
-    let expterm = (-rho * r).exp();
+    let expterm = rgsafemath_core::exp_certified(-rho * r);
     let exp2 = expterm * expterm;
     add_col(jac, p, -2.0 * rho * exp2 / r, col);
     add_col(jac, p, rho * expterm / r, col + 1);
@@ -1077,7 +1077,7 @@ fn buck_hess(p: &Pair, a: f64, c6: f64, b: f64, h: &mut Array2<f64>) {
     let r = r2.sqrt();
     let r8 = r2.powi(4);
     let r10 = r8 * r2;
-    let expterm = (-b * r).exp();
+    let expterm = rgsafemath_core::exp_certified(-b * r);
     let diag = 6.0 * c6 / r8 - a * b * expterm / r;
     let rest = -48.0 * c6 / r10 + a * b * expterm / (r * r * r) + a * b * b * expterm / r2;
     accumulate_pair(h, p.i, p.j, p.xij, diag, rest);
@@ -1086,7 +1086,7 @@ fn buck_hess(p: &Pair, a: f64, c6: f64, b: f64, h: &mut Array2<f64>) {
 fn morse_hess(p: &Pair, a: f64, b: f64, rho: f64, h: &mut Array2<f64>) {
     let r2 = dot3(p.xij, p.xij);
     let r = r2.sqrt();
-    let expterm = (-rho * r).exp();
+    let expterm = rgsafemath_core::exp_certified(-rho * r);
     let exp2 = expterm * expterm;
     let diag = rho * (b * expterm - 2.0 * a * exp2) / r;
     let rest =

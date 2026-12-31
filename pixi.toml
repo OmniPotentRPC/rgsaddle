@@ -11,19 +11,23 @@ gen-gate = "nickel export --format yaml --field workflow ci/gate/plan.ncl -o .gi
 gen-gha = { depends-on = ["gen-gate"] }
 check-gate = "python ci/gate/check_gate.py"
 # Four rustc jobs peaked near 19 GiB. Two jobs stay within a 16 GiB runner.
-gate-cargo-build = "CMAKE_POLICY_VERSION_MINIMUM=3.5 CARGO_BUILD_JOBS=2 cargo build --locked --all-features"
-gate-cargo-test = "CMAKE_POLICY_VERSION_MINIMUM=3.5 CARGO_BUILD_JOBS=2 cargo test --locked --all-features"
-gate-clippy = "CMAKE_POLICY_VERSION_MINIMUM=3.5 CARGO_BUILD_JOBS=2 cargo clippy --locked --all-targets --all-features -- -D warnings"
+# Full debuginfo and incremental state fill the pixi runner (about 14 GB
+# free) once capi tests build target/with-descriptor. dev and test keep
+# the same line tables so doctests link one copy of each dependency.
+# Debug assertions and overflow checks stay at the profile defaults.
+gate-cargo-build = "CMAKE_POLICY_VERSION_MINIMUM=3.5 CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_TEST_DEBUG=line-tables-only cargo build --locked --all-features"
+gate-cargo-test = "CMAKE_POLICY_VERSION_MINIMUM=3.5 CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_TEST_DEBUG=line-tables-only cargo test --locked --all-features"
+gate-clippy = "CMAKE_POLICY_VERSION_MINIMUM=3.5 CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_TEST_DEBUG=line-tables-only cargo clippy --locked --all-targets --all-features -- -D warnings"
 gate-rustfmt = "cargo fmt --check"
-gate-capi-build = "cargo build --locked --features capi --verbose"
-gate-capi-test = "cargo test --locked --features capi --verbose"
+gate-capi-build = "CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_TEST_DEBUG=line-tables-only cargo build --locked --features capi --verbose"
+gate-capi-test = "CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_TEST_DEBUG=line-tables-only cargo test --locked --features capi --verbose"
 gate-capi-subproject = "ci/meson_consumer.sh subproject target/debug/librgsaddle.so"
 gate-capi-pkgconfig = "ci/meson_consumer.sh pkgconfig target/debug/librgsaddle.so"
 
 # cargo, clippy and rustfmt come from the rust package; the compilers are
 # the linker and C toolchain the build scripts call.
 [dependencies]
-rust = ">=1.89"
+rust = ">=1.91.1"
 nickel = ">=9.9.9,<10"
 capnproto = ">=1.5.0,<2"
 meson = ">=1.12.1,<2"
@@ -49,7 +53,7 @@ numpy = ">=1.24"
 ase = "==3.29.0"
 nanobind = "==3.1.0"
 scikit-build-core = ">=1.1,<2"
-rust = ">=1.89"
+rust = ">=1.91.1"
 
 [feature.python.pypi-options]
 no-build-isolation = ["rgsaddle"]

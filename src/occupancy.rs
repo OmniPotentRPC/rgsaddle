@@ -119,7 +119,7 @@ pub fn site_occupancy(
     let images = Images::new(cell, [true; 3])?;
     let n_sites = sites.len() / 3;
     let widths = plane_spacings(cell, volume);
-    let spacing = (volume / n_sites as f64).cbrt();
+    let spacing = rgsafemath_core::cbrt_certified(volume / n_sites as f64);
     let mut bins = [1usize; 3];
     for k in 0..3 {
         bins[k] = ((widths[k] / spacing).floor() as usize).max(1);
