@@ -158,7 +158,7 @@ pub use elastic_dipole::{
     ElasticConstants, ElasticCorrection, ElasticPairState, ElasticRate, GreenSecondDerivative,
     InteractionEstimate, PeriodicElastic, PeriodicElasticConfig, Tensor4,
 };
-pub use error::{CyclicRefusal, SaddleError};
+pub use error::SaddleError;
 pub use field::{DefectSource, DirectSolver, FieldSolver, FmmSolver, Kelvin};
 pub use geodesic::{
     GeodesicChart, GeodesicConfig, GeodesicLengths, GeodesicReport, MORSE_ALPHA, MORSE_BETA,

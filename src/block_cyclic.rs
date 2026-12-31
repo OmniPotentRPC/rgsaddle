@@ -3,9 +3,9 @@
 //! Diagonal blocks are the caller-supplied `n × n` matrices. Every neighbor
 //! coupling, including the corner that closes the ring, is `-spring` times
 //! the identity. Two beads are each other's neighbor on both sides, so their
-//! coupling is `-2 spring`. The open chain is eliminated by block Thomas. The closing
-//! bead is the Schur complement of that chain, and inertia adds across the
-//! complements (Haynsworth).
+//! coupling is `-2 spring`. The open chain is eliminated by block Thomas. The
+//! closing bead is the Schur complement of that chain, and inertia adds
+//! across the complements (Haynsworth).
 //!
 //! Each accepted complement is factored once. Pivot selection reads
 //! eigenvalues of the original blocks and does not form those eigenvalues
@@ -20,29 +20,33 @@
 //! residual used the original entries. A smaller skew is replaced by that
 //! symmetric part before the factor and the residual are formed.
 //!
-//! The best-conditioned block is eliminated first. A zero complement of
-//! that rotation, or a complement that overflows, does not end the search:
-//! later rotations are tried, then the assembled spectrum.
-//! [`SaddleError::Singular`] is returned only when an assembled eigenvalue
-//! lies inside the relative zero tolerance. The index is the caller bead of
-//! the complement that failed on the preferred rotation. If that rotation
-//! overflowed first, the index is the preferred bead.
+//! The best-conditioned block is eliminated first. That bead order is not
+//! used when it meets a zero complement or one that overflows, or when its
+//! factor does not solve the ring to the accuracy of the zero tolerance.
+//! The next order is tried then, and after the last one the dense matrix, up
+//! to [`DENSE_ROWS_MAX`] rows. A larger ring is [`SaddleError::Solver`].
 //!
-//! The assembled matrix has `(beads * n)²` entries. With
-//! [`CyclicConfig::dense_fallback`] off it is never formed, and a ring that
-//! needs it is [`SaddleError::CyclicRefused`].
+//! [`SaddleError::Singular`] means that the ring has an eigenvalue inside the
+//! relative zero tolerance of the whole ring. The solves of an order usually
+//! show it, before the dense matrix is formed. The index is the caller bead of
+//! the complement that failed on the preferred order, or that order's closing
+//! bead when no complement failed. If that order overflowed first, the index
+//! is the preferred bead.
 
 use ndarray::Array2;
 
 use crate::eigensolve::{exact_eigvalsh, faer_eigh, relative_zero_tolerance};
-use crate::error::{CyclicRefusal, SaddleError};
+use crate::error::SaddleError;
 
 /// One iterative correction is applied above this absolute residual scale.
 pub const SOLVE_REFINE_TOLERANCE: f64 = 1e-11;
 
-// With the dense matrix off, a factor is used when its solve leaves at most
-// this part of the right-hand side, and at most this many zero tolerances of
-// the ring times the solution.
+/// Largest ring, in rows, whose dense matrix is formed when no bead order has
+/// an accurate block factor.
+pub const DENSE_ROWS_MAX: usize = 8192;
+
+// A factor is used when its solve leaves at most this part of the right-hand
+// side, and at most this many zero tolerances of the ring times the solution.
 const SOLVED_RESIDUAL: f64 = 0.1;
 const SOLVED_BACKWARD_ERROR: f64 = 100.0;
 
@@ -66,30 +70,6 @@ pub struct SolveReport {
     pub corrections: usize,
 }
 
-/// Controls of [`factor_cyclic_with`] and [`logdet_cyclic_with`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct CyclicConfig {
-    /// Assemble the dense matrix when no order of the beads has a block
-    /// factor. On by default. When it is off, that ring is refused with
-    /// [`SaddleError::CyclicRefused`], and so is a ring whose block factor
-    /// exists but has an eigenvalue inside the zero tolerance of the whole
-    /// ring.
-    pub dense_fallback: bool,
-}
-
-impl Default for CyclicConfig {
-    fn default() -> Self {
-        Self {
-            dense_fallback: true,
-        }
-    }
-}
-
-with_setters!(CyclicConfig {
-    with_dense_fallback => dense_fallback: val bool,
-});
-
 /// Factor of a cyclic block-tridiagonal matrix with scalar-spring corners.
 #[derive(Clone, Debug)]
 pub struct CyclicFactor {
@@ -108,9 +88,19 @@ pub struct CyclicFactor {
 /// Log-absolute-determinant and inertia of one cyclic block-tridiagonal matrix.
 ///
 /// A pivot inside the relative zero tolerance ends that rotation. A non-finite
-/// complement ends it too; later rotations and the assembled spectrum are
-/// still tried. Substituting a finite value for that pivot would change every
-/// later Schur complement of the same rotation.
+/// complement or an inaccurate factor ends it too; later rotations and the
+/// assembled spectrum are still tried. Substituting a finite value for that
+/// pivot would change every later Schur complement of the same rotation.
+///
+/// ```
+/// use rgsaddle::SaddleError;
+/// use rgsaddle::block_cyclic::logdet_cyclic_blocks;
+///
+/// // A free ring: moving all beads together costs nothing.
+/// let free = vec![vec![2.0]; 5];
+/// let refused = logdet_cyclic_blocks(&free, 1, 1.0);
+/// assert!(matches!(refused, Err(SaddleError::Singular(_))));
+/// ```
 ///
 /// # Errors
 ///
@@ -118,33 +108,17 @@ pub struct CyclicFactor {
 /// zero, or a block is asymmetric beyond the relative zero tolerance of its
 /// largest absolute entry, [`SaddleError::Shape`] when a block is not
 /// `n × n`, [`SaddleError::NonFinite`] when an entry or a pivot is
-/// non-finite, and [`SaddleError::Singular`] when the assembled matrix has
-/// an eigenvalue inside that tolerance. A zero or non-finite complement of
-/// one rotation is not final when another rotation, or the assembled
-/// spectrum, has full rank. The index is the caller bead of the preferred
-/// rotation's failed complement.
+/// non-finite, [`SaddleError::Singular`] when the ring has an eigenvalue
+/// inside the relative zero tolerance of the whole ring, and
+/// [`SaddleError::Solver`] when no rotation has an accurate factor and the
+/// ring has more than [`DENSE_ROWS_MAX`] rows. The index is the caller bead of
+/// the preferred rotation's failed complement, or its closing bead.
 pub fn logdet_cyclic_blocks(
     diag: &[Vec<f64>],
     n: usize,
     spring: f64,
 ) -> Result<BlockInertia, SaddleError> {
-    logdet_cyclic_with(diag, n, spring, CyclicConfig::default())
-}
-
-/// [`logdet_cyclic_blocks`] with the choices of `config`.
-///
-/// # Errors
-///
-/// Those of [`logdet_cyclic_blocks`], and [`SaddleError::CyclicRefused`]
-/// when [`CyclicConfig::dense_fallback`] is off and the ring is singular or
-/// has no block factor.
-pub fn logdet_cyclic_with(
-    diag: &[Vec<f64>],
-    n: usize,
-    spring: f64,
-    config: CyclicConfig,
-) -> Result<BlockInertia, SaddleError> {
-    logdet_mode(diag, n, spring, config)
+    logdet_mode(diag, n, spring)
 }
 
 /// Log-absolute-determinant and inertia that refuses a zero-tolerance pivot.
@@ -170,42 +144,14 @@ pub fn logdet_cyclic_strict(
 /// # Errors
 ///
 /// [`SaddleError::Invalid`] below two blocks, for `n == 0`, or for an
-/// asymmetric block, [`SaddleError::Singular`] when the assembled spectrum
-/// has an eigenvalue inside the relative zero tolerance, and the shape and
-/// finiteness errors of [`logdet_cyclic_blocks`].
+/// asymmetric block, and the other errors of [`logdet_cyclic_blocks`] for the
+/// shifted ring. A shift that has to lift a zero eigenvalue must therefore be
+/// larger than the relative zero tolerance of the whole ring.
 pub fn factor_cyclic(
     diag: &[Vec<f64>],
     n: usize,
     spring: f64,
     tau: f64,
-) -> Result<CyclicFactor, SaddleError> {
-    factor_cyclic_with(diag, n, spring, tau, CyclicConfig::default())
-}
-
-/// [`factor_cyclic`] with the choices of `config`.
-///
-/// ```
-/// use rgsaddle::SaddleError;
-/// use rgsaddle::block_cyclic::{CyclicConfig, factor_cyclic_with};
-///
-/// // A free ring: moving all beads together costs nothing.
-/// let blocks = vec![vec![2.0]; 5];
-/// let config = CyclicConfig::default().with_dense_fallback(false);
-/// let refused = factor_cyclic_with(&blocks, 1, 1.0, 0.0, config);
-/// assert!(matches!(refused, Err(SaddleError::CyclicRefused { .. })));
-/// ```
-///
-/// # Errors
-///
-/// Those of [`factor_cyclic`], and [`SaddleError::CyclicRefused`] when
-/// [`CyclicConfig::dense_fallback`] is off and the ring is singular or has
-/// no block factor.
-pub fn factor_cyclic_with(
-    diag: &[Vec<f64>],
-    n: usize,
-    spring: f64,
-    tau: f64,
-    config: CyclicConfig,
 ) -> Result<CyclicFactor, SaddleError> {
     if !spring.is_finite() || !tau.is_finite() {
         return Err(SaddleError::NonFinite("cyclic factor"));
@@ -229,7 +175,7 @@ pub fn factor_cyclic_with(
         }
         blocks.push(shifted);
     }
-    let eliminated = eliminate(&blocks, n, spring, config)?;
+    let eliminated = eliminate(&blocks, n, spring)?;
     Ok(CyclicFactor {
         inv_f: eliminated.inv_f,
         inv_s: eliminated.inv_s,
@@ -394,12 +340,7 @@ fn solve_blocks(
     unrotate(&rot_x, n, p, start)
 }
 
-fn logdet_mode(
-    diag: &[Vec<f64>],
-    n: usize,
-    spring: f64,
-    config: CyclicConfig,
-) -> Result<BlockInertia, SaddleError> {
+fn logdet_mode(diag: &[Vec<f64>], n: usize, spring: f64) -> Result<BlockInertia, SaddleError> {
     if !spring.is_finite() {
         return Err(SaddleError::NonFinite("cyclic logdet spring"));
     }
@@ -416,7 +357,7 @@ fn logdet_mode(
         symmetrize_block(&mut owned, n);
         blocks.push(owned);
     }
-    let eliminated = eliminate(&blocks, n, spring, config)?;
+    let eliminated = eliminate(&blocks, n, spring)?;
     if !eliminated.log_abs.is_finite() {
         return Err(SaddleError::NonFinite("cyclic logdet"));
     }
@@ -528,38 +469,47 @@ struct Eliminated {
     dense_inv: Option<Vec<f64>>,
 }
 
-fn eliminate(
-    diag: &[Vec<f64>],
-    n: usize,
-    spring: f64,
-    config: CyclicConfig,
-) -> Result<Eliminated, SaddleError> {
+enum Rotation {
+    Factor(Eliminated),
+    /// The factor does not solve the ring to the accuracy of its tolerance.
+    Inaccurate,
+    /// A vector shows an eigenvalue inside the tolerance of the ring.
+    SingularRing,
+}
+
+fn eliminate(diag: &[Vec<f64>], n: usize, spring: f64) -> Result<Eliminated, SaddleError> {
     let preferred = best_pivot_index(diag, n)?;
     let p = diag.len();
-    let mut preferred_singular: Option<SaddleError> = None;
+    let mut preferred_singular = None;
     for offset in 0..p {
         let start = (preferred + offset) % p;
-        match factor_rotation(diag, n, spring, start, config) {
-            Ok(eliminated) => return Ok(eliminated),
+        match factor_rotation(diag, n, spring, start) {
+            Ok(Rotation::Factor(eliminated)) => return Ok(eliminated),
+            Ok(Rotation::SingularRing) => {
+                let closing = (start + p - 1) % p;
+                return Err(SaddleError::Singular(preferred_singular.unwrap_or(closing)));
+            }
             Err(SaddleError::Singular(index)) => {
                 if offset == 0 {
-                    preferred_singular = Some(SaddleError::Singular((start + index) % p));
+                    preferred_singular = Some((start + index) % p);
                 }
             }
-            // This rotation overflowed. Try the next start, then the spectrum.
-            Err(SaddleError::NonFinite(_)) => {}
+            // This rotation is not usable. Try the next start, then the spectrum.
+            Ok(Rotation::Inaccurate) | Err(SaddleError::NonFinite(_)) => {}
             Err(err) => return Err(err),
         }
     }
-    if !config.dense_fallback {
-        return Err(SaddleError::CyclicRefused {
-            rows: p * n,
-            cause: CyclicRefusal::NoBlockFactor,
-        });
+    let rows = p * n;
+    if rows > DENSE_ROWS_MAX {
+        return Err(SaddleError::Solver(format!(
+            "no bead order of the ring has an accurate block factor, and {rows} rows are above the {DENSE_ROWS_MAX} of a dense matrix"
+        )));
     }
     match assembled_factor(diag, n, spring, preferred)? {
         Some(eliminated) => Ok(eliminated),
-        None => Err(preferred_singular.unwrap_or(SaddleError::Singular(preferred))),
+        None => Err(SaddleError::Singular(
+            preferred_singular.unwrap_or(preferred),
+        )),
     }
 }
 
@@ -568,39 +518,39 @@ fn factor_rotation(
     n: usize,
     spring: f64,
     start: usize,
-    config: CyclicConfig,
-) -> Result<Eliminated, SaddleError> {
+) -> Result<Rotation, SaddleError> {
     let rotated = rotate(diag, start);
     let p = rotated.len();
     let (inv_f, mut log_abs, mut n_neg) = factor_open_logged(&rotated[..p - 1], n, spring)?;
     let schur = closing_schur(&rotated, &inv_f, n, spring)?;
+    let tolerance = ring_tolerance(diag, n, spring);
     let closing = inverse_and_inertia(&schur, n).map_err(|err| renumber(err, p - 1));
-    if !config.dense_fallback {
-        let tolerance = ring_tolerance(diag, n, spring);
-        let floored;
-        let inv_s = match &closing {
-            Ok((inv, _, _)) => inv,
-            Err(SaddleError::Singular(_)) => {
-                floored = floored_inverse(&schur, n, tolerance)?;
-                &floored
-            }
-            Err(err) => return Err(err.clone()),
-        };
-        refuse_singular(diag, n, spring, tolerance, |rhs| {
-            solve_blocks(&inv_f, inv_s, start, n, spring, rhs)
-        })?;
+    let floored;
+    let inv_s = match &closing {
+        Ok((inv, _, _)) => inv,
+        Err(SaddleError::Singular(_)) => {
+            floored = floored_inverse(&schur, n, tolerance)?;
+            &floored
+        }
+        Err(err) => return Err(err.clone()),
+    };
+    let solve = |rhs: &[f64]| solve_blocks(&inv_f, inv_s, start, n, spring, rhs);
+    match check_factor(diag, n, spring, tolerance, solve) {
+        Checked::Accurate => {}
+        Checked::Inaccurate => return Ok(Rotation::Inaccurate),
+        Checked::SingularRing => return Ok(Rotation::SingularRing),
     }
     let (inv_s, log_s, neg_s) = closing?;
     log_abs += log_s;
     n_neg += neg_s;
-    Ok(Eliminated {
+    Ok(Rotation::Factor(Eliminated {
         start,
         inv_f,
         inv_s,
         log_abs,
         n_neg,
         dense_inv: None,
-    })
+    }))
 }
 
 // A row of a symmetric matrix is not longer than its largest `|λ|`.
@@ -612,7 +562,13 @@ fn ring_tolerance(diag: &[Vec<f64>], n: usize, spring: f64) -> f64 {
     relative_zero_tolerance(scale, diag.len() * n)
 }
 
-// Refuses a singular ring and fails an order whose factor is not accurate.
+enum Checked {
+    Accurate,
+    Inaccurate,
+    SingularRing,
+}
+
+// Finds a singular ring, and an order whose factor is not accurate.
 //
 // For a symmetric `M`, the smallest `|λ|` is at most `‖Mx‖ / ‖x‖` for every
 // `x`. The solves only propose `x`, so an inexact factor cannot make a regular
@@ -626,13 +582,13 @@ fn ring_tolerance(diag: &[Vec<f64>], n: usize, spring: f64) -> f64 {
 // that no step finds `x`. Two residuals show it. The backward error of a solve
 // stays near the tolerance for a good factor. The last `x` is close to the
 // null vector of a singular ring, and no factor solves the ring for it.
-fn refuse_singular(
+fn check_factor(
     diag: &[Vec<f64>],
     n: usize,
     spring: f64,
     tolerance: f64,
     solve: impl Fn(&[f64]) -> Vec<f64>,
-) -> Result<(), SaddleError> {
+) -> Checked {
     let rows = diag.len() * n;
     let accurate = |solution: &[f64], rhs: &[f64]| {
         let residual = euclidean(&cyclic_residual(diag, n, spring, solution, rhs));
@@ -641,7 +597,7 @@ fn refuse_singular(
     };
     let mut x: Vec<f64> = (0..rows).map(|i| 1.0 + (i as f64).sin()).collect();
     let first = solve(&x);
-    let mut good = accurate(&first, &x);
+    let good = accurate(&first, &x);
     for step in 0..5 {
         let mut next = match step {
             0 => first.clone(),
@@ -661,20 +617,13 @@ fn refuse_singular(
         x = next;
         let eigenvalue = euclidean(&cyclic_matvec(diag, n, spring, &x)) / euclidean(&x);
         if eigenvalue <= tolerance {
-            return Err(SaddleError::CyclicRefused {
-                rows,
-                cause: CyclicRefusal::Singular {
-                    eigenvalue,
-                    tolerance,
-                },
-            });
+            return Checked::SingularRing;
         }
     }
-    good &= accurate(&solve(&x), &x);
-    if good {
-        Ok(())
+    if good && accurate(&solve(&x), &x) {
+        Checked::Accurate
     } else {
-        Err(SaddleError::Singular(diag.len() - 1))
+        Checked::Inaccurate
     }
 }
 
@@ -748,30 +697,26 @@ fn assembled_factor(
     }))
 }
 
-fn rotate(diag: &[Vec<f64>], start: usize) -> Vec<Vec<f64>> {
+fn rotate(diag: &[Vec<f64>], start: usize) -> Vec<&[f64]> {
     let p = diag.len();
-    let mut out = Vec::with_capacity(p);
-    for k in 0..p {
-        out.push(diag[(start + k) % p].clone());
-    }
-    out
+    (0..p).map(|k| diag[(start + k) % p].as_slice()).collect()
 }
 
 fn factor_open_logged(
-    diag: &[Vec<f64>],
+    diag: &[&[f64]],
     n: usize,
     spring: f64,
 ) -> Result<(Vec<Vec<f64>>, f64, usize), SaddleError> {
     let mut inv_f = Vec::with_capacity(diag.len());
     let mut log_abs = 0.0;
     let mut n_neg = 0usize;
-    let (inv0, log0, neg0) = inverse_and_inertia(&diag[0], n).map_err(|err| renumber(err, 0))?;
+    let (inv0, log0, neg0) = inverse_and_inertia(diag[0], n).map_err(|err| renumber(err, 0))?;
     log_abs += log0;
     n_neg += neg0;
     inv_f.push(inv0);
     for index in 1..diag.len() {
         let coupled = scale_by_spring_square(&inv_f[index - 1], spring);
-        let fi = sub(&diag[index], &coupled);
+        let fi = sub(diag[index], &coupled);
         if fi.iter().any(|v| !v.is_finite()) {
             return Err(SaddleError::NonFinite("cyclic pivot"));
         }
@@ -785,7 +730,7 @@ fn factor_open_logged(
 }
 
 fn closing_schur(
-    diag: &[Vec<f64>],
+    diag: &[&[f64]],
     inv_f: &[Vec<f64>],
     n: usize,
     spring: f64,
@@ -797,7 +742,7 @@ fn closing_schur(
     add_block(&mut mix, &y0[p_open - 1]);
     add_block(&mut mix, &y_last[0]);
     add_block(&mut mix, &y_last[p_open - 1]);
-    let schur = sub(&diag[p_open], &scale_by_spring_square(&mix, spring));
+    let schur = sub(diag[p_open], &scale_by_spring_square(&mix, spring));
     if schur.iter().any(|v| !v.is_finite()) {
         return Err(SaddleError::NonFinite("cyclic Schur complement"));
     }
@@ -1620,10 +1565,6 @@ mod tests {
         assert_eq!(block[2], want);
     }
 
-    fn strict_config() -> CyclicConfig {
-        CyclicConfig::default().with_dense_fallback(false)
-    }
-
     // The coordinate 0 of every bead is free, so moving it in all beads
     // together costs nothing.
     fn free_ring(n: usize, p: usize) -> (Vec<Vec<f64>>, f64) {
@@ -1646,77 +1587,96 @@ mod tests {
             let dense = dense_cyclic(&diag, n, spring);
             assert_eq!(dense[(0, n)], -2.0 * spring);
             let (log_abs, n_neg) = dense_inertia(&dense);
-            for config in [CyclicConfig::default(), strict_config()] {
-                let got = logdet_cyclic_with(&diag, n, spring, config).expect("logdet");
-                assert!((got.log_abs_det - log_abs).abs() < 1e-12, "n {n}");
-                assert_eq!(got.n_negative, n_neg, "n {n}");
-                let rhs: Vec<f64> = (0..2 * n).map(|i| (i as f64 * 0.7).cos()).collect();
-                let factor = factor_cyclic_with(&diag, n, spring, 0.0, config).expect("factor");
-                let x = factor.solve(&rhs).expect("solve");
-                let back = dense.dot(&ndarray::Array1::from(x));
-                for (got, want) in back.iter().zip(&rhs) {
-                    assert!((got - want).abs() < 1e-12, "{got} vs {want}");
-                }
+            let got = logdet_cyclic_blocks(&diag, n, spring).expect("logdet");
+            assert!((got.log_abs_det - log_abs).abs() < 1e-12, "n {n}");
+            assert_eq!(got.n_negative, n_neg, "n {n}");
+            let rhs: Vec<f64> = (0..2 * n).map(|i| (i as f64 * 0.7).cos()).collect();
+            let factor = factor_cyclic(&diag, n, spring, 0.0).expect("factor");
+            let x = factor.solve(&rhs).expect("solve");
+            let back = dense.dot(&ndarray::Array1::from(x));
+            for (got, want) in back.iter().zip(&rhs) {
+                assert!((got - want).abs() < 1e-12, "{got} vs {want}");
             }
         }
     }
 
     #[test]
-    fn two_free_beads_are_singular() {
-        let (diag, spring) = free_ring(2, 2);
-        let err = logdet_cyclic_blocks(&diag, 2, spring).expect_err("free pair");
+    fn a_free_ring_is_singular_at_every_length() {
+        for (n, p) in [
+            (1, 2),
+            (1, 3),
+            (1, 64),
+            (2, 2),
+            (2, 16),
+            (2, 64),
+            (3, 5),
+            (5, 16),
+        ] {
+            let (diag, spring) = free_ring(n, p);
+            let logdet = logdet_cyclic_blocks(&diag, n, spring).expect_err("logdet");
+            let factor = factor_cyclic(&diag, n, spring, 0.0).expect_err("factor");
+            for err in [logdet, factor] {
+                assert!(
+                    matches!(err, SaddleError::Singular(b) if b < p),
+                    "n {n} p {p}: {err}"
+                );
+            }
+            factor_cyclic(&diag, n, spring, 1e-3).expect("shifted ring");
+        }
+        let all_free = vec![vec![2.0, 0.0, 0.0, 2.0]; 6];
+        let err = logdet_cyclic_blocks(&all_free, 2, 1.0).expect_err("two modes");
         assert!(matches!(err, SaddleError::Singular(_)), "{err}");
     }
 
-    #[test]
-    fn a_singular_ring_is_refused_with_its_cause() {
-        for (n, p) in [(1, 2), (1, 3), (1, 64), (2, 2), (2, 32), (3, 5), (5, 16)] {
-            let (diag, spring) = free_ring(n, p);
-            let factor = factor_cyclic_with(&diag, n, spring, 0.0, strict_config());
-            let logdet = logdet_cyclic_with(&diag, n, spring, strict_config());
-            for err in [factor.expect_err("factor"), logdet.expect_err("logdet")] {
-                let SaddleError::CyclicRefused { rows, cause } = err else {
-                    panic!("n {n} p {p}: {err}");
-                };
-                assert_eq!(rows, n * p);
-                let CyclicRefusal::Singular {
-                    eigenvalue,
-                    tolerance,
-                } = cause
-                else {
-                    panic!("n {n} p {p}: {cause}");
-                };
-                assert!(eigenvalue <= tolerance);
-            }
-            factor_cyclic_with(&diag, n, spring, 1e-3, strict_config()).expect("shifted ring");
-        }
-        let all_free = vec![vec![2.0, 0.0, 0.0, 2.0]; 6];
-        let err = logdet_cyclic_with(&all_free, 2, 1.0, strict_config()).expect_err("two modes");
-        assert!(err.to_string().contains("it is singular"), "{err}");
-    }
-
-    #[test]
-    fn a_regular_ring_without_a_block_factor_is_refused_as_such() {
-        // Every complement of two beads is zero, the eigenvalues are 2, 2, -1.
-        let diag = vec![vec![1.0]; 3];
-        factor_cyclic(&diag, 1, 1.0, 0.0).expect("the dense matrix factors");
-        let err = factor_cyclic_with(&diag, 1, 1.0, 0.0, strict_config()).expect_err("refused");
-        assert!(
-            matches!(
-                err,
-                SaddleError::CyclicRefused {
-                    rows: 3,
-                    cause: CyclicRefusal::NoBlockFactor
+    // One flat direction turned out of the axes, beside bound directions that
+    // are soft on the scale of the spring. No complement gets small enough for
+    // its own tolerance.
+    fn soft_free_ring(n: usize, p: usize, soft: f64) -> (Vec<Vec<f64>>, f64) {
+        let spring = 1.3;
+        let mut flat: Vec<f64> = (0..n).map(|i| 1.0 + (1.7 * i as f64).sin()).collect();
+        let norm = euclidean(&flat);
+        flat.iter_mut().for_each(|value| *value /= norm);
+        let project = |i: usize, k: usize| f64::from(i == k) - flat[i] * flat[k];
+        let blocks = (0..p)
+            .map(|bead| {
+                let curvature = |k: usize| soft * (1.5 + ((bead * n + k) as f64).sin());
+                let mut block = vec![0.0; n * n];
+                for i in 0..n {
+                    for j in 0..n {
+                        block[i * n + j] = (0..n)
+                            .map(|k| project(i, k) * curvature(k) * project(k, j))
+                            .sum();
+                    }
+                    block[i * n + i] += 2.0 * spring;
                 }
-            ),
-            "{err}"
-        );
+                block
+            })
+            .collect();
+        (blocks, spring)
     }
 
     #[test]
-    fn a_spoiled_order_gives_way_to_the_next() {
+    fn no_starting_bead_accepts_a_soft_free_ring() {
+        for (n, p) in [(2, 32), (12, 8), (12, 16), (30, 5)] {
+            for soft in [1e-4, 0.05, 1.0] {
+                let (diag, spring) = soft_free_ring(n, p, soft);
+                let err = logdet_cyclic_blocks(&diag, n, spring).expect_err("singular");
+                assert!(matches!(err, SaddleError::Singular(_)), "{n} {p}: {err}");
+                for start in 0..p {
+                    let one = factor_rotation(&diag, n, spring, start);
+                    assert!(
+                        !matches!(one, Ok(Rotation::Factor(_))),
+                        "n {n} p {p} soft {soft} start {start}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_nearly_zero_complement_does_not_cost_digits() {
         // The first complement after bead 0 is about 1e-14. It passes its own
-        // tolerance and leaves a factor with two digits.
+        // tolerance, and that order keeps two digits of the logarithm.
         let diag = vec![
             vec![1.0 + 1e-14],
             vec![1.0],
@@ -1724,22 +1684,29 @@ mod tests {
             vec![1.5],
             vec![0.7],
         ];
-        let (log_abs, n_neg) = dense_inertia(&dense_cyclic(&diag, 1, 1.0));
-        let got = logdet_cyclic_with(&diag, 1, 1.0, strict_config()).expect("logdet");
-        assert!((got.log_abs_det - log_abs).abs() < 1e-10);
-        assert_eq!(got.n_negative, n_neg);
+        let got = logdet_cyclic_blocks(&diag, 1, 1.0).expect("logdet");
+        assert!((got.log_abs_det - 1.05_f64.ln()).abs() < 1e-12, "{got:?}");
+        assert_eq!(got.n_negative, 1);
+        let rhs = [0.3, -0.7, 0.1, 0.9, -0.4];
+        let factor = factor_cyclic(&diag, 1, 1.0, 0.0).expect("factor");
+        let x = factor.solve(&rhs).expect("solve");
+        let back = dense_cyclic(&diag, 1, 1.0).dot(&ndarray::Array1::from(x));
+        for (got, want) in back.iter().zip(&rhs) {
+            assert!((got - want).abs() < 1e-13, "{got} vs {want}");
+        }
     }
 
     #[test]
-    fn regular_rings_do_not_depend_on_the_fallback() {
-        for (n, p) in [(1, 3), (2, 7), (3, 4), (4, 12)] {
-            let (mut diag, spring) = sample_blocks(n, p);
-            diag[1][0] = -1.5;
-            assert_eq!(
-                logdet_cyclic_with(&diag, n, spring, strict_config()).expect("strict"),
-                logdet_cyclic_blocks(&diag, n, spring).expect("default"),
-            );
-        }
+    fn a_large_ring_without_a_block_factor_is_refused_before_the_dense_matrix() {
+        // Every order meets a zero complement. The eigenvalues are
+        // `1 - 2 cos(2 pi k / beads)`, none of them zero for an odd ring.
+        let ring = |beads: usize| logdet_cyclic_blocks(&vec![vec![1.0]; beads], 1, 1.0);
+        let (log_abs, n_neg) = dense_inertia(&dense_cyclic(&vec![vec![1.0]; 99], 1, 1.0));
+        let got = ring(99).expect("the dense matrix answers");
+        assert!((got.log_abs_det - log_abs).abs() < 1e-12);
+        assert_eq!(got.n_negative, n_neg);
+        let err = ring(DENSE_ROWS_MAX + 1).expect_err("no dense matrix");
+        assert!(matches!(err, SaddleError::Solver(_)), "{err}");
     }
 
     #[test]

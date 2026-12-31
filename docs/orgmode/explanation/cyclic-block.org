@@ -23,45 +23,47 @@ That rotation is the preferred one.
 A complement with an eigenvalue inside the relative zero tolerance fails that rotation.
 The failure does not, by itself, make the ring singular.
 The next rotation, starting one bead later, is tried, and so on around the ring.
-The first rotation whose complements all lie outside the tolerance is the factor.
-It stores the open-chain inverses and the inverse of the closing Schur complement.
+A rotation without such a complement is not yet a factor.
+Every rotation is checked against the whole ring before it counts, as the next section describes.
+The first rotation that passes stores the open-chain inverses and the inverse of the closing Schur complement.
 
 The spring-squared term in each complement is applied as two scalings by =spring=.
 Forming =spring * spring= overflows for a large finite spring, and scaling twice keeps a well-conditioned complement finite.
 
-When every rotation meets a zero complement, the ring is assembled into one dense matrix of =beads * n= rows and factored from its spectrum.
+* Check against the whole ring
+The complements alone do not decide whether a ring is singular.
+Each one is compared with its own size, and its rounding grows with the number of beads.
+The ring of a free particle is singular, yet its last complement can lie outside its own tolerance.
+A nearly zero complement inside the chain can pass its own tolerance too, and then costs the factor most of its digits.
+Trying more rotations adds chances for both.
+
+The solves of a rotation therefore propose a vector \(x\).
+The smallest \(\lvert\lambda\rvert\) of a symmetric matrix is at most \(\lVert M x \rVert / \lVert x \rVert\).
+When that bound is inside the relative zero tolerance of the whole ring, the ring is singular and no further rotation is tried.
+The bound does not rest on the accuracy of the factor, so an inexact factor cannot make a regular ring look singular.
+A rotation whose solves leave a residual far above that tolerance is not used, and the next one is tried.
+
+* Dense matrix
+Some regular rings have no usable rotation.
+Three beads of one coordinate, with every diagonal entry and the spring equal to 1, have the eigenvalues 2, 2, and -1, and every rotation meets a zero complement.
+Such a ring is assembled into one dense matrix of =beads * n= rows and factored from its spectrum.
 If that spectrum has full rank, the assembled inverse replaces the block Thomas factors.
 The log absolute determinant and the negative count then come from the assembled eigenvalues.
-The dense matrix has =(beads * n)^2= entries, which is about 19 GB for 64 beads of 762 coordinates.
 
-* Refusal in place of the dense matrix
-=CyclicConfig::dense_fallback= is on by default.
-With it off, =factor_cyclic_with= and =logdet_cyclic_with= never form the dense matrix.
-They return =SaddleError::CyclicRefused= with the number of rows and one of two causes.
-
-=CyclicRefusal::Singular= means that the ring is singular.
-The solves of the block factor propose a vector \(x\), and the smallest \(\lvert\lambda\rvert\) of a symmetric matrix is at most \(\lVert M x \rVert / \lVert x \rVert\).
-The ring is refused when that bound is inside the relative zero tolerance of the whole ring.
-The bound does not rest on the accuracy of the factor, so an inexact factor cannot make a regular ring look singular.
-The scale of this tolerance is the largest row norm of the blocks or the absolute spring, whichever is larger.
-
-=CyclicRefusal::NoBlockFactor= means that no bead order gave a usable factor and that no vector showed a singular ring.
-An order is not usable when it meets a zero or non-finite complement, or when its solves leave a residual far above that tolerance.
-Such a ring can be regular: three beads of one coordinate, with every diagonal entry and the spring equal to 1, have the eigenvalues 2, 2, and -1.
-
-Both settings give the same result for a regular ring whose first order is accurate.
-They can differ in two cases, because the default tests each complement only against its own size.
-The rounding of a complement grows with the number of beads, so the default can accept a singular ring and return the logarithm of a rounding error.
-A nearly zero complement inside the chain can cost the default most of its digits, where the other setting takes the next order.
+The dense matrix has =(beads * n)^2= entries, which would be about 19 GB for 64 beads of 762 coordinates.
+It is formed only up to =DENSE_ROWS_MAX= rows, which is 8192, or 0.5 GB for the matrix alone.
+A larger ring without a usable rotation is =SaddleError::Solver=.
 
 * Singular criterion
-With the dense matrix allowed, =SaddleError::Singular= is returned only when an assembled eigenvalue lies inside the relative zero tolerance.
-The tolerance is =relative_zero_tolerance(scale, n)=, with =scale= the largest absolute eigenvalue and =n= the number of rows.
+=SaddleError::Singular= means that the ring has an eigenvalue inside the relative zero tolerance of the whole ring.
+The tolerance is =relative_zero_tolerance(scale, rows)=, with =rows= equal to =beads * n=.
+In the check of a rotation, =scale= is the largest row norm of the blocks or the absolute spring, whichever is larger.
+In the dense matrix, =scale= is the largest absolute eigenvalue.
 An eigenvalue is inside the tolerance when its absolute value is less than or equal to that product.
-A zero complement of one rotation is not this error when another rotation, or the assembled spectrum, has full rank.
+A shift =tau= that has to lift a zero eigenvalue must be larger than this tolerance.
 
-The index on the error is the preferred rotation's complement.
-It is the index, in that rotation's bead order, of the first complement whose eigenvalue fell inside the tolerance.
+The index on the error is the caller bead of the first complement that failed on the preferred rotation.
+When no complement failed there, it is the closing bead of the rotation that showed the singular ring.
 It is not an index into the assembled spectrum.
 A pivot inside the tolerance is not replaced by a finite value, because that substitution would change every later Schur complement.
 
