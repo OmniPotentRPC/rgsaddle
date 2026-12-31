@@ -2171,7 +2171,7 @@ fn lanczos_start(n: usize) -> Array1<f64> {
     }
     for i in 0..n {
         let t = (i as f64) * 0.618_033_988_749_894_9 + 0.125;
-        v[i] = t.sin();
+        v[i] = rgsafemath_core::sin_certified(t);
     }
     let scale = fixed_dot(v.view(), v.view()).sqrt();
     if scale > 0.0 {
