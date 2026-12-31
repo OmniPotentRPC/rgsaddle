@@ -474,7 +474,7 @@ fn assembled_factor(
         }
         inv_lam[col] = 1.0 / lam;
     }
-    let log_abs = log_abs.sum();
+    let log_abs = log_abs.finalize();
     if !log_abs.is_finite() {
         return Err(SaddleError::NonFinite("cyclic logdet"));
     }
@@ -572,7 +572,7 @@ fn inverse_and_inertia(block: &[f64], n: usize) -> Result<(Vec<f64>, f64, usize)
         }
         inv_lam[col] = 1.0 / lam;
     }
-    let log_abs = log_abs.sum();
+    let log_abs = log_abs.finalize();
     let inv = gemm_symmetric_inverse(&vectors, &inv_lam)?;
     Ok((inv, log_abs, n_neg))
 }
