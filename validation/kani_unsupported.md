@@ -40,7 +40,8 @@ in `open_band`. That session reaches thread locals with a destructor in
 `minimage` 0.4 and `linkcell` 0.10, and the standard library reaches
 `catch_unwind` for them. A thread local without a destructor compiles.
 Under `cfg(kani)` `open_band` panics, so a proof that succeeds also
-shows that no null or short input reaches it. Every other harness calls the real function with no stub.
+shows that no null or short input reaches it. A harness other than
+these two and `indexk_step_at_null_and_short` calls the real function.
 
 `model-checking/kani-github-action` defaults to `cargo-kani` with no
 arguments. That command enables `faer` and compiles `pulp` before this
