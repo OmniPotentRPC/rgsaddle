@@ -546,7 +546,7 @@ struct BatchedPointCSurface(CSurface);
 
 impl PointSurface for BatchedPointCSurface {
     fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
-        self.0.eval(x)
+        crate::minmode::PointSurface::eval(&self.0, x)
     }
 
     fn eval_batch(&self, points: ArrayView2<f64>) -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
