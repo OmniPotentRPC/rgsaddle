@@ -22,8 +22,8 @@ The prove step is the only `cargo kani` invocation. It passes
 stays off, so `pulp` is not compiled. `pulp` contains global assembly,
 which Kani 0.68 rejects. Its only path into this crate is faer
 (`faer`, `faer-traits`, `gemm-common`, and `qd`; `cargo tree -i pulp`
-on a default build). With the feature off every dense spectrum comes
-from Jacobi rotations, at any order. The sella harnesses do not enable a
+on a default build). With the feature off no dense spectrum comes
+from faer, at any order. The sella harnesses do not enable a
 feature or a dependency the other shards lack.
 
 `rgsaddle_indexk_step_at` is the first stub. Its null checks stay in

@@ -72,22 +72,22 @@ fn walk(symmetrized: Option<bool>) -> (Vec<usize>, Array1<f64>) {
 }
 
 /// Bits of the four-step walk with the default config and the atom
-/// ceiling off, recorded with rgmin 2.2. The rounding of its reductions
-/// and of its small eigensolver is part of them. A new recording keeps
+/// ceiling off, recorded with rgmin 2.4. The rounding of its reductions
+/// and of `exact_eigh` is part of them. A new recording keeps
 /// the evaluation counts `[8, 2, 2, 2]`.
 const DEFAULT_BITS: [u64; 12] = [
-    0xbfff7a56b3b930dc,
-    0xbfec29aa047b9371,
-    0xbfa8f3f517a51228,
-    0x3fecdce5b34f0b46,
-    0x3fe15c67823c9dd4,
-    0x3fa1bca4339c2dd2,
-    0x3fe709b76c7b61a2,
-    0x3fd43e6e43dc47d4,
-    0x3fbdb120d09b1116,
-    0x3fe0d09fa3d0eaa7,
-    0x3fc87abcdd6c3cb4,
-    0x3fadc094618b141e,
+    0xbfff7a56b3b930d2,
+    0xbfec29aa047b9372,
+    0xbfa8f3f517a51154,
+    0x3fecdce5b34f0b32,
+    0x3fe15c67823c9dde,
+    0x3fa1bca4339c2db0,
+    0x3fe709b76c7b619d,
+    0x3fd43e6e43dc47bb,
+    0x3fbdb120d09b114b,
+    0x3fe0d09fa3d0eaa9,
+    0x3fc87abcdd6c3cc3,
+    0x3fadc094618b1300,
 ];
 
 #[test]

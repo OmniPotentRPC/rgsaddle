@@ -40,7 +40,7 @@ use crate::mass_metric::MassMetric;
 
 use std::cell::RefCell;
 
-use crate::eigensolve::{DENSE_JACOBI_LIMIT, faer_eigh};
+use crate::eigensolve::{SAME_DIGITS_LIMIT, faer_eigh};
 use crate::error::SaddleError;
 use crate::kappa::Complement;
 use crate::minmode::PointSurface;
@@ -643,14 +643,14 @@ impl IrcSession {
     }
 
     /// One eigendecomposition of the mass-weighted quasi-Newton model,
-    /// shared by every test of an inner trial. Above `DENSE_JACOBI_LIMIT`
+    /// shared by every test of an inner trial. Above `SAME_DIGITS_LIMIT`
     /// it is faer's, as for [`crate::eigensolve::exact_eigh`], since
     /// cyclic Jacobi there costs far more than a surface call. A build
     /// without the `faer` feature keeps rgmin's Jacobi at every size, so a
     /// large session runs slowly there instead of panicking.
     fn model_spectrum(&self) -> Result<ModelSpectrum, SaddleError> {
         let b = self.hess.hessian();
-        let (evals, evecs) = if cfg!(feature = "faer") && b.nrows() > DENSE_JACOBI_LIMIT {
+        let (evals, evecs) = if cfg!(feature = "faer") && b.nrows() > SAME_DIGITS_LIMIT {
             faer_eigh(b)?
         } else {
             self.hess.eigh()
@@ -2105,7 +2105,7 @@ mod tests {
 
     #[test]
     fn model_spectrum_above_the_jacobi_limit_matches_rgmin() {
-        let n = DENSE_JACOBI_LIMIT + 22;
+        let n = SAME_DIGITS_LIMIT + 22;
         let mut mode = Array1::zeros(n);
         mode[0] = 1.0;
         let mut irc = IrcSession::new_euclidean(
