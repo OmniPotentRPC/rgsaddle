@@ -31,6 +31,7 @@ endif
 if not meson.is_subproject()
     install_headers('include/rgsaddle.h')
     install_headers(
+        'include/rgsaddle/dlpack.h',
         'include/rgsaddle/session.hpp',
         'include/rgsaddle/stencil.hpp',
         subdir: 'rgsaddle',
