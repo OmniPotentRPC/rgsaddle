@@ -1,1 +1,0 @@
-The crate now pins `rgsafemath-core` 0.25 and routes production elementary math through its certified kernels. Clippy enforces the disallowed-methods guard, and `block_cyclic` finalizes the `ReproAcc` log-modulus accumulator.
