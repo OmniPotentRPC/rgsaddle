@@ -195,6 +195,10 @@ def version_line(argv: list[str]) -> str:
     return lines[0] if lines else f"{shlex.join(argv)} produced no version"
 
 
+def disk_left() -> str:
+    return f"disk space left: {shutil.disk_usage(ROOT).free / 1e9:.1f} GB"
+
+
 def pixi_leg(plan: dict[str, object]) -> LegResult:
     commands = plan["legs"]["pixi"]["commands"]
     results = execute_commands(commands)
@@ -212,6 +216,7 @@ def pixi_leg(plan: dict[str, object]) -> LegResult:
         f"Python version: {version_line(['pixi', 'run', '--locked', '-e', 'python', 'python', '--version'])}",
         "module list: not used by the pixi leg",
         "test summary: " + ("; ".join(summaries) if summaries else "none found"),
+        disk_left(),
     ]
     return LegResult(
         name="pixi",
@@ -384,6 +389,7 @@ def eessi_leg(plan: dict[str, object]) -> LegResult:
             "toolchain versions: " + "; ".join(tool_versions),
             f"module list: {module_list or 'empty'}",
             "test summary: " + ("; ".join(summaries) if summaries else "none found"),
+            disk_left(),
         ],
     )
 
