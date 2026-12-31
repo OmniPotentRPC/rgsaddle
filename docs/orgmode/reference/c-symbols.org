@@ -257,6 +257,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_minmode_set_hvp=. Purpose: Register an optional analytic Hessian vector product on a minimum mode session, ABI minor 81. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_set_hvp=. Purpose: Register an optional analytic Cartesian Hessian vector product on a Sella saddle session, ABI minor 86. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_saddle_index_with_modes=. Purpose: Certify one point with optional Ritz mode vectors and an optional analytic Cartesian Hessian vector product, ABI minor 86. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_saddle_index_with_modes_batched=. Purpose: Certify one point with optional Ritz mode vectors using batched surface requests (n_images >= 1, image == -1) and/or a batched analytic Hessian vector product callback, ABI minor 88. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_dlpack_device_is_host_accessible=. Purpose: Return 1 when device is directly host-accessible (kDLCPU, kDLCUDAHost, kDLCUDAManaged, kDLROCMHost) and 0 otherwise, ABI minor 87. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_dlpack_validate_f64_tensor=. Purpose: Validate that tensor describes a contiguous float64 DLPack tensor of expected_len elements, ABI minor 87. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_step_dlpack=. Purpose: Take one Sella saddle step using reusable caller-owned DLPack device buffers, ABI minor 87. Parameters: the declaration. Units: the caller's.
@@ -371,6 +372,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_descriptor_surface_fn=. Purpose: Surface callback for Riemannian descriptor-space NEB.
 - =rgsaddle_band_hvp_fn=. Purpose: Analytic Cartesian Hessian action for one band image, ABI minor 81.
 - =rgsaddle_minmode_hvp_fn=. Purpose: Analytic Cartesian Hessian action for one minimum mode point, ABI minor 81.
+- =rgsaddle_minmode_hvp_batch_fn=. Purpose: Batched analytic Cartesian Hessian actions for one point, ABI minor 88.
 - =rgsaddle_dlpack_copy_fn=. Purpose: Stream-ordered transfer callback between two contiguous float64 DLPack tensors of equal element count, ABI minor 87.
 - =rgsaddle_dlpack_surface_fn=. Purpose: Single-geometry DLPack surface evaluation callback, ABI minor 87.
 - =rgsaddle_dlpack_hvp_fn=. Purpose: Single-geometry DLPack analytic Hessian-vector product callback, ABI minor 87.

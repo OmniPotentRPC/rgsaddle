@@ -74,6 +74,55 @@ pub trait PointSurface: Sync {
         Ok(None)
     }
 
+    /// Optional analytic Cartesian Hessian actions for a batch of directions,
+    /// one direction per row of `directions` (`n_dirs x n_dof`).
+    ///
+    /// Returns `Ok(None)` when the surface supplies no analytic Hessian action,
+    /// selecting batched gradient finite differences through [`Self::eval_batch`].
+    /// The default implementation delegates row-by-row to [`Self::hessian_vector`].
+    fn hessian_vectors_batch(
+        &self,
+        x: ArrayView1<f64>,
+        directions: ArrayView2<f64>,
+    ) -> Result<Option<Array2<f64>>, SaddleError> {
+        let n_dirs = directions.nrows();
+        let n_dof = x.len();
+        if directions.ncols() != n_dof {
+            return Err(SaddleError::Shape(
+                "Hessian-vector batch direction width must match position".into(),
+            ));
+        }
+        if n_dirs == 0 {
+            return Ok(None);
+        }
+        let Some(first) = self.hessian_vector(x, directions.row(0))? else {
+            return Ok(None);
+        };
+        if first.len() != n_dof {
+            return Err(SaddleError::Shape(format!(
+                "surface Hessian action has {} entries for {n_dof} coordinates",
+                first.len()
+            )));
+        }
+        let mut out = Array2::zeros((n_dirs, n_dof));
+        out.row_mut(0).assign(&first);
+        for row in 1..n_dirs {
+            let Some(hv) = self.hessian_vector(x, directions.row(row))? else {
+                return Err(SaddleError::Solver(
+                    "surface stopped supplying analytic Hessian products mid-batch".into(),
+                ));
+            };
+            if hv.len() != n_dof {
+                return Err(SaddleError::Shape(format!(
+                    "surface Hessian action has {} entries for {n_dof} coordinates",
+                    hv.len()
+                )));
+            }
+            out.row_mut(row).assign(&hv);
+        }
+        Ok(Some(out))
+    }
+
     /// Rigid or constrained Cartesian directions, one direction per row.
     /// Molecular callers supply translations and rotations; fixed substrates
     /// supply only their actual symmetries. These are evaluated at the query.

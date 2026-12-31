@@ -541,3 +541,274 @@ pub unsafe extern "C" fn rgsaddle_saddle_index_with_modes(
         Err(e) => status_of(&e),
     }
 }
+
+struct BatchedPointCSurface(CSurface);
+
+impl PointSurface for BatchedPointCSurface {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        self.0.eval(x)
+    }
+
+    fn eval_batch(&self, points: ArrayView2<f64>) -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
+        self.0.eval_point_batch(points)
+    }
+}
+
+fn call_hvp_batch(
+    hvp: RgsaddleMinmodeHvpBatchFn,
+    user: *mut c_void,
+    x: ArrayView1<f64>,
+    directions: ArrayView2<f64>,
+) -> Result<Option<Array2<f64>>, SaddleError> {
+    let n_dirs = directions.nrows();
+    let dof = x.len();
+    if directions.ncols() != dof {
+        return Err(SaddleError::Shape(
+            "saddle index batched Hessian product width was refused".into(),
+        ));
+    }
+    if n_dirs == 0 {
+        return Ok(None);
+    }
+    let pos = x.to_vec();
+    let mut dirs = Vec::with_capacity(n_dirs * dof);
+    for row in directions.rows() {
+        dirs.extend(row.iter().copied());
+    }
+    let mut actions = vec![f64::NAN; n_dirs * dof];
+    let rc = hvp(
+        user,
+        n_dirs as i64,
+        dof as i64,
+        pos.as_ptr(),
+        dirs.as_ptr(),
+        actions.as_mut_ptr(),
+    );
+    callback_status(rc, "saddle index batched Hessian product")?;
+    finite_action(&actions, "saddle index batched Hessian product")?;
+    Array2::from_shape_vec((n_dirs, dof), actions)
+        .map(Some)
+        .map_err(|_| SaddleError::Shape("saddle index batched Hessian product shape".into()))
+}
+
+struct PointHvpBatch<'a, S: ?Sized> {
+    inner: &'a S,
+    hvp_batch: RgsaddleMinmodeHvpBatchFn,
+    user: *mut c_void,
+}
+
+// SAFETY: the host owns the thread safety of its user pointer and callback.
+// Certification invokes the callback only on the thread that entered the call.
+unsafe impl<S: ?Sized + Sync> Sync for PointHvpBatch<'_, S> {}
+unsafe impl<S: ?Sized + Sync> Send for PointHvpBatch<'_, S> {}
+
+impl<S: PointSurface + ?Sized> PointSurface for PointHvpBatch<'_, S> {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        self.inner.eval(x)
+    }
+
+    fn eval_batch(&self, points: ArrayView2<f64>) -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
+        self.inner.eval_batch(points)
+    }
+
+    fn excluded_modes(&self, x: ArrayView1<f64>) -> Result<Array2<f64>, SaddleError> {
+        self.inner.excluded_modes(x)
+    }
+
+    fn hessian_vector(
+        &self,
+        x: ArrayView1<f64>,
+        v: ArrayView1<f64>,
+    ) -> Result<Option<Array1<f64>>, SaddleError> {
+        let mut mat = Array2::zeros((1, v.len()));
+        mat.row_mut(0).assign(&v);
+        Ok(call_hvp_batch(self.hvp_batch, self.user, x, mat.view())?.map(|m| m.row(0).to_owned()))
+    }
+
+    fn hessian_vectors_batch(
+        &self,
+        x: ArrayView1<f64>,
+        directions: ArrayView2<f64>,
+    ) -> Result<Option<Array2<f64>>, SaddleError> {
+        call_hvp_batch(self.hvp_batch, self.user, x, directions)
+    }
+}
+
+struct HvpBatchOnlySurface {
+    hvp_batch: RgsaddleMinmodeHvpBatchFn,
+    user: *mut c_void,
+}
+
+// SAFETY: the host owns the thread safety of its user pointer and callback.
+// Certification invokes the callback only on the thread that entered the call.
+unsafe impl Sync for HvpBatchOnlySurface {}
+unsafe impl Send for HvpBatchOnlySurface {}
+
+impl PointSurface for HvpBatchOnlySurface {
+    fn eval(&self, _x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        Err(SaddleError::Invalid(
+            "surface callback is required when gradient or finite-difference actions are needed"
+                .into(),
+        ))
+    }
+
+    fn hessian_vector(
+        &self,
+        x: ArrayView1<f64>,
+        v: ArrayView1<f64>,
+    ) -> Result<Option<Array1<f64>>, SaddleError> {
+        let mut mat = Array2::zeros((1, v.len()));
+        mat.row_mut(0).assign(&v);
+        Ok(call_hvp_batch(self.hvp_batch, self.user, x, mat.view())?.map(|m| m.row(0).to_owned()))
+    }
+
+    fn hessian_vectors_batch(
+        &self,
+        x: ArrayView1<f64>,
+        directions: ArrayView2<f64>,
+    ) -> Result<Option<Array2<f64>>, SaddleError> {
+        call_hvp_batch(self.hvp_batch, self.user, x, directions)
+    }
+}
+
+/// Certify one point with optional Ritz mode vectors using batched surface
+/// requests (`n_images >= 1`, `image == -1`) and/or a batched analytic
+/// Hessian-vector product callback (ABI minor 88).
+///
+/// # Safety
+/// `position` and, when non-null, `gradient` and `mode` address `3 * n_atoms`
+/// doubles; `fixed` addresses `n_atoms` bytes when non-null; `check` is null
+/// or a live config; `out` is null or writable; `curvatures` addresses
+/// `capacity` doubles when `capacity` is positive; `modes` addresses
+/// `mode_capacity * 3 * n_atoms` doubles when `mode_capacity` is positive.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn rgsaddle_saddle_index_with_modes_batched(
+    check: *const RgsaddleSaddleCheck,
+    n_atoms: i64,
+    position: *const f64,
+    gradient: *const f64,
+    mode: *const f64,
+    fixed: *const u8,
+    surface: Option<RgsaddleSurfaceFn>,
+    user: *mut c_void,
+    hvp_batch: Option<RgsaddleMinmodeHvpBatchFn>,
+    hvp_user: *mut c_void,
+    out: *mut RgsaddleSaddleIndex,
+    curvatures: *mut f64,
+    capacity: i64,
+    modes: *mut f64,
+    mode_capacity: i64,
+) -> i32 {
+    if out.is_null() {
+        return RGSADDLE_NULL_REPORT;
+    }
+    if capacity < 0
+        || (capacity > 0 && curvatures.is_null())
+        || mode_capacity < 0
+        || (mode_capacity > 0 && modes.is_null())
+    {
+        return RGSADDLE_SHAPE;
+    }
+    if position.is_null() || n_atoms < 1 {
+        return RGSADDLE_SHAPE;
+    }
+    if surface.is_none() && (hvp_batch.is_none() || gradient.is_null()) {
+        return RGSADDLE_NULL_SURFACE;
+    }
+    let check = match unsafe { optional_check(check) } {
+        Ok(check) => check.unwrap_or_default(),
+        Err(rc) => return rc,
+    };
+    let Some(dof) = super::f64_len(&[3, n_atoms]) else {
+        return RGSADDLE_SHAPE;
+    };
+    let read = |p: *const f64| {
+        (!p.is_null()).then(|| Array1::from(unsafe { slice::from_raw_parts(p, dof) }.to_vec()))
+    };
+    let Some(x) = read(position) else {
+        return RGSADDLE_SHAPE;
+    };
+    let g = read(gradient);
+    let m = read(mode);
+    let mask = if fixed.is_null() {
+        Vec::new()
+    } else {
+        match unsafe { fixed_mask(fixed, n_atoms) } {
+            Some(mask) => mask,
+            None => return RGSADDLE_INVALID_PARAMETER,
+        }
+    };
+    let cert = match (surface, hvp_batch) {
+        (Some(f), Some(h)) => {
+            let cs = BatchedPointCSurface(CSurface::point(f, user, n_atoms));
+            let wrapped = PointHvpBatch {
+                inner: &cs,
+                hvp_batch: h,
+                user: hvp_user,
+            };
+            saddle_index_certificate(
+                &check,
+                &wrapped,
+                x.view(),
+                g.as_ref().map(|g| g.view()),
+                m.as_ref().map(|m| m.view()),
+                &mask,
+            )
+        }
+        (Some(f), None) => {
+            let cs = BatchedPointCSurface(CSurface::point(f, user, n_atoms));
+            saddle_index_certificate(
+                &check,
+                &cs,
+                x.view(),
+                g.as_ref().map(|g| g.view()),
+                m.as_ref().map(|m| m.view()),
+                &mask,
+            )
+        }
+        (None, Some(h)) => {
+            let wrapped = HvpBatchOnlySurface {
+                hvp_batch: h,
+                user: hvp_user,
+            };
+            saddle_index_certificate(
+                &check,
+                &wrapped,
+                x.view(),
+                g.as_ref().map(|g| g.view()),
+                m.as_ref().map(|m| m.view()),
+                &mask,
+            )
+        }
+        (None, None) => return RGSADDLE_NULL_SURFACE,
+    };
+    match cert {
+        Ok(cert) => {
+            let rc = unsafe {
+                write_index(
+                    Some(&cert.index),
+                    cert.index.evaluations,
+                    0,
+                    out,
+                    curvatures,
+                    capacity,
+                )
+            };
+            if rc != RGSADDLE_OK {
+                return rc;
+            }
+            if mode_capacity > 0 {
+                let take = usize::try_from(mode_capacity)
+                    .unwrap_or(usize::MAX)
+                    .min(cert.vectors.len());
+                for (row, vec) in cert.vectors.iter().take(take).enumerate() {
+                    let dst = unsafe { modes.add(row * dof) };
+                    unsafe { write_doubles(dst, dof, vec.iter().copied()) };
+                }
+            }
+            RGSADDLE_OK
+        }
+        Err(e) => status_of(&e),
+    }
+}

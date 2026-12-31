@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 _Static_assert(RGSADDLE_ABI_MAJOR == 2u, "main ABI major");
-#define RGSADDLE_EXPECTED_ABI_MINOR 87u
+#define RGSADDLE_EXPECTED_ABI_MINOR 88u
 _Static_assert(RGSADDLE_ABI_MINOR == RGSADDLE_EXPECTED_ABI_MINOR, "ABI minor");
 _Static_assert(RGSADDLE_BAND_NO_MIN_MODE == (1ull << 3), "band flag bit 3");
 _Static_assert(RGSADDLE_BAND_SPLINE_REPARAM == (1ull << 4), "band flag bit 4");
@@ -1230,5 +1230,16 @@ typedef rgsaddle_status_t (*abi87_signature_rgsaddle_minmode_mode_dlpack)(
 _Static_assert(_Generic(&rgsaddle_minmode_mode_dlpack,
                         abi87_signature_rgsaddle_minmode_mode_dlpack: 1, default: 0),
                "rgsaddle_minmode_mode_dlpack signature");
+
+typedef rgsaddle_status_t (*abi88_signature_rgsaddle_saddle_index_with_modes_batched)(
+    const rgsaddle_saddle_check_t *, int64_t, const double *, const double *,
+    const double *, const uint8_t *, rgsaddle_surface_fn, void *,
+    rgsaddle_minmode_hvp_batch_fn, void *, rgsaddle_saddle_index_t *, double *,
+    int64_t, double *, int64_t);
+_Static_assert(
+    _Generic(&rgsaddle_saddle_index_with_modes_batched,
+             abi88_signature_rgsaddle_saddle_index_with_modes_batched: 1,
+             default: 0),
+    "rgsaddle_saddle_index_with_modes_batched signature");
 
 #endif
