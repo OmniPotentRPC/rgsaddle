@@ -1,6 +1,6 @@
 project(
     'rgsaddle',
-    version: '3.8.0',
+    version: '3.9.0',
     license: 'MIT',
     meson_version: '>=0.63.0',
 )
@@ -31,6 +31,7 @@ endif
 if not meson.is_subproject()
     install_headers('include/rgsaddle.h')
     install_headers(
+        'include/rgsaddle/dlpack.h',
         'include/rgsaddle/session.hpp',
         'include/rgsaddle/stencil.hpp',
         subdir: 'rgsaddle',

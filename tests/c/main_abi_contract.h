@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 _Static_assert(RGSADDLE_ABI_MAJOR == 2u, "main ABI major");
-#define RGSADDLE_EXPECTED_ABI_MINOR 86u
+#define RGSADDLE_EXPECTED_ABI_MINOR 87u
 _Static_assert(RGSADDLE_ABI_MINOR == RGSADDLE_EXPECTED_ABI_MINOR, "ABI minor");
 _Static_assert(RGSADDLE_BAND_NO_MIN_MODE == (1ull << 3), "band flag bit 3");
 _Static_assert(RGSADDLE_BAND_SPLINE_REPARAM == (1ull << 4), "band flag bit 4");
@@ -1131,5 +1131,104 @@ typedef rgsaddle_status_t (*abi86_signature_rgsaddle_saddle_index_with_modes)(
 _Static_assert(_Generic(&rgsaddle_saddle_index_with_modes,
                         abi86_signature_rgsaddle_saddle_index_with_modes: 1, default: 0),
                "rgsaddle_saddle_index_with_modes signature");
+
+_Static_assert(sizeof(rgsaddle_dlpack_surface_request_t) == 56, "dlpack surface req size");
+_Static_assert(_Alignof(rgsaddle_dlpack_surface_request_t) == 8, "dlpack surface req align");
+#define ABI87_SURFACE_REQ_FIELD(field, offset, type)                                \
+  _Static_assert(offsetof(rgsaddle_dlpack_surface_request_t, field) == (offset),    \
+                 "rgsaddle_dlpack_surface_request_t." #field " offset");            \
+  _Static_assert(_Generic(((rgsaddle_dlpack_surface_request_t *)0)->field, type: 1, \
+                          default: 0),                                              \
+                 "rgsaddle_dlpack_surface_request_t." #field " type")
+ABI87_SURFACE_REQ_FIELD(version, 0, rgsaddle_version_t);
+ABI87_SURFACE_REQ_FIELD(flags, 8, uint64_t);
+ABI87_SURFACE_REQ_FIELD(n_atoms, 16, int64_t);
+ABI87_SURFACE_REQ_FIELD(position, 24, const DLTensor *);
+ABI87_SURFACE_REQ_FIELD(gradient, 32, DLTensor *);
+ABI87_SURFACE_REQ_FIELD(energy, 40, double *);
+ABI87_SURFACE_REQ_FIELD(stream, 48, void *);
+#undef ABI87_SURFACE_REQ_FIELD
+
+_Static_assert(sizeof(rgsaddle_dlpack_hvp_request_t) == 56, "dlpack hvp req size");
+_Static_assert(_Alignof(rgsaddle_dlpack_hvp_request_t) == 8, "dlpack hvp req align");
+#define ABI87_HVP_REQ_FIELD(field, offset, type)                                \
+  _Static_assert(offsetof(rgsaddle_dlpack_hvp_request_t, field) == (offset),    \
+                 "rgsaddle_dlpack_hvp_request_t." #field " offset");            \
+  _Static_assert(_Generic(((rgsaddle_dlpack_hvp_request_t *)0)->field, type: 1, \
+                          default: 0),                                          \
+                 "rgsaddle_dlpack_hvp_request_t." #field " type")
+ABI87_HVP_REQ_FIELD(version, 0, rgsaddle_version_t);
+ABI87_HVP_REQ_FIELD(flags, 8, uint64_t);
+ABI87_HVP_REQ_FIELD(n_atoms, 16, int64_t);
+ABI87_HVP_REQ_FIELD(position, 24, const DLTensor *);
+ABI87_HVP_REQ_FIELD(vector, 32, const DLTensor *);
+ABI87_HVP_REQ_FIELD(action, 40, DLTensor *);
+ABI87_HVP_REQ_FIELD(stream, 48, void *);
+#undef ABI87_HVP_REQ_FIELD
+
+_Static_assert(sizeof(rgsaddle_dlpack_workspace_t) == 80, "dlpack workspace size");
+_Static_assert(_Alignof(rgsaddle_dlpack_workspace_t) == 8, "dlpack workspace align");
+#define ABI87_WORKSPACE_FIELD(field, offset, type)                            \
+  _Static_assert(offsetof(rgsaddle_dlpack_workspace_t, field) == (offset),    \
+                 "rgsaddle_dlpack_workspace_t." #field " offset");            \
+  _Static_assert(_Generic(((rgsaddle_dlpack_workspace_t *)0)->field, type: 1, \
+                          default: 0),                                        \
+                 "rgsaddle_dlpack_workspace_t." #field " type")
+ABI87_WORKSPACE_FIELD(version, 0, rgsaddle_version_t);
+ABI87_WORKSPACE_FIELD(flags, 8, uint64_t);
+ABI87_WORKSPACE_FIELD(n_atoms, 16, int64_t);
+ABI87_WORKSPACE_FIELD(position, 24, DLTensor *);
+ABI87_WORKSPACE_FIELD(gradient, 32, DLTensor *);
+ABI87_WORKSPACE_FIELD(vector, 40, DLTensor *);
+ABI87_WORKSPACE_FIELD(action, 48, DLTensor *);
+ABI87_WORKSPACE_FIELD(stream, 56, void *);
+ABI87_WORKSPACE_FIELD(copy, 64, rgsaddle_dlpack_copy_fn);
+ABI87_WORKSPACE_FIELD(copy_user, 72, void *);
+#undef ABI87_WORKSPACE_FIELD
+
+typedef int32_t (*abi87_signature_rgsaddle_dlpack_device_is_host_accessible)(DLDevice);
+_Static_assert(_Generic(&rgsaddle_dlpack_device_is_host_accessible,
+                        abi87_signature_rgsaddle_dlpack_device_is_host_accessible: 1, default: 0),
+               "rgsaddle_dlpack_device_is_host_accessible signature");
+
+typedef rgsaddle_status_t (*abi87_signature_rgsaddle_dlpack_validate_f64_tensor)(
+    const DLTensor *, int64_t);
+_Static_assert(_Generic(&rgsaddle_dlpack_validate_f64_tensor,
+                        abi87_signature_rgsaddle_dlpack_validate_f64_tensor: 1, default: 0),
+               "rgsaddle_dlpack_validate_f64_tensor signature");
+
+typedef rgsaddle_status_t (*abi87_signature_rgsaddle_sella_saddle_step_dlpack)(
+    RgsaddleSellaSaddle *, rgsaddle_dlpack_workspace_t *,
+    rgsaddle_dlpack_surface_fn, void *, rgsaddle_dlpack_hvp_fn, void *,
+    rgsaddle_report_t *);
+_Static_assert(_Generic(&rgsaddle_sella_saddle_step_dlpack,
+                        abi87_signature_rgsaddle_sella_saddle_step_dlpack: 1, default: 0),
+               "rgsaddle_sella_saddle_step_dlpack signature");
+
+typedef rgsaddle_status_t (*abi87_signature_rgsaddle_minmode_step_dlpack)(
+    RgsaddleMinMode *, rgsaddle_dlpack_workspace_t *,
+    rgsaddle_dlpack_surface_fn, void *, rgsaddle_dlpack_hvp_fn, void *,
+    rgsaddle_report_t *);
+_Static_assert(_Generic(&rgsaddle_minmode_step_dlpack,
+                        abi87_signature_rgsaddle_minmode_step_dlpack: 1, default: 0),
+               "rgsaddle_minmode_step_dlpack signature");
+
+typedef rgsaddle_status_t (*abi87_signature_rgsaddle_sella_saddle_position_dlpack)(
+    const RgsaddleSellaSaddle *, DLTensor *, rgsaddle_dlpack_copy_fn, void *, void *);
+_Static_assert(_Generic(&rgsaddle_sella_saddle_position_dlpack,
+                        abi87_signature_rgsaddle_sella_saddle_position_dlpack: 1, default: 0),
+               "rgsaddle_sella_saddle_position_dlpack signature");
+
+typedef rgsaddle_status_t (*abi87_signature_rgsaddle_minmode_position_dlpack)(
+    const RgsaddleMinMode *, DLTensor *, rgsaddle_dlpack_copy_fn, void *, void *);
+_Static_assert(_Generic(&rgsaddle_minmode_position_dlpack,
+                        abi87_signature_rgsaddle_minmode_position_dlpack: 1, default: 0),
+               "rgsaddle_minmode_position_dlpack signature");
+
+typedef rgsaddle_status_t (*abi87_signature_rgsaddle_minmode_mode_dlpack)(
+    const RgsaddleMinMode *, DLTensor *, rgsaddle_dlpack_copy_fn, void *, void *);
+_Static_assert(_Generic(&rgsaddle_minmode_mode_dlpack,
+                        abi87_signature_rgsaddle_minmode_mode_dlpack: 1, default: 0),
+               "rgsaddle_minmode_mode_dlpack signature");
 
 #endif
