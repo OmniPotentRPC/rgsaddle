@@ -1033,7 +1033,7 @@ fn berendsen_isotropic_scale_with(
             "Berendsen volume factor is not positive".into(),
         ));
     }
-    Ok(volume_factor.cbrt())
+    Ok(rgsafemath_core::cbrt_certified(volume_factor))
 }
 
 /// Central-difference Cauchy stress of [`PointSurface::eval_in_cell`].

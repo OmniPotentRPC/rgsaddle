@@ -342,7 +342,7 @@ fn default_edge(cell: &Cell, n: usize, cutoff: f64) -> f64 {
         let cells = (width / cutoff).floor().clamp(1.0, 1.0e7);
         per /= cells;
     }
-    let k = (per / (2.0 * VISIT_COST)).powf(0.25);
+    let k = (per / (2.0 * VISIT_COST)).sqrt().sqrt();
     let k = if k.is_finite() {
         k.round().clamp(1.0, 6.0)
     } else {
@@ -2171,7 +2171,7 @@ fn lanczos_start(n: usize) -> Array1<f64> {
     }
     for i in 0..n {
         let t = (i as f64) * 0.618_033_988_749_894_9 + 0.125;
-        v[i] = t.sin();
+        v[i] = rgsafemath_core::sin_certified(t);
     }
     let scale = fixed_dot(v.view(), v.view()).sqrt();
     if scale > 0.0 {

@@ -284,7 +284,7 @@ impl GeodesicChart for MorsePairChart {
                         "Morse pair distance is below the distance floor".into(),
                     ));
                 }
-                let exp_term = (-self.alpha * (r - re) / re).exp();
+                let exp_term = rgsafemath_core::exp_certified(-self.alpha * (r - re) / re);
                 if !exp_term.is_finite() {
                     return Err(SaddleError::NonFinite("geodesic Morse coordinate"));
                 }

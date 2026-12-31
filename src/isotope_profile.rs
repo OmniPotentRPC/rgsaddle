@@ -177,11 +177,11 @@ fn log_interval_pos(x: f64) -> Result<(f64, f64), SaddleError> {
     Ok((lo, hi))
 }
 
-/// Outward binary64 enclosure `[lo, hi]` of `exp(x)` via `std::f64::exp` with a
-/// conservative 4-ulp safety halo.
+/// Outward binary64 enclosure `[lo, hi]` of `exp(x)` via `rgsafemath_core::exp_certified`
+/// with a conservative 4-ulp safety halo.
 fn exp_interval(x_lo: f64, x_hi: f64) -> Result<(f64, f64), SaddleError> {
-    let mut lo = x_lo.exp();
-    let mut hi = x_hi.exp();
+    let mut lo = rgsafemath_core::exp_certified(x_lo);
+    let mut hi = rgsafemath_core::exp_certified(x_hi);
     for _ in 0..4 {
         lo = lo.next_down().max(0.0);
         hi = hi.next_up();

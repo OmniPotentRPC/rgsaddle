@@ -17,7 +17,7 @@ Instructions for contributors working in `rgsaddle`.
   - `src/irc.rs`: intrinsic reaction coordinate (`SellaSphere`, `Gs2`, `Morokuma`).
   - `src/line_neb.rs`: fixed-energy line-integral NEB (LI-NEB), its trapezoidal action and action force, and the energy-sliced seed from a saddle.
   - `src/idpp.rs`, `src/afir.rs`, `src/connect.rs`, `src/reparam.rs`, `src/rtr.rs`: IDPP and S-IDPP path initialization, AFIR fragment pull, COMPASS and SQNM double-ended connect, equal-arc-length reparametrization, and projected band RTR.
-  - `src/solid_dimer.rs`, `src/solid_state.rs`, `src/ssneb.rs`, `src/strain_rate.rs`, `src/elastic.rs`, `src/field.rs`, `src/defect_pair.rs`, `src/pair_network.rs`, `src/occupancy.rs`, `src/relax.rs`: solid-state dimer, generalized solid-state NEB, elastic dipoles/multipoles, Kelvin/FMM fields, defect-pair hop rates, and crystal pair networks.
+  - `src/solid_dimer.rs`, `src/solid_prefactor.rs`, `src/solid_state.rs`, `src/ssneb.rs`, `src/strain_rate.rs`, `src/elastic.rs`, `src/field.rs`, `src/defect_pair.rs`, `src/pair_network.rs`, `src/occupancy.rs`, `src/relax.rs`: solid-state dimer, generalized solid-state NEB, elastic dipoles/multipoles, Kelvin/FMM fields, defect-pair hop rates, and crystal pair networks.
   - `src/projector.rs`, `src/region.rs`, `src/stats.rs`, `src/npt.rs`, `src/lammps.rs`: hyperplanes and the constrained-ensemble interface (`HyperplaneSampler`), symmetry-unique hard regions, statistics of correlated series, NPT lattice sampling, and the opt-in LAMMPS sampler (`lammps` feature).
   - `src/sparse_hessian.rs`, `src/eigensolve.rs`, `src/linalg.rs`, `src/gpu.rs`: Curtis-Powell-Reid sparse Hessian recovery by distance-2 colouring, Rayleigh-Ritz and FEAST contour eigensolvers, certified pencil inertia, numerical Hessian-vector products, and DLPK device policy.
   - `src/stencil/`: unified point stencil (`Stencil`, `Chain`, `Mesh`, `Triad`).
@@ -104,7 +104,7 @@ Every public configuration, tuning, or options struct must:
 
 ## General and system-agnostic methods
 
-Rates and free energies (PAFI, OH-TST, Bennett-Chandler, lambda integration on a plane) belong in `rgflux`. All optimization, saddle-search, and path methods in `rgsaddle` must remain general, unit-agnostic, and system-agnostic:
+Rates and free energies (PAFI, OH-TST, Bennett-Chandler, lambda integration on a plane) belong in `rgflux`, and `solid_prefactor` belongs in this crate because its Vineyard prefactor on the atom strain coordinate is built only from this crate's strain chart, stress, and Hessian code. All optimization, saddle-search, and path methods in `rgsaddle` must remain general, unit-agnostic, and system-agnostic:
 
 - Never hardcode chemical elements, pair styles, lattice constants, or material-specific parameters (such as copper EAM tables or Lennard-Jones parameters) inside library modules.
 - Surfaces communicate through general traits (`PointSurface`, `BandSurface`, `HyperplaneSampler`) in the caller's energy, length, mass, and time units.

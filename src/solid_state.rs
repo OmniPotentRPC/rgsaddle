@@ -31,7 +31,7 @@ pub fn solid_state_jacobian(
         ));
     }
     let n = n_atoms as f64;
-    Ok((mean_volume / n).cbrt() * n.sqrt() * weight)
+    Ok(rgsafemath_core::cbrt_certified(mean_volume / n) * n.sqrt() * weight)
 }
 
 pub(crate) fn zero_upper(cell: &mut M3) {

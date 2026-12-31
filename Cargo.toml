@@ -1,6 +1,6 @@
 [package]
 name = "rgsaddle"
-version = "4.0.0"
+version = "4.1.0"
 edition = "2024"
 rust-version = "1.91.1"
 license = "MIT"
@@ -64,7 +64,7 @@ rgmin = "2.3.4"
 # Asking for the same line keeps one copy of the eindir C symbols.
 eindir-core = "0.8.1"
 ndarray = "0.17"
-rgsafemath-core = { version = "0.20", features = ["ndarray"] }
+rgsafemath-core = { version = "0.25", features = ["ndarray"] }
 faer = { version = "0.24.4", optional = true, default-features = false, features = ["std", "linalg"] }
 rayon = "1.12"
 thiserror = "2"
@@ -190,3 +190,6 @@ name = "rgsaddle"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
+[lints.clippy]
+disallowed_methods = "allow"

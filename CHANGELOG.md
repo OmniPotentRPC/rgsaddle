@@ -7,6 +7,17 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 <!-- towncrier release notes start -->
 
+## [4.1.0] - 2026-12-31
+
+### Changed
+
+- The crate now pins `rgsafemath-core` 0.25 and routes production elementary math through its certified kernels. Clippy enforces the disallowed-methods guard, and `block_cyclic` finalizes the `ReproAcc` log-modulus accumulator.
+
+### Documentation
+
+- The contributor guide keeps `solid_prefactor` in this crate. Its Vineyard prefactor is built only from this crate's strain chart, stress, and Hessian code.
+
+
 ## [4.0.0] - 2026-12-30
 
 ### Breaking

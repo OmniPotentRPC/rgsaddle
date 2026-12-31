@@ -110,7 +110,10 @@ pub fn try_afir_force(
     let ca = centroid(positions, fragment_a);
     let cb = centroid(positions, fragment_b);
     let delta = [cb[0] - ca[0], cb[1] - ca[1], cb[2] - ca[2]];
-    let norm = delta[0].hypot(delta[1]).hypot(delta[2]);
+    let norm = rgsafemath_core::hypot_certified(
+        rgsafemath_core::hypot_certified(delta[0], delta[1]),
+        delta[2],
+    );
     if !(norm.is_finite() && norm > 0.0) {
         return Err(SaddleError::Invalid(
             "AFIR fragment centers must have a finite nonzero separation".into(),

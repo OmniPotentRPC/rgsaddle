@@ -915,8 +915,8 @@ struct RotationStop {
 /// (`validation/rotation_force_stop.py`).
 pub fn rotation_force_error(force_norm: f64, curvature: f64, length: f64) -> f64 {
     let omega = 0.5 * atan2_certified(force_norm.abs(), curvature.abs());
-    let rotated = curvature - force_norm.abs() * omega.tan();
-    curvature.abs().max(rotated.abs()) * length * omega.sin().abs()
+    let rotated = curvature - force_norm.abs() * rgsafemath_core::tan_certified(omega);
+    curvature.abs().max(rotated.abs()) * length * rgsafemath_core::sin_certified(omega).abs()
 }
 
 /// True when [`rotation_force_error`] is within `force_tol`. A
@@ -1042,7 +1042,7 @@ fn rotate_dimer<S: PointSurface>(
             break;
         }
         let phi1 = phi_trial.clamp(MIN_TRIAL_ANGLE, 0.25 * PI);
-        let (trial_sin, trial_cos) = (phi1.sin(), phi1.cos());
+        let (trial_sin, trial_cos) = rgsafemath_core::sincos_certified(phi1);
         Zip::from(&mut n1)
             .and(&n)
             .and(&theta)
@@ -1052,9 +1052,13 @@ fn rotate_dimer<S: PointSurface>(
         let c1 = crate::stencil::curvature_along(h1.view(), n1.view());
         rotations += 1;
         // Fourier fit through C(0), C'(0) = 2 b1, and C(phi1).
-        let a1 = (curvature - c1 + b1 * (2.0 * phi1).sin()) / (1.0 - (2.0 * phi1).cos());
+        let (sin_2phi1, cos_2phi1) = rgsafemath_core::sincos_certified(2.0 * phi1);
+        let a1 = (curvature - c1 + b1 * sin_2phi1) / (1.0 - cos_2phi1);
         let a0 = 2.0 * (curvature - a1);
-        let c_at = |p: f64| 0.5 * a0 + a1 * (2.0 * p).cos() + b1 * (2.0 * p).sin();
+        let c_at = |p: f64| {
+            let (s2, c2) = rgsafemath_core::sincos_certified(2.0 * p);
+            0.5 * a0 + a1 * c2 + b1 * s2
+        };
         let mut phi = 0.5 * atan_certified(b1 / a1);
         if c_at(phi) > c_at(phi + 0.5 * PI) {
             phi += 0.5 * PI;
@@ -1081,9 +1085,9 @@ fn rotate_dimer<S: PointSurface>(
             }
             continue;
         }
-        let (s, c) = phi.sin_cos();
-        let s1 = phi1.sin();
-        let w_old = (phi1 - phi).sin() / s1;
+        let (s, c) = rgsafemath_core::sincos_certified(phi);
+        let s1 = trial_sin;
+        let w_old = rgsafemath_core::sin_certified(phi1 - phi) / s1;
         let w_trial = s / s1;
         Zip::from(&mut theta_rotated)
             .and(&theta)
@@ -2732,7 +2736,8 @@ impl MinModeSession {
         let replaced_seed = seed.dot(&seed).sqrt() <= 64.0 * f64::EPSILON;
         if replaced_seed {
             seed = Array1::from_iter(
-                (0..space.dimension()).map(|i| ((i + 1) as f64 * 1.618033988749895).sin()),
+                (0..space.dimension())
+                    .map(|i| rgsafemath_core::sin_certified((i + 1) as f64 * 1.618033988749895)),
             );
         }
         let reduced = Counted {
@@ -3052,9 +3057,9 @@ impl MinModeSession {
             } else {
                 let mut seed = space.reduce(self.mode.view());
                 if seed.dot(&seed).sqrt() <= 64.0 * f64::EPSILON {
-                    seed = Array1::from_iter(
-                        (0..dim).map(|i| ((i + 1) as f64 * 1.618033988749895).sin()),
-                    );
+                    seed = Array1::from_iter((0..dim).map(|i| {
+                        rgsafemath_core::sin_certified((i + 1) as f64 * 1.618033988749895)
+                    }));
                 }
                 checked_mode(seed)?
             };

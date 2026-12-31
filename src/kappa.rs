@@ -228,7 +228,8 @@ where
     };
     // A mixed seed excites tangent modes even if tau is parallel to the force.
     let seed = Array1::from_iter(
-        (0..space.dimension()).map(|i| ((i + 1) as f64 * 1.618033988749895).sin()),
+        (0..space.dimension())
+            .map(|i| rgsafemath_core::sin_certified((i + 1) as f64 * 1.618033988749895)),
     );
     let mut solve = config.eigen;
     let mut mode_seed = seed;
@@ -311,11 +312,17 @@ fn norm(v: ArrayView1<f64>) -> f64 {
 /// Equation (7), retaining small parallel coefficients around kappa=0.
 fn coefficients(z: f64) -> (f64, f64) {
     if z >= 0.0 {
-        let e = (-z).exp();
-        ((-z).exp_m1() / (1.0 + e), 1.0 / (1.0 + e))
+        let e = rgsafemath_core::exp_certified(-z);
+        (
+            rgsafemath_core::expm1_certified(-z) / (1.0 + e),
+            1.0 / (1.0 + e),
+        )
     } else {
-        let e = z.exp();
-        (-z.exp_m1() / (1.0 + e), e / (1.0 + e))
+        let e = rgsafemath_core::exp_certified(z);
+        (
+            -rgsafemath_core::expm1_certified(z) / (1.0 + e),
+            e / (1.0 + e),
+        )
     }
 }
 

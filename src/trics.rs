@@ -1563,11 +1563,10 @@ fn angle_derivative(
         finite_scalar(norm(u), "TRIC angle derivative left length")?,
         finite_scalar(norm(v), "TRIC angle derivative right length")?,
     );
-    let (sine, cosine) = finite_scalar(
+    let (sine, cosine) = rgsafemath_core::sincos_certified(finite_scalar(
         rgsafemath_core::angle_rad(&u, &v),
         "TRIC angle derivative angle",
-    )?
-    .sin_cos();
+    )?);
     if nu <= VECTOR_TOLERANCE || nv <= VECTOR_TOLERANCE || sine <= VECTOR_TOLERANCE {
         return Err(SaddleError::Invalid(
             "TRIC angle derivative is singular".into(),
@@ -1607,7 +1606,7 @@ fn angular_diagnostic(positions: ArrayView1<'_, f64>, angles: &[(usize, usize, u
         let Ok(value) = angle(positions, left, center, right) else {
             return 3;
         };
-        let cosine = value.cos().abs();
+        let cosine = rgsafemath_core::cos_certified(value).abs();
         let level = if cosine > ANGLE_FAILURE_COSINE {
             3
         } else if cosine > ANGLE_UNSTABLE_COSINE {
@@ -1662,7 +1661,7 @@ fn linear_angular_diagnostic(
     let Ok(value) = angle(positions, left, center, right) else {
         return 3;
     };
-    let cosine = value.cos().abs();
+    let cosine = rgsafemath_core::cos_certified(value).abs();
     if cosine < 0.4 {
         3
     } else if cosine < 0.6 {
@@ -1719,7 +1718,10 @@ fn dihedral(
     }
     let sine = finite_scalar(dot(cross(axis, v), w), "TRIC dihedral sine product")?;
     let cosine = finite_scalar(dot(v, w), "TRIC dihedral cosine product")?;
-    finite_scalar(sine.atan2(cosine), "TRIC dihedral angle")
+    finite_scalar(
+        rgsafemath_core::atan2_certified(sine, cosine),
+        "TRIC dihedral angle",
+    )
 }
 
 fn out_of_plane(
@@ -1753,7 +1755,10 @@ fn out_of_plane(
         dot(normal_last, normal_first),
         "TRIC out of plane denominator",
     )?;
-    finite_scalar(numerator.atan2(denominator), "TRIC out of plane angle")
+    finite_scalar(
+        rgsafemath_core::atan2_certified(numerator, denominator),
+        "TRIC out of plane angle",
+    )
 }
 
 fn out_of_plane_diagnostic(
@@ -1764,11 +1769,11 @@ fn out_of_plane_diagnostic(
     d: usize,
 ) -> u8 {
     let first = match angle(positions, a, b, c) {
-        Ok(value) => value.cos().abs(),
+        Ok(value) => rgsafemath_core::cos_certified(value).abs(),
         Err(_) => f64::INFINITY,
     };
     let second = match angle(positions, b, c, d) {
-        Ok(value) => value.cos().abs(),
+        Ok(value) => rgsafemath_core::cos_certified(value).abs(),
         Err(_) => f64::INFINITY,
     };
     let level = |cosine: f64| {
@@ -2046,7 +2051,7 @@ fn molecular_primitives(
                 let left = neighbors[first];
                 let right = neighbors[second];
                 let value = angle(reference, left, center, right)?;
-                if value.cos().abs() >= LINEAR_ANGLE_COSINE {
+                if rgsafemath_core::cos_certified(value).abs() >= LINEAR_ANGLE_COSINE {
                     let bond = sub(atom(reference, left)?, atom(reference, center)?);
                     let axis = scale(bond, 1.0 / norm(bond));
                     let (first_direction, second_direction) = perpendicular_directions(axis);
@@ -2078,8 +2083,10 @@ fn molecular_primitives(
             ];
             let mut candidates = Vec::new();
             for [b, c, d] in permutations {
-                let first_cosine = angle(reference, center, b, c)?.cos().abs();
-                let second_cosine = angle(reference, b, c, d)?.cos().abs();
+                let first_cosine =
+                    rgsafemath_core::cos_certified(angle(reference, center, b, c)?).abs();
+                let second_cosine =
+                    rgsafemath_core::cos_certified(angle(reference, b, c, d)?).abs();
                 if first_cosine > OUT_OF_PLANE_COSINE || second_cosine > OUT_OF_PLANE_COSINE {
                     continue;
                 }
@@ -2156,7 +2163,10 @@ fn is_linear(
     center: usize,
     right: usize,
 ) -> Result<bool, SaddleError> {
-    Ok(angle(positions, left, center, right)?.cos().abs() >= LINEAR_ANGLE_COSINE)
+    Ok(
+        rgsafemath_core::cos_certified(angle(positions, left, center, right)?).abs()
+            >= LINEAR_ANGLE_COSINE,
+    )
 }
 
 /// Bonds extended through every linear angle at either end.

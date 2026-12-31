@@ -423,7 +423,8 @@ where
         .ok_or_else(|| SaddleError::Shape("dimer trial force is not contiguous".into()))?;
     let f_omega = dot_slice(f_est_slice, &theta_est);
     let two_est = 2.0 * omega_est;
-    let a1 = (f_omega - f0 * two_est.cos()) / (2.0 * two_est.sin());
+    let (sin_2est, cos_2est) = rgsafemath_core::sincos_certified(two_est);
+    let a1 = (f_omega - f0 * cos_2est) / (2.0 * sin_2est);
     let b1 = -0.5 * f0;
     if !a1.is_finite() || !b1.is_finite() || !f_omega.is_finite() {
         return Err(SaddleError::NonFinite("dimer Fourier coefficient"));
@@ -436,8 +437,8 @@ where
     }
     let orient_out = combine_axis(&axis, &plane, omega, true)?;
     let curvature = if estimate_curvature {
-        let two = 2.0 * omega;
-        let value = c0 + a1 * (two.cos() - 1.0) + b1 * two.sin();
+        let (sin_two, cos_two) = rgsafemath_core::sincos_certified(2.0 * omega);
+        let value = c0 + a1 * (cos_two - 1.0) + b1 * sin_two;
         if !value.is_finite() {
             return Err(SaddleError::NonFinite("dimer curvature"));
         }
@@ -824,8 +825,7 @@ fn combine_axis(
     omega: f64,
     axis_not_plane: bool,
 ) -> Result<Vec<f64>, SaddleError> {
-    let cosine = omega.cos();
-    let sine = omega.sin();
+    let (sine, cosine) = rgsafemath_core::sincos_certified(omega);
     let raw: Vec<f64> = orient
         .iter()
         .zip(plane)
