@@ -1,7 +1,8 @@
 //! Restricted-step partitioned RFO against the augmented-Hessian
 //! eigenvalue problem, and the saddle searches that use it.
 
-use ndarray::array;
+use ndarray::{Array1, Array2, array};
+use rgsaddle::prfo::{PartitionedRationalFunctionOptimization, prfo_trust_region};
 use rgsaddle::{PrfoKind, partitioned_rfo_eigen, restricted_prfo_displacement};
 
 fn close(got: &[f64], expect: &[f64], tol: f64) {
@@ -19,7 +20,8 @@ fn close(got: &[f64], expect: &[f64], tol: f64) {
 fn partition_matches_the_augmented_hessian_roots() {
     // Diagonal Hessian, so the eigenbasis is the coordinate basis.
     // The numbers are the larger root of the 2 by 2 on the lowest
-    // mode and the lowest root of the complement.
+    // mode and the lowest root of the complement, which takes the
+    // size of each curvature: 0.4 for the -0.4 below.
     let h = array![[-2.0, 0.0], [0.0, 2.0]];
     let g = array![-0.8, -0.6];
     let dx =
@@ -36,9 +38,50 @@ fn partition_matches_the_augmented_hessian_roots() {
         restricted_prfo_displacement(h3.view(), g3.view(), None, 10.0, PrfoKind::Index1).unwrap();
     close(
         dx.as_slice().unwrap(),
-        &[0.09901951359278482, 4.080109606702181, -0.08249092414080715],
+        &[
+            0.09901951359278482,
+            0.22614157270832544,
+            -0.09793355933902634,
+        ],
         1e-12,
     );
+}
+
+/// A mode that is not climbed is minimized, also when its curvature is
+/// negative. Its part of the step goes down and has the size of its force.
+#[test]
+fn a_second_negative_curvature_does_not_take_the_step() {
+    for n in [3, 50] {
+        let evals = Array1::from_shape_fn(n, |i| match i {
+            0 => -3.0,
+            1 => -0.4,
+            _ => 1.0 + 0.1 * i as f64,
+        });
+        let mut force = Array1::from_elem(n, 1e-4);
+        force[0] = 0.3;
+        let modes = Array2::<f64>::eye(n);
+        let steps = [
+            partitioned_rfo_eigen(evals.view(), force.view(), 1.0, PrfoKind::Index1).unwrap(),
+            PartitionedRationalFunctionOptimization::new(1).get_s(&evals, &modes, &force, 1.0),
+            prfo_trust_region(&evals, &modes, &force, 1, 0.5),
+            restricted_prfo_displacement(
+                Array2::from_diag(&evals).view(),
+                force.view(),
+                None,
+                0.5,
+                PrfoKind::Index1,
+            )
+            .unwrap(),
+        ];
+        for (which, step) in steps.iter().enumerate() {
+            assert!(step[0] > 0.09, "{n}, {which}: climbs by {}", step[0]);
+            assert!(
+                (step[1] + 1e-4 / 0.4).abs() < 1e-8,
+                "{n}, {which}: {} along the second mode",
+                step[1]
+            );
+        }
+    }
 }
 
 #[test]

@@ -26,6 +26,9 @@
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
+pub use rgmin::RigidMode;
+
+use crate::climbed_mode::ClimbedMode;
 use crate::eigensolve::faer_eigh;
 use crate::error::SaddleError;
 use crate::linalg::finite_difference_hessian;
@@ -77,6 +80,20 @@ pub struct Index1Config {
     /// `None` keeps the dense central-difference seed. A pattern is
     /// used only when no Hessian was supplied. The width is `fd_dr`.
     pub sparse_pattern: Option<SparsityPattern>,
+    /// Motions of the whole system that an index-1 step does not climb.
+    ///
+    /// A turn of a free cluster has a curvature with the size of the force
+    /// and can be the lowest mode. A search that climbs it ends at a minimum
+    /// or not at all. `None` reads those motions from the forces: the turns
+    /// and shifts when the forces have no part along them, else the shifts
+    /// when they have none along those, else no motion. Set a mode when the
+    /// forces are too noisy for that. A mode other than [`RigidMode::Off`]
+    /// needs three coordinates and one mass per atom.
+    pub rigid: Option<RigidMode>,
+    /// One byte per coordinate, nonzero for one that stays where it is. The
+    /// session drops the force on it, and only the rigid motions that leave
+    /// it in place count as such. `None` moves every coordinate.
+    pub frozen: Option<Vec<u8>>,
 }
 
 with_setters!(Index1Config {
@@ -86,6 +103,8 @@ with_setters!(Index1Config {
     with_force_tol => force_tol: val f64,
     with_fd_dr => fd_dr: val f64,
     with_sparse_pattern => sparse_pattern: opt SparsityPattern,
+    with_rigid => rigid: opt RigidMode,
+    with_frozen => frozen: opt Vec<u8>,
 });
 
 impl Default for Index1Config {
@@ -97,6 +116,8 @@ impl Default for Index1Config {
             force_tol: 1e-5,
             fd_dr: 1e-4,
             sparse_pattern: None,
+            rigid: None,
+            frozen: None,
         }
     }
 }
@@ -106,7 +127,8 @@ impl Default for Index1Config {
 pub enum Index1Status {
     /// Largest absolute gradient component still exceeds `force_tol`.
     Running,
-    /// Every absolute gradient component is at or below `force_tol`.
+    /// Every absolute gradient component is at or below `force_tol`. This is
+    /// a test of the force alone: it does not count negative curvatures.
     Converged,
 }
 
@@ -535,9 +557,14 @@ fn check_config(config: &Index1Config, n: usize) -> Result<(), SaddleError> {
 /// session. Each [`Index1Session::step`] diagonalizes the current
 /// Cartesian Hessian, takes a restricted-step partitioned RFO
 /// displacement, and updates the Hessian with Powell or Bofill.
-/// The trust radius shrinks when the rational-function model is a
-/// poor prediction and grows when the step sat on the sphere and
-/// the model agreed.
+/// The first step climbs the lowest mode. A later one stays on the mode
+/// that the last step climbed while its curvature is negative. A turn or a
+/// shift of the whole system is not climbed, see [`Index1Config::rigid`].
+/// The trust radius shrinks when the energy changes by less than a
+/// quarter of what the rational-function model predicts, and grows when
+/// the step sat on the sphere and it changes by at least three quarters
+/// of it. For an index-1 step more than four times the prediction shrinks
+/// it too, and it grows only up to four thirds of the prediction.
 ///
 /// # Examples
 ///
@@ -596,6 +623,7 @@ pub struct Index1Session {
     hessian: Array2<f64>,
     have_hessian: bool,
     masses: Array1<f64>,
+    climbed: ClimbedMode,
     trust: f64,
     trust_max: f64,
     iteration: usize,
@@ -619,6 +647,7 @@ impl Index1Session {
         }
         check_config(&config, x.len())?;
         let masses = masses_or_ones(x.len(), masses.as_ref().map(|m| m.view()))?;
+        ClimbedMode::check(&config, masses.view())?;
         let (hessian, have_hessian) = match hessian {
             None => (Array2::<f64>::zeros((x.len(), x.len())), false),
             Some(h) => {
@@ -640,6 +669,7 @@ impl Index1Session {
             hessian,
             have_hessian,
             masses,
+            climbed: ClimbedMode::default(),
             trust,
             trust_max: (trust * 4.0).max(trust),
             iteration: 0,
@@ -687,21 +717,44 @@ impl Index1Session {
         Ok(())
     }
 
-    /// Drop the Hessian, the gradient cache, and the grown trust
-    /// radius at a surface-epoch boundary.
+    /// Drop the Hessian, the gradient cache, the climbed mode, and the
+    /// grown trust radius at a surface-epoch boundary.
     pub fn reset(&mut self) {
         self.have_hessian = false;
         self.gradient_valid = false;
         self.hessian.fill(0.0);
         self.gradient.fill(0.0);
         self.trust = self.config.trust_radius;
+        self.climbed.forget();
+    }
+
+    /// Take the coordinates that stay where they are out of `gradient`.
+    fn hold(&self, gradient: &mut Array1<f64>) {
+        if let Some(frozen) = &self.config.frozen {
+            for (value, &flag) in gradient.iter_mut().zip(frozen) {
+                if flag != 0 {
+                    *value = 0.0;
+                }
+            }
+        }
+    }
+
+    /// Uncouple the coordinates that stay where they are in the Hessian.
+    fn hold_hessian(&mut self) {
+        if let Some(frozen) = &self.config.frozen {
+            for ((i, j), value) in self.hessian.indexed_iter_mut() {
+                if frozen[i] != 0 || frozen[j] != 0 {
+                    *value = 0.0;
+                }
+            }
+        }
     }
 
     fn ensure_gradient<S: PointSurface>(&mut self, surface: &S) -> Result<(), SaddleError> {
         if self.gradient_valid {
             return Ok(());
         }
-        let (energy, g) = surface.eval(self.x.view())?;
+        let (energy, mut g) = surface.eval(self.x.view())?;
         self.energy = energy;
         if g.len() != self.x.len() {
             return Err(SaddleError::Shape("surface gradient length changed".into()));
@@ -709,6 +762,7 @@ impl Index1Session {
         if g.iter().any(|v| !v.is_finite()) {
             return Err(SaddleError::NonFinite("gradient"));
         }
+        self.hold(&mut g);
         self.gradient = g;
         self.gradient_valid = true;
         Ok(())
@@ -751,14 +805,20 @@ impl Index1Session {
         if !(rho.is_finite()) {
             return;
         }
-        if rho < 0.25 {
+        // A minimization may fall further than the model predicts. A saddle
+        // step goes up and down at once, so more is a poor model too.
+        let (poor, good) = match self.config.mode {
+            NicholsMode::Index1 => (4.0, 4.0 / 3.0),
+            NicholsMode::Minimize => (f64::INFINITY, f64::INFINITY),
+        };
+        if !(0.25..=poor).contains(&rho) {
             let shrunk = self.trust * 0.5;
             self.trust = if shrunk >= 1e-4 || self.trust < 1e-4 {
                 shrunk
             } else {
                 1e-4
             };
-        } else if rho > 0.75 && step_norm >= 0.9 * self.trust {
+        } else if (0.75..=good).contains(&rho) && step_norm >= 0.9 * self.trust {
             self.trust = (self.trust * 2.0).min(self.trust_max);
         }
     }
@@ -780,6 +840,7 @@ impl Index1Session {
             self.hessian = self.seed_hessian(surface)?;
             self.have_hessian = true;
         }
+        self.hold_hessian();
         let kind = match self.config.mode {
             NicholsMode::Index1 => crate::prfo::PrfoKind::Index1,
             NicholsMode::Minimize => crate::prfo::PrfoKind::Minimize,
@@ -790,6 +851,16 @@ impl Index1Session {
             Some(self.masses.view()),
             self.trust,
             kind,
+            |values, modes| {
+                self.climbed.choose(
+                    &self.config,
+                    self.x.view(),
+                    self.gradient.view(),
+                    self.masses.view(),
+                    values,
+                    modes,
+                )
+            },
         )?;
         let max_step = dx.dot(&dx).sqrt();
         let hdx = self.hessian.dot(&dx);
@@ -797,13 +868,14 @@ impl Index1Session {
         let predicted = quadratic / (1.0 + dx.dot(&dx));
         let energy_old = self.energy;
         let x_new = &self.x + &dx;
-        let (energy_new, g_new) = surface.eval(x_new.view())?;
+        let (energy_new, mut g_new) = surface.eval(x_new.view())?;
         if g_new.len() != self.x.len() {
             return Err(SaddleError::Shape("surface gradient length changed".into()));
         }
         if g_new.iter().any(|v| !v.is_finite()) || !energy_new.is_finite() {
             return Err(SaddleError::NonFinite("gradient"));
         }
+        self.hold(&mut g_new);
         self.adjust_trust(energy_new - energy_old, predicted, max_step);
         let dg = &g_new - &self.gradient;
         match self.config.update {
