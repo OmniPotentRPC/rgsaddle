@@ -183,6 +183,30 @@ impl SellaMinSession {
         })
     }
 
+    /// QN in the internals chart (Sella `InternalPES`) with frozen real atoms
+    /// held fixed in every Jacobian, force gate, and Cartesian move.
+    pub fn on_internal_frozen(
+        config: SellaMinConfig,
+        x: Array1<f64>,
+        masses: Array1<f64>,
+        chart: Constraints,
+        frozen: &[bool],
+    ) -> Result<Self, SaddleError> {
+        let pes = InternalPes::new(x, masses, chart)?.with_frozen(frozen)?;
+        let n_free = pes.n_int().max(1);
+        let geom = SellaGeom::Chart(pes.chart().clone());
+        let delta = config.delta * n_free as f64;
+        Ok(Self {
+            pes: SellaPes::Internal(pes),
+            config,
+            geom,
+            delta,
+            rho: 1.0,
+            restarts: 0,
+            last_rebuild: None,
+        })
+    }
+
     /// QN in automatic internals: bonds, angles, dihedrals and dummy
     /// atoms found from the geometry (see [`crate::InternalTopology`]).
     ///
@@ -197,7 +221,21 @@ impl SellaMinSession {
         cell: Option<&crate::mic::Cell>,
         topology: &crate::TopologyConfig,
     ) -> Result<Self, SaddleError> {
-        let pes = InternalPes::auto(x, masses, elements, cell, topology)?;
+        Self::on_auto_internal_frozen(config, x, masses, elements, cell, &[], topology)
+    }
+
+    /// QN in automatic active-region internals with frozen real atoms held
+    /// fixed in topology construction, Jacobians, force gate, and moves.
+    pub fn on_auto_internal_frozen(
+        config: SellaMinConfig,
+        x: Array1<f64>,
+        masses: Array1<f64>,
+        elements: &[u8],
+        cell: Option<&crate::mic::Cell>,
+        frozen: &[bool],
+        topology: &crate::TopologyConfig,
+    ) -> Result<Self, SaddleError> {
+        let pes = InternalPes::auto_frozen(x, masses, elements, cell, frozen, topology)?;
         let n_free = pes.n_int().max(1);
         let geom = SellaGeom::Chart(pes.chart().clone());
         let delta = config.delta * n_free as f64;
@@ -578,7 +616,10 @@ impl SellaMinSession {
         if !g.iter().all(|v| v.is_finite()) {
             return Err(SaddleError::NonFinite("sella gradient"));
         }
-        let max_force = self.config.force_gate.value(g.view());
+        let max_force = self
+            .config
+            .force_gate
+            .value(pes.mask_gradient(g.view()).view());
         if max_force <= self.config.force_tol {
             return Ok(SellaMinReport {
                 energy,
@@ -594,9 +635,23 @@ impl SellaMinSession {
             return Err(SaddleError::NonFinite("sella prediction"));
         }
         let vg = Vector::from_host(g_int.clone());
+        let j_act = pes.active_jacobian()?;
+        let wilson = crate::topology::Wilson::new(&j_act, pes.sv_tol())?;
+        let nred = wilson.rank();
         let h = pes.hessian().hessian();
-        let (evals, evecs) = crate::exact_eigh(h.view())?;
-        let mut s = qn_restricted(&evals, &evecs, &g_int, 0, self.delta);
+        let mut s = if nred == 0 {
+            Array1::zeros(g_int.len())
+        } else if nred < h.nrows() {
+            let u = wilson.range_basis();
+            let g_red = crate::geom::u_t_vec(&u, &g_int);
+            let h_red = crate::geom::u_t_h_u(&u, h);
+            let (evals, evecs) = crate::exact_eigh(h_red.view())?;
+            let s_red = qn_restricted(&evals, &evecs, &g_red, 0, self.delta);
+            u.dot(&s_red)
+        } else {
+            let (evals, evecs) = crate::exact_eigh(h.view())?;
+            qn_restricted(&evals, &evecs, &g_int, 0, self.delta)
+        };
         if self.config.restricted == crate::RestrictedKind::MaxInternalStep {
             let w = crate::restricted::weights_for_equalities(pes.chart());
             s = crate::mis_clip(&s, &w, self.delta);
@@ -618,7 +673,10 @@ impl SellaMinSession {
         if !energy.is_finite() || !g1.iter().all(|v| v.is_finite()) {
             return Err(SaddleError::NonFinite("sella gradient"));
         }
-        let max_force = self.config.force_gate.value(g1.view());
+        let max_force = self
+            .config
+            .force_gate
+            .value(pes.mask_gradient(g1.view()).view());
         (self.rho, self.delta) = accepted_trust(
             self.delta,
             pred,

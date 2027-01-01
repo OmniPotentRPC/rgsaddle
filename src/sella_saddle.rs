@@ -266,6 +266,36 @@ impl SellaSaddleSession {
         })
     }
 
+    /// P-RFO in the internals chart (Sella `InternalPES`) with frozen real
+    /// atoms held fixed in every Jacobian, force gate, and Cartesian move.
+    pub fn on_internal_frozen(
+        config: SellaSaddleConfig,
+        x: Array1<f64>,
+        masses: Array1<f64>,
+        chart: Constraints,
+        frozen: &[bool],
+    ) -> Result<Self, SaddleError> {
+        let pes = InternalPes::new(x, masses, chart)?.with_frozen(frozen)?;
+        let n_free = pes.n_int().max(1);
+        let geom = SellaGeom::Chart(pes.chart().clone());
+        let delta = config.delta * n_free as f64;
+        let atom_delta = atomic_ceiling(config.delta);
+        Ok(Self {
+            pes: SellaPes::Internal(pes),
+            config,
+            geom,
+            delta,
+            rho: 1.0,
+            steps_since_diag: 0,
+            ritz_v: None,
+            hvp_started: false,
+            hvp_since: 0,
+            atom_delta,
+            restarts: 0,
+            last_rebuild: None,
+        })
+    }
+
     /// P-RFO in automatic internals: bonds, angles, dihedrals and
     /// dummy atoms found from the geometry (see
     /// [`crate::InternalTopology`]).
@@ -282,7 +312,21 @@ impl SellaSaddleSession {
         cell: Option<&crate::mic::Cell>,
         topology: &crate::TopologyConfig,
     ) -> Result<Self, SaddleError> {
-        let pes = InternalPes::auto(x, masses, elements, cell, topology)?;
+        Self::on_auto_internal_frozen(config, x, masses, elements, cell, &[], topology)
+    }
+
+    /// P-RFO in automatic active-region internals with frozen real atoms held
+    /// fixed in topology construction, Jacobians, force gate, and moves.
+    pub fn on_auto_internal_frozen(
+        config: SellaSaddleConfig,
+        x: Array1<f64>,
+        masses: Array1<f64>,
+        elements: &[u8],
+        cell: Option<&crate::mic::Cell>,
+        frozen: &[bool],
+        topology: &crate::TopologyConfig,
+    ) -> Result<Self, SaddleError> {
+        let pes = InternalPes::auto_frozen(x, masses, elements, cell, frozen, topology)?;
         let n_free = pes.n_int().max(1);
         let geom = SellaGeom::Chart(pes.chart().clone());
         let delta = config.delta * n_free as f64;
@@ -926,9 +970,8 @@ impl SellaSaddleSession {
                 plant_rayleigh(&mut free, &vecs.column(0).to_owned(), lams[0]);
             }
         }
-        let installed = embed_free_block(h_int.clone(), &u, &free);
         if let SellaPes::Internal(pes) = &mut self.pes {
-            pes.install_hessian(installed)?;
+            pes.update_free_block(&u, &free)?;
             if self.config.order >= 1 && pes.update_kind() == crate::HessUpdate::Bfgs {
                 pes.set_update(crate::HessUpdate::TsBfgs);
             }
@@ -1284,7 +1327,10 @@ impl SellaSaddleSession {
             if !g.iter().all(|v| v.is_finite()) {
                 return Err(SaddleError::NonFinite("sella gradient"));
             }
-            let max_force = self.config.force_gate.value(g.view());
+            let max_force = self
+                .config
+                .force_gate
+                .value(pes.mask_gradient(g.view()).view());
             if max_force <= self.config.force_tol {
                 return Ok(SellaSaddleReport {
                     energy,
@@ -1303,23 +1349,31 @@ impl SellaSaddleSession {
             self.restore_trial(&saved)?;
             return Err(err);
         }
-        let h = {
+        let (h, j_act, sv_tol) = {
             let pes = match &self.pes {
                 SellaPes::Internal(p) => p,
                 SellaPes::Cartesian(_) | SellaPes::Cell(_) | SellaPes::CellInternal(_) => {
                     unreachable!()
                 }
             };
-            pes.hessian().hessian().to_owned()
+            let j_act = match pes.active_jacobian() {
+                Ok(j_act) => j_act,
+                Err(err) => {
+                    self.restore_trial(&saved)?;
+                    return Err(err);
+                }
+            };
+            (pes.hessian().hessian().to_owned(), j_act, pes.sv_tol())
         };
-        let vg = Vector::from_host(g_int.clone());
-        let (evals, evecs) = match self.diag_free(&h) {
-            Ok(pair) => pair,
+        let wilson = match crate::topology::Wilson::new(&j_act, sv_tol) {
+            Ok(w) => w,
             Err(err) => {
                 self.restore_trial(&saved)?;
                 return Err(err);
             }
         };
+        let nred = wilson.rank();
+        let vg = Vector::from_host(g_int.clone());
         let weights = if self.config.restricted == crate::RestrictedKind::MaxInternalStep {
             let pes = match &self.pes {
                 SellaPes::Internal(p) => p,
@@ -1331,7 +1385,32 @@ impl SellaSaddleSession {
         } else {
             None
         };
-        let mut s = prfo_trust_region(&evals, &evecs, &g_int, self.config.order.max(1), self.delta);
+        let mut s = if nred == 0 {
+            Array1::zeros(g_int.len())
+        } else if nred < h.nrows() {
+            let u = wilson.range_basis();
+            let g_red = crate::geom::u_t_vec(&u, &g_int);
+            let h_red = crate::geom::u_t_h_u(&u, &h);
+            let (evals, evecs) = match self.diag_free(&h_red) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    self.restore_trial(&saved)?;
+                    return Err(err);
+                }
+            };
+            let s_red =
+                prfo_trust_region(&evals, &evecs, &g_red, self.config.order.max(1), self.delta);
+            u.dot(&s_red)
+        } else {
+            let (evals, evecs) = match self.diag_free(&h) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    self.restore_trial(&saved)?;
+                    return Err(err);
+                }
+            };
+            prfo_trust_region(&evals, &evecs, &g_int, self.config.order.max(1), self.delta)
+        };
         if let Some(w) = weights.as_ref() {
             s = crate::mis_clip(&s, w, self.delta);
         }
@@ -1358,7 +1437,10 @@ impl SellaSaddleSession {
             }
         };
         let (energy, g1) = pes.kick(surface, s.view())?;
-        let max_force = self.config.force_gate.value(g1.view());
+        let max_force = self
+            .config
+            .force_gate
+            .value(pes.mask_gradient(g1.view()).view());
         (self.rho, self.delta) = accepted_trust(
             self.delta,
             pred,

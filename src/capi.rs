@@ -38,7 +38,7 @@ use crate::tangent::TangentKind;
 /// The RGSADDLE ABI MAJOR.
 pub const RGSADDLE_ABI_MAJOR: u32 = 2;
 /// The RGSADDLE ABI MINOR.
-pub const RGSADDLE_ABI_MINOR: u32 = 87;
+pub const RGSADDLE_ABI_MINOR: u32 = 88;
 
 /// A band, min-mode or OCI-NEB config of this minor or newer certifies
 /// the saddle index at convergence by default.
@@ -375,6 +375,37 @@ impl CSurface {
         i32::try_from(self.rows.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(i32::MAX)
     }
 
+    fn eval_point_batch(
+        &self,
+        points: ArrayView2<f64>,
+    ) -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
+        let n_rows = points.nrows();
+        let dof = points.ncols();
+        if n_rows == 0 {
+            return Ok(Vec::new());
+        }
+        let expected_dof = usize::try_from(self.n_atoms)
+            .ok()
+            .and_then(|n| n.checked_mul(3));
+        if expected_dof != Some(dof) {
+            return Err(SaddleError::Shape(
+                "batched point surface width must be 3 * n_atoms".into(),
+            ));
+        }
+        let mut flat = Vec::with_capacity(n_rows * dof);
+        for row in points.rows() {
+            flat.extend(row.iter().copied());
+        }
+        let mut e = vec![f64::NAN; n_rows];
+        let mut g = vec![f64::NAN; n_rows * dof];
+        self.call(n_rows as i64, -1, &flat, &mut e, &mut g)?;
+        let mut out = Vec::with_capacity(n_rows);
+        for i in 0..n_rows {
+            out.push((e[i], Array1::from(g[i * dof..(i + 1) * dof].to_vec())));
+        }
+        Ok(out)
+    }
+
     fn call(
         &self,
         n_images: i64,
@@ -552,6 +583,14 @@ pub type RgsaddleBandHvpFn =
 pub type RgsaddleMinmodeHvpFn =
     extern "C" fn(*mut c_void, i64, *const f64, *const f64, *mut f64) -> i32;
 
+/// Batched analytic Cartesian Hessian actions at one point (ABI minor 88).
+///
+/// `position` holds `n_dof` coordinates; `directions` and `actions` each hold
+/// `n_dirs` row-major vectors of length `n_dof`. Return 0, or [`RGSADDLE_SHAPE`]
+/// when `n_dirs` or `n_dof` is refused.
+pub type RgsaddleMinmodeHvpBatchFn =
+    extern "C" fn(*mut c_void, i64, i64, *const f64, *const f64, *mut f64) -> i32;
+
 struct BandHvp<'a, S: ?Sized> {
     inner: &'a S,
     hvp: RgsaddleBandHvpFn,
@@ -682,6 +721,14 @@ unsafe impl<S: ?Sized + Sync> Send for PointHvp<'_, S> {}
 impl<S: PointSurface + ?Sized> PointSurface for PointHvp<'_, S> {
     fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
         self.inner.eval(x)
+    }
+
+    fn batches_eval(&self) -> bool {
+        self.inner.batches_eval()
+    }
+
+    fn eval_batch(&self, points: ArrayView2<f64>) -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
+        self.inner.eval_batch(points)
     }
 
     fn excluded_modes(&self, x: ArrayView1<f64>) -> Result<Array2<f64>, SaddleError> {

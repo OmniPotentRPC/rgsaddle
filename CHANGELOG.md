@@ -7,6 +7,13 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 <!-- towncrier release notes start -->
 
+## [4.2.0] - 2026-12-31
+
+### Added
+
+- C ABI 2.88 batched block-Lanczos surface and HVP callbacks (`rgsaddle_saddle_index_batched_hvp`) alongside `PointSurface::batches_eval` so batched surfaces evaluate multi-vector probes in one callback while sequential surfaces preserve exact short-circuit call counts in `Metered::eval_batch`.
+- Frozen-atom support and hybrid active-region redundant internal coordinates for periodic slabs in Sella P-RFO sessions, with active Wilson-range SVD projection and slab dihedral pruning to eliminate $O(n_{\mathrm{int}}^3)$ dense eigensolve bottlenecks.
+
 ## [4.1.0] - 2026-12-31
 
 ### Changed

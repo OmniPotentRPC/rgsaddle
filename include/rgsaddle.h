@@ -37,7 +37,7 @@ extern "C" {
 #endif
 
 #define RGSADDLE_ABI_MAJOR 2u
-#define RGSADDLE_ABI_MINOR 87u
+#define RGSADDLE_ABI_MINOR 88u
 
 /**
  * Band config flags bit 0. When set, each evaluation calls the surface
@@ -1548,6 +1548,14 @@ RgsaddleSellaMin *rgsaddle_sella_min_create_internal(
     const double *position, const double *masses,
     const RgsaddleConstraints *cons);
 /**
+ * QN in the internals chart with frozen atoms held fixed, ABI minor 88.
+ * `cons` is copied; `fixed` is NULL or `n_atoms` bytes in {0, 1}.
+ */
+RgsaddleSellaMin *rgsaddle_sella_min_create_internal_frozen(
+    const rgsaddle_sella_min_config_t *config, int64_t n_atoms,
+    const double *position, const double *masses,
+    const RgsaddleConstraints *cons, const uint8_t *fixed);
+/**
  * QN in automatic redundant internals, ABI minor 86. `elements` holds n_atoms
  * atomic numbers; `cell` is row-major 3x3 or NULL for a non-periodic molecule;
  * `topology` is NULL for published defaults.
@@ -1556,6 +1564,16 @@ RgsaddleSellaMin *rgsaddle_sella_min_create_auto_internal(
     const rgsaddle_sella_min_config_t *config, int64_t n_atoms,
     const double *position, const double *masses, const uint8_t *elements,
     const double *cell, const rgsaddle_topology_config_t *topology);
+/**
+ * QN in automatic active-region internals with frozen atoms held fixed, ABI minor 88.
+ * `elements` holds n_atoms atomic numbers; `cell` is row-major 3x3 or NULL;
+ * `fixed` is NULL or n_atoms bytes in {0, 1}; `topology` is NULL for defaults.
+ */
+RgsaddleSellaMin *rgsaddle_sella_min_create_auto_internal_frozen(
+    const rgsaddle_sella_min_config_t *config, int64_t n_atoms,
+    const double *position, const double *masses, const uint8_t *elements,
+    const double *cell, const uint8_t *fixed,
+    const rgsaddle_topology_config_t *topology);
 /**
  * QN in packed [x; cell_params]. `cell` is row-major 3x3. `mask` is
  * 9 ints (nonzero = free); NULL means all nine free.
@@ -1610,6 +1628,14 @@ RgsaddleSellaSaddle *rgsaddle_sella_saddle_create_internal(
     const double *position, const double *masses,
     const RgsaddleConstraints *cons);
 /**
+ * P-RFO in the internals chart with frozen atoms held fixed, ABI minor 88.
+ * `cons` is copied; `fixed` is NULL or `n_atoms` bytes in {0, 1}.
+ */
+RgsaddleSellaSaddle *rgsaddle_sella_saddle_create_internal_frozen(
+    const rgsaddle_sella_saddle_config_t *config, int64_t n_atoms,
+    const double *position, const double *masses,
+    const RgsaddleConstraints *cons, const uint8_t *fixed);
+/**
  * P-RFO in automatic redundant internals, ABI minor 86. `elements` holds
  * n_atoms atomic numbers; `cell` is row-major 3x3 or NULL for a non-periodic
  * molecule; `topology` is NULL for published defaults.
@@ -1618,6 +1644,16 @@ RgsaddleSellaSaddle *rgsaddle_sella_saddle_create_auto_internal(
     const rgsaddle_sella_saddle_config_t *config, int64_t n_atoms,
     const double *position, const double *masses, const uint8_t *elements,
     const double *cell, const rgsaddle_topology_config_t *topology);
+/**
+ * P-RFO in automatic active-region internals with frozen atoms held fixed, ABI minor 88.
+ * `elements` holds n_atoms atomic numbers; `cell` is row-major 3x3 or NULL;
+ * `fixed` is NULL or n_atoms bytes in {0, 1}; `topology` is NULL for defaults.
+ */
+RgsaddleSellaSaddle *rgsaddle_sella_saddle_create_auto_internal_frozen(
+    const rgsaddle_sella_saddle_config_t *config, int64_t n_atoms,
+    const double *position, const double *masses, const uint8_t *elements,
+    const double *cell, const uint8_t *fixed,
+    const rgsaddle_topology_config_t *topology);
 RgsaddleSellaSaddle *rgsaddle_sella_saddle_create_cell(
     const rgsaddle_sella_saddle_config_t *config, int64_t n_atoms,
     const double *position, const double *masses, const double *cell,
@@ -3407,6 +3443,34 @@ rgsaddle_status_t rgsaddle_saddle_index_with_modes(
     rgsaddle_minmode_hvp_fn hvp, void *hvp_user, rgsaddle_saddle_index_t *out,
     double *curvatures, int64_t capacity, double *modes,
     int64_t mode_capacity);
+
+/**
+ * Batched analytic Cartesian Hessian actions for one point, ABI minor 88.
+ * position holds n_dof coordinates; directions and actions hold n_dirs
+ * row-major vectors of length n_dof. Return 0 on success.
+ */
+typedef int (*rgsaddle_minmode_hvp_batch_fn)(void *user, int64_t n_dirs,
+                                             int64_t n_dof,
+                                             const double *position,
+                                             const double *directions,
+                                             double *actions);
+
+/**
+ * Certify one point with optional Ritz mode vectors using batched surface
+ * requests (n_images >= 1, image == -1) and/or a batched analytic Hessian
+ * vector product callback, ABI minor 88. When both hvp_batch and gradient are
+ * non-NULL, surface may be NULL and zero gradient evaluations are performed.
+ * Returns RGSADDLE_SHAPE for negative capacities or NULL buffers with positive
+ * capacity, and RGSADDLE_NULL_SURFACE when surface is NULL without both
+ * hvp_batch and gradient.
+ */
+rgsaddle_status_t rgsaddle_saddle_index_with_modes_batched(
+    const rgsaddle_saddle_check_t *check, int64_t n_atoms,
+    const double *position, const double *gradient, const double *mode,
+    const uint8_t *fixed, rgsaddle_surface_fn surface, void *user,
+    rgsaddle_minmode_hvp_batch_fn hvp_batch, void *hvp_user,
+    rgsaddle_saddle_index_t *out, double *curvatures, int64_t capacity,
+    double *modes, int64_t mode_capacity);
 
 /**
  * Stream-ordered transfer callback between two contiguous float64 DLPack

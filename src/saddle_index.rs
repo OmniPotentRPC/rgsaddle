@@ -399,12 +399,18 @@ impl FreeSpace {
 /// Orthonormalize `v` against `basis` in two passes. False when what
 /// is left is under 1e-8 of where it started.
 fn orthonormalize(v: &mut Array1<f64>, basis: &[Array1<f64>]) -> bool {
+    orthonormalize_two(v, basis, &[])
+}
+
+/// Orthonormalize `v` against `basis` followed by `extra` in two passes.
+/// False when what is left is under 1e-8 of where it started.
+fn orthonormalize_two(v: &mut Array1<f64>, basis: &[Array1<f64>], extra: &[Array1<f64>]) -> bool {
     let start = v.dot(v).sqrt();
     if !(start.is_finite() && start > 0.0) {
         return false;
     }
     for _ in 0..2 {
-        for b in basis {
+        for b in basis.iter().chain(extra.iter()) {
             let c = b.dot(v);
             v.scaled_add(-c, b);
         }
@@ -444,34 +450,101 @@ fn checked(
     Ok(gradient)
 }
 
-/// `H v` at `x`: the surface's own action when it has one, else a
-/// finite difference of gradients that adds to `calls`. The flag is false
-/// for a forward difference, whose error is of first order in `dr`.
-fn action<S: PointSurface>(
+/// `H v_k` at `x` for every direction in `directions`: uses
+/// [`PointSurface::hessian_vectors_batch`] when the surface supplies analytic
+/// actions, else packs all finite-difference geometries into one
+/// [`PointSurface::eval_batch`] call and adds every evaluated row to `calls`.
+/// The flag is false for a forward difference, whose error is of first order
+/// in `dr`.
+fn actions_batch<S: PointSurface>(
     check: &SaddleIndexCheck,
     surface: &S,
     x: ArrayView1<f64>,
     gradient: ArrayView1<f64>,
-    v: &Array1<f64>,
+    directions: &[Array1<f64>],
     calls: &mut usize,
-) -> Result<(Array1<f64>, bool), SaddleError> {
+) -> Result<Vec<(Array1<f64>, bool)>, SaddleError> {
+    if directions.is_empty() {
+        return Ok(Vec::new());
+    }
     let n = x.len();
-    if let Some(hv) = surface.hessian_vector(x, v.view())? {
-        return Ok((checked(hv, n, "surface Hessian action")?, true));
+    let m = directions.len();
+    let mut dir_mat = Array2::zeros((m, n));
+    for (k, v) in directions.iter().enumerate() {
+        dir_mat.row_mut(k).assign(v);
+    }
+    if let Some(hvs) = surface.hessian_vectors_batch(x, dir_mat.view())? {
+        if hvs.nrows() != m || hvs.ncols() != n {
+            return Err(SaddleError::Shape(format!(
+                "surface Hessian action batch has shape ({}, {}) for ({m}, {n})",
+                hvs.nrows(),
+                hvs.ncols()
+            )));
+        }
+        let mut out = Vec::with_capacity(m);
+        for k in 0..m {
+            let row = checked(hvs.row(k).to_owned(), n, "surface Hessian action")?;
+            out.push((row, true));
+        }
+        return Ok(out);
     }
     let dr = check.dr;
-    let plus = &x + &(v * dr);
-    *calls += 1;
-    let forward = checked(surface.eval(plus.view())?.1, n, "certification gradient")?;
-    Ok(match check.difference {
-        FiniteDifference::Forward => ((forward - gradient) / dr, false),
-        FiniteDifference::Central => {
-            let minus = &x - &(v * dr);
-            *calls += 1;
-            let backward = checked(surface.eval(minus.view())?.1, n, "certification gradient")?;
-            ((forward - backward) / (2.0 * dr), true)
+    match check.difference {
+        FiniteDifference::Forward => {
+            let mut pts = Array2::zeros((m, n));
+            for (k, v) in directions.iter().enumerate() {
+                for c in 0..n {
+                    pts[(k, c)] = x[c] + (v[c] * dr);
+                }
+            }
+            *calls += m;
+            let evals = surface.eval_batch(pts.view())?;
+            if evals.len() != m {
+                return Err(SaddleError::Shape(format!(
+                    "surface eval_batch returned {} rows for {m} geometries",
+                    evals.len()
+                )));
+            }
+            let mut out = Vec::with_capacity(m);
+            for (_, g_plus) in evals {
+                let forward = checked(g_plus, n, "certification gradient")?;
+                out.push(((forward - gradient) / dr, false));
+            }
+            Ok(out)
         }
-    })
+        FiniteDifference::Central => {
+            let mut pts = Array2::zeros((2 * m, n));
+            for (k, v) in directions.iter().enumerate() {
+                for c in 0..n {
+                    pts[(2 * k, c)] = x[c] + (v[c] * dr);
+                    pts[(2 * k + 1, c)] = x[c] - (v[c] * dr);
+                }
+            }
+            *calls += 2 * m;
+            let evals = surface.eval_batch(pts.view())?;
+            if evals.len() != 2 * m {
+                return Err(SaddleError::Shape(format!(
+                    "surface eval_batch returned {} rows for {} geometries",
+                    evals.len(),
+                    2 * m
+                )));
+            }
+            let mut iter = evals.into_iter();
+            let mut out = Vec::with_capacity(m);
+            for _ in 0..m {
+                let (_, g_plus) = iter.next().ok_or_else(|| {
+                    SaddleError::Shape("missing forward row in central-difference batch".into())
+                })?;
+                let (_, g_minus) = iter.next().ok_or_else(|| {
+                    SaddleError::Shape("missing backward row in central-difference batch".into())
+                })?;
+                let forward = checked(g_plus, n, "certification gradient")?;
+                let backward = checked(g_minus, n, "certification gradient")?;
+                out.push(((forward - backward) / (2.0 * dr), true));
+            }
+            Ok(out)
+        }
+    }
 }
 
 /// Orthonormal directions of the free space, each with the Hessian's image
@@ -698,7 +771,10 @@ pub(crate) fn settle<S: PointSurface>(
                 difference: FiniteDifference::Forward,
                 ..*check
             };
-            let (a, _) = action(&forward, surface, probe.x, probe.gradient, &v, &mut calls)?;
+            let (a, _) =
+                actions_batch(&forward, surface, probe.x, probe.gradient, &[v], &mut calls)?
+                    .pop()
+                    .ok_or_else(|| SaddleError::Solver("empty frozen-probe batch".into()))?;
             for &i in &candidates {
                 held[i] = a[i] == 0.0;
             }
@@ -728,18 +804,31 @@ pub(crate) fn settle<S: PointSurface>(
     }
     loop {
         let before = krylov.basis.len();
+        let mut batch_dirs: Vec<Array1<f64>> = Vec::new();
         for mut v in fresh.drain(..) {
-            if spent >= check.max_actions {
+            if spent + batch_dirs.len() >= check.max_actions {
                 break;
             }
             space.project(&mut v);
-            if !orthonormalize(&mut v, &krylov.basis) {
+            if !orthonormalize_two(&mut v, &krylov.basis, &batch_dirs) {
                 continue;
             }
-            let mut image = action(&check, surface, probe.x, probe.gradient, &v, &mut calls)?;
-            spent += 1;
-            space.project(&mut image.0);
-            krylov.push(v, image);
+            batch_dirs.push(v);
+        }
+        if !batch_dirs.is_empty() {
+            let images = actions_batch(
+                &check,
+                surface,
+                probe.x,
+                probe.gradient,
+                &batch_dirs,
+                &mut calls,
+            )?;
+            spent += batch_dirs.len();
+            for (v, mut image) in batch_dirs.into_iter().zip(images) {
+                space.project(&mut image.0);
+                krylov.push(v, image);
+            }
         }
         let m = krylov.basis.len();
         let stuck = m == before && !std::mem::take(&mut remeasured);
@@ -803,8 +892,11 @@ pub(crate) fn settle<S: PointSurface>(
             check.difference = FiniteDifference::Central;
             check.block = 1;
             let k = krylov.turn(y.column(c));
-            let v = &krylov.basis[k];
-            let mut image = action(&check, surface, probe.x, probe.gradient, v, &mut calls)?;
+            let v = krylov.basis[k].clone();
+            let mut image =
+                actions_batch(&check, surface, probe.x, probe.gradient, &[v], &mut calls)?
+                    .pop()
+                    .ok_or_else(|| SaddleError::Solver("empty central remeasure batch".into()))?;
             spent += 1;
             space.project(&mut image.0);
             (krylov.images[k], krylov.second_order[k]) = image;
@@ -1081,7 +1173,7 @@ pub fn saddle_index<S: PointSurface>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::array;
+    use ndarray::{ArrayView2, array};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// `(a^4 - 2a^2)/4 + (b^4 - 2 c b^2)/4 + z^2/2`: index 2 at the
@@ -1526,5 +1618,139 @@ mod tests {
             ),
             Err(SaddleError::Shape(_))
         ));
+    }
+
+    #[test]
+    fn block_lanczos_batches_surface_and_hvp_calls_with_exact_parity() {
+        struct BatchedQuad {
+            diag: Vec<f64>,
+            analytic: bool,
+            eval_calls: AtomicUsize,
+            batch_calls: AtomicUsize,
+            batch_rows: AtomicUsize,
+            hvp_batch_calls: AtomicUsize,
+            hvp_batch_dirs: AtomicUsize,
+        }
+
+        impl PointSurface for BatchedQuad {
+            fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+                self.eval_calls.fetch_add(1, Ordering::Relaxed);
+                let mut e = 0.0;
+                let mut g = Array1::zeros(x.len());
+                for (i, &d) in self.diag.iter().enumerate() {
+                    e += 0.5 * d * x[i] * x[i];
+                    g[i] = d * x[i];
+                }
+                Ok((e, g))
+            }
+
+            fn eval_batch(
+                &self,
+                points: ArrayView2<f64>,
+            ) -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
+                self.batch_calls.fetch_add(1, Ordering::Relaxed);
+                self.batch_rows.fetch_add(points.nrows(), Ordering::Relaxed);
+                points.rows().into_iter().map(|r| self.eval(r)).collect()
+            }
+
+            fn hessian_vector(
+                &self,
+                _x: ArrayView1<f64>,
+                v: ArrayView1<f64>,
+            ) -> Result<Option<Array1<f64>>, SaddleError> {
+                if !self.analytic {
+                    return Ok(None);
+                }
+                Ok(Some(
+                    self.diag
+                        .iter()
+                        .zip(v.iter())
+                        .map(|(&d, &vc)| d * vc)
+                        .collect(),
+                ))
+            }
+
+            fn hessian_vectors_batch(
+                &self,
+                _x: ArrayView1<f64>,
+                directions: ArrayView2<f64>,
+            ) -> Result<Option<Array2<f64>>, SaddleError> {
+                if !self.analytic {
+                    return Ok(None);
+                }
+                self.hvp_batch_calls.fetch_add(1, Ordering::Relaxed);
+                self.hvp_batch_dirs
+                    .fetch_add(directions.nrows(), Ordering::Relaxed);
+                let mut out = Array2::zeros(directions.dim());
+                for r in 0..directions.nrows() {
+                    for c in 0..directions.ncols() {
+                        out[(r, c)] = self.diag[c] * directions[(r, c)];
+                    }
+                }
+                Ok(Some(out))
+            }
+        }
+
+        let diag = vec![-2.5, -0.7, 0.4, 1.3, 2.1, 3.8, 5.2, 7.1, 9.4];
+        let x = Array1::zeros(diag.len());
+        let g = Array1::zeros(diag.len());
+        let check = SaddleIndexCheck::default()
+            .with_block(3)
+            .with_lowest(3)
+            .with_difference(FiniteDifference::Central)
+            .with_max_actions(18);
+
+        let fd_surf = BatchedQuad {
+            diag: diag.clone(),
+            analytic: false,
+            eval_calls: AtomicUsize::new(0),
+            batch_calls: AtomicUsize::new(0),
+            batch_rows: AtomicUsize::new(0),
+            hvp_batch_calls: AtomicUsize::new(0),
+            hvp_batch_dirs: AtomicUsize::new(0),
+        };
+        let fd_cert =
+            saddle_index_certificate(&check, &fd_surf, x.view(), Some(g.view()), None, &[])
+                .unwrap();
+        assert_eq!(fd_cert.index.index, 2);
+        assert!(fd_cert.index.converged);
+        let fd_batches = fd_surf.batch_calls.load(Ordering::Relaxed);
+        let fd_rows = fd_surf.batch_rows.load(Ordering::Relaxed);
+        assert_eq!(fd_rows, fd_cert.index.evaluations);
+        assert!(
+            fd_batches < fd_rows / 2,
+            "expected central-difference block batches (2*block rows/call), got {fd_batches} batches for {fd_rows} rows"
+        );
+
+        let hvp_surf = BatchedQuad {
+            diag,
+            analytic: true,
+            eval_calls: AtomicUsize::new(0),
+            batch_calls: AtomicUsize::new(0),
+            batch_rows: AtomicUsize::new(0),
+            hvp_batch_calls: AtomicUsize::new(0),
+            hvp_batch_dirs: AtomicUsize::new(0),
+        };
+        let hvp_cert =
+            saddle_index_certificate(&check, &hvp_surf, x.view(), Some(g.view()), None, &[])
+                .unwrap();
+        assert_eq!(hvp_cert.index.index, 2);
+        assert!(hvp_cert.index.converged);
+        assert_eq!(hvp_cert.index.evaluations, 0);
+        assert_eq!(hvp_surf.batch_calls.load(Ordering::Relaxed), 0);
+        let hvp_calls = hvp_surf.hvp_batch_calls.load(Ordering::Relaxed);
+        let hvp_dirs = hvp_surf.hvp_batch_dirs.load(Ordering::Relaxed);
+        assert!(
+            hvp_calls > 0 && hvp_calls < hvp_dirs,
+            "expected batched HVP calls, got {hvp_calls} calls for {hvp_dirs} directions"
+        );
+        for (a, b) in fd_cert
+            .index
+            .curvatures
+            .iter()
+            .zip(hvp_cert.index.curvatures.iter())
+        {
+            assert!((a - b).abs() < 1e-8, "FD {a} vs HVP {b}");
+        }
     }
 }
