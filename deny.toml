@@ -7,11 +7,11 @@ all-features = true
 [advisories]
 version = 2
 # capnp 0.20 comes with rgconf 0.10, behind the option `conf`.
-# It also comes with rgpot-core 4.1 and is read directly by `conf`,
+# It also comes with rgpot-core 5.0 and is read directly by `conf`,
 # `lammps` and `pafi-repro`. Remove the entry when those versions move.
 # rgconf 0.10 takes curve25519-dalek 5, so the 4.1 ignore is gone.
 ignore = [
-    { id = "RUSTSEC-2025-0143", reason = "capnp 0.20: safe code can only reach it by building a schema constant by hand, which no crate here does. The fix is in capnp 0.24, which rgconf 0.10 and rgpot-core 4.1 do not accept." },
+    { id = "RUSTSEC-2025-0143", reason = "capnp 0.20: safe code can only reach it by building a schema constant by hand, which no crate here does. The fix is in capnp 0.24, which rgconf 0.10 and rgpot-core 5.0 do not accept." },
 ]
 
 [licenses]

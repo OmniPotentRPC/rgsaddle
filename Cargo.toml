@@ -88,8 +88,8 @@ rug = { version = "1.27", optional = true }
 # public Builder types use the Cap'n Proto 0.20 runtime.
 capnp = { version = "0.20", optional = true }
 libloading = { version = "0.8.9", optional = true }
-rgpot-core = { version = "4.1.0", features = ["profile"], optional = true }
-# rgmin 2.3.4 takes rgdesc-core 0.5 types. 0.5.3 and rgpot-core 4.1 still
+rgpot-core = { version = "5.0.0", features = ["profile"], optional = true }
+# rgmin 2.3.4 takes rgdesc-core 0.5 types. 0.5.3 and rgpot-core 5.0 still
 # build on linkcell 0.9, but only inside, so no type of the second copy
 # meets one of this crate.
 rgdesc-core = { version = "0.5.3", optional = true }
