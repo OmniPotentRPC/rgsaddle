@@ -581,3 +581,4 @@ def test_a_test_command_with_failures_does_not_pass():
 def test_eessi_leg_reports_all_four_counts(fake_eessi):
     leg = run.eessi_leg(fake_eessi)
     assert "test summary: cargo: 3 passed, 0 failed, 1 ignored, 2 skipped" in leg.artefacts
+    assert re.fullmatch(r"disk space left: \d+\.\d GB", leg.artefacts[-1])
