@@ -19,7 +19,7 @@ jobs:
       contents: read
       pages: write
       id-token: write
-    uses: stackhands/.github/.github/workflows/docs-pages.yml@77b2459c70fae932514bb7d581046b78b79a94bc # main
+    uses: stackhands/.github/.github/workflows/docs-pages.yml@8adb8f414d438d4582504864d9c3d2f7a2ee366e # main
 
   checks:
     name: C index, paths, and DOIs
