@@ -1,7 +1,7 @@
 #+title: Getting started
 #+options: toc:nil num:nil author:nil
 
-A host builds a band, steps until the projected force is under =force_tol=, and never lets this crate own the loop.
+A host builds a band, steps until the projected force is under =force_tol=, and drives the loop itself.
 
 * 1. Depend on the published crate
 #+begin_src toml

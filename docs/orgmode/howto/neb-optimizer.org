@@ -31,14 +31,14 @@ finished = NEBOptimizer(band, method="ODE", logfile=None).run(fmax=0.05, steps=3
 
 =method= is lowercased and stored. The accepted names are =ode=, =static=, and =krylov=. Anything else raises =ValueError= with the text =method must be one of= and the list of those three names. =krylov= is stored. =run= then raises =ValueError=.
 
-=logfile=, =trajectory=, =append_trajectory=, =master=, and =restart= are passed to ASE's =Optimizer=. ~logfile='-'~ is stdout. ~logfile=None~ writes nothing. An observer attached with =attach= runs from the step callback, and it sees =nsteps= before the callback increments it. A =restart= path that names an existing file raises =NotImplementedError=. A missing path does not.
+=logfile=, =trajectory=, =append_trajectory=, =master=, and =restart= are passed to ASE's =Optimizer=. ~logfile='-'~ is stdout. ~logfile=None~ writes nothing. An observer attached with =attach= runs from the step callback, and it sees =nsteps= before the callback increments it. An existing =restart= file path raises =NotImplementedError=. A missing path does not.
 
 Importing =rgsaddle.ase= does not import ASE. The first =NEBOptimizer= call does.
 
 * run
 ~run(fmax=0.05, steps=100000000, method=None)~ returns a bool. =steps= defaults to ASE's =DEFAULT_MAX_STEPS=, 100000000. =method= selects =ode= or =static= and is not lowercased. Omitted, it is the stored name. ~run(method='ODE')~ on a solver stored as =ode= raises =ValueError= whose text is =unknown method: ode=. ~run(method='ode')~ is the call that selects the ODE solver. ~run(method='static')~ selects the fixed step even when the constructor stored =ode=.
 
-~method='ode'~ calls ASE's =ode12r= on the band force. =rtol=, =C1=, =C2=, and =verbose= are the arguments of that solver. The step is the adaptive ODE12r integrator of Makri, Ortner, and Kermode, J. Chem. Phys. 150, 094109 (2019), doi:10.1063/1.5064465 @@rst::cite:`makriPreconditioningScheme2019`@@. This path returns false only when that solver raises =OptimizerConvergenceError=. A run that spends =steps= without converging still returns true, because ASE's wrapper does.
+~method='ode'~ calls ASE's =ode12r= on the band force. =rtol=, =C1=, =C2=, and =verbose= are the arguments of that solver. The step is the adaptive ODE12r integrator of Makri, Ortner, and Kermode, J. Chem. Phys. 150, 094109 (2019), doi:10.1063/1.5064465 @@rst::cite:`makriPreconditioningScheme2019`@@. This path returns false only when that solver raises =OptimizerConvergenceError=. A run that spends =steps= without converging still returns true, matching ASE's wrapper.
 
 ~method='static'~ adds =alpha= times the band force and returns true when ~neb.get_residual() <= fmax~. It returns false when =steps= is spent. =alpha= 0 leaves the images where they are.
 

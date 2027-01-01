@@ -42,7 +42,7 @@ A new pin changes ~PIN~ and the header together, and the script refuses a header
 Optional features are checked with their dependencies enabled.
 The ~faer~ feature is part of the default set.
 It is the dense self-adjoint spectrum used by connect.
-The Kani workflow's prove step builds with ~--no-default-features --features capi~ so that job does not compile ~pulp~.
+The Kani workflow's verification step builds with ~--no-default-features --features capi~ so that job does not compile ~pulp~.
 The ~kani-github-action~ default command is a bare ~cargo-kani~, which would enable ~faer~.
 The workflow overrides that command and does not pass ~--ignore-global-asm~.
 Build the Python package with scikit-build-core (=pip install .=) and run ~tests/python~ against the installed package.
@@ -142,7 +142,7 @@ uvx --from towncrier==26.9.0 towncrier build --draft --version <version>
 
 * Release to crates.io
 A pushed ~v*~ tag starts ~publish.yml~ on the tagged commit.
-The workflow checks out the tag, obtains a crates.io token through ~rust-lang/crates-io-auth-action~, and runs ~cargo publish --locked --no-verify -p rgsaddle~.
+The workflow fetches the tag, obtains a crates.io token through ~rust-lang/crates-io-auth-action~, and runs ~cargo publish --locked --no-verify -p rgsaddle~.
 ~rgmin~, ~linkcell~, ~minimage~ and the ~rgpot-pair~ dev-dependency all come from crates.io, so every dependency of the published manifest resolves from the registry.
 ~--no-verify~ is kept in the workflow; run ~cargo publish --dry-run --locked~ on a checkout before tagging to verify the package.
 
@@ -150,8 +150,8 @@ Before tagging, run the MSRV test line above, bump versions as below, and collec
 
 * Release to PyPI
 A ~v*~ tag publishes the Python package to PyPI through ~pypi.yml~; the crate upload is the crates.io workflow above.
-~pypi.yml~ uses PyPI trusted publishing, so the repository holds no PyPI token.
-Before the first upload, the PyPI account that will own the project adds a pending publisher at https://pypi.org/manage/account/publishing/ with these values:
+~pypi.yml~ uses PyPI trusted publishing, so the repository stores no PyPI token.
+Before the first upload, the PyPI account that administers the project adds a pending publisher at https://pypi.org/manage/account/publishing/ with these values:
 
 - PyPI Project Name: ~rgsaddle~
 - Owner: ~OmniPotentRPC~
@@ -160,7 +160,7 @@ Before the first upload, the PyPI account that will own the project adds a pendi
 - Environment name: ~pypi~
 
 The first upload creates the project and turns the pending publisher into its trusted publisher.
-Only the ~publish~ job runs in the ~pypi~ environment and holds ~id-token: write~, so required reviewers added to that environment in the repository settings hold every upload until one approves it.
+Only the ~publish~ job runs in the ~pypi~ environment with ~id-token: write~, so required reviewers added to that environment in the repository settings pause every upload until one approves it.
 
 To release a version:
 

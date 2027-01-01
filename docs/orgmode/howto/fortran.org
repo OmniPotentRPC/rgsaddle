@@ -62,12 +62,12 @@ Entry points outside this subset (=set_positions=, =restart=, =reset=, =evaluati
 
 Every status code from =RGSADDLE_OK= through =RGSADDLE_INSUFFICIENT_EFFECTIVE_SAMPLES= is exported. =RGSADDLE_NOT_EQUILIBRATED= (-14) and =RGSADDLE_INSUFFICIENT_EFFECTIVE_SAMPLES= (-15) are the PAFI and OH-TST equilibration failures. The step states (=RGSADDLE_STATUS_RUNNING=, =RGSADDLE_STATUS_CONVERGED=), and the method, minimum-mode, OH-TST, =RGSADDLE_BAND_PER_IMAGE=, and =RGSADDLE_REQ_ONE_IMAGE= constants used by the bound calls are exported. Integer selectors not re-exported as Fortran parameters (such as tangent, spring, projection, finite-difference scheme, =RGSADDLE_BAND_NO_MIN_MODE=, or quick-min variants) take their integer values from =include/rgsaddle.h=. =status_name(status)= maps any status integer to an allocatable Fortran string.
 
-Configuration initializers stamp =config%version= via =abi_stamp=:
+Configuration initializers populate =config%version= via =abi_stamp=:
 
 - =init_band_config(config)= sets improved tangent, uniform spring ~k = 5~, NEB projection, FIRE, ~ci_trigger_factor = 0.5~, ~force_tol = sqrt(epsilon(1.0_c_double))~, ~max_move = 0.1~, and L-BFGS ~memory = 10~.
 - =init_minmode_config(config[, kind])= fills the Rust =MinModeConfig= defaults (=RGSADDLE_MINMODE_DIMER= when =kind= is omitted, FIRE, ~dr = 0.001~, ~rotation_tol = 0.0001~, ~max_rotations = 20~, ~krylov_dim = 12~, ~force_tol = 0.001~, ~max_move = 0.2~, and the five-degree =rotation_angle_tol=).
 - =init_pafi_config(config)= fills the PAFI sampling defaults. =init_ohtst_config(config)= fills the Rust =LangevinConfig= and =TransmissionConfig= defaults: sample step 0.05, burn-in 500, 2000 records, 20 blocks, retain 16, shooting friction 0, 256 shots, shooting seed 1, and first-crossing counts. Their =seed=, =sample_seed=, and =shooting_seed= fields hold the 64-bit pattern of C =uint64_t= in =integer(c_int64_t)=; values above \(2^{63} - 1\) appear negative in signed 64-bit arithmetic and can be constructed from two 32-bit halves with =uint64_bits(high, low)=.
-- =init_descriptor_band_config(config)= fills the Rust =DescriptorMetricConfig= defaults, with which the climbing image climbs from the first step on. =init_descriptor_spec(spec)= fills the Morse pair specification that the Python class =DescriptorBand= starts from. A specification has no version to stamp.
+- =init_descriptor_band_config(config)= fills the Rust =DescriptorMetricConfig= defaults, with which the climbing image climbs from the first step on. =init_descriptor_spec(spec)= fills the Morse pair specification that the Python class =DescriptorBand= starts from. A specification has no version field.
 
 On =create=, the wrapper checks the ABI major and dimensions before or alongside the C constructor so that a major version other than =RGSADDLE_ABI_MAJOR= returns =RGSADDLE_ABI_MISMATCH=, non-positive or overflowing dimensions return =RGSADDLE_SHAPE=, and invalid configuration values (such as negative temperature or non-monotonic =arcs=) return =RGSADDLE_INVALID_PARAMETER=.
 The two constructors of =descriptor_band_handle= return =RGSADDLE_SHAPE= also for fewer than three images and for an optional array of the wrong length.
@@ -78,7 +78,7 @@ The two constructors of =descriptor_band_handle= return =RGSADDLE_SHAPE= also fo
 Each handle owns one opaque C session pointer and has a =final= subroutine:
 
 - Assignment (~b = a~) is overloaded on every handle type and terminates with =error stop RGSADDLE_HANDLE_NOT_ASSIGNABLE= (exit code 17), preventing two handles from aliasing and double-freeing the same C session.
-- =call b%move_from(a)= frees any session currently held by =b=, transfers ownership from =a= to =b=, and leaves =a= empty. Self-move (=call a%move_from(a)=) is a no-op. Calling =create= on an already-live handle frees the old session first.
+- =call b%move_from(a)= frees any session already bound to =b=, transfers ownership from =a= to =b=, and leaves =a= empty. Self-move (=call a%move_from(a)=) is a no-op. Calling =create= on an already-live handle frees the old session first.
 - Calling a query or step method on an empty handle returns =RGSADDLE_NULL_BAND= for =band_handle=, =RGSADDLE_NULL_SESSION= for =minmode_handle=, =pafi_handle=, and =ohtst_handle=, and =RGSADDLE_INVALID_PARAMETER= for =descriptor_band_handle=.
 - =call a%release()= frees the C session immediately and leaves =a= empty. Under Fortran 2008, local non-=save= variables of subroutines, functions, and =block= constructs run their finalizer on scope exit, whereas variables declared in the main =program= unit or with =save= are not finalized when the program exits; call =release()= explicitly in a main program if deterministic teardown is required.
 

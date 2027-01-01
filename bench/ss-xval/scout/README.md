@@ -2,7 +2,7 @@
 
 ## Scope and revisions
 
-This is a one-core functional scout, not a timing campaign. Every build and
+This report records a one-core functional scout. Every build and
 scientific run was pinned with `taskset -c 0`. `OMP_NUM_THREADS`,
 `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS`, `BLIS_NUM_THREADS`,
 `RAYON_NUM_THREADS`, `CARGO_BUILD_JOBS`, and `MESON_NUM_PROCESSES` were set to
@@ -103,8 +103,8 @@ Commit `a942a44f` adds exactly one solid-state regtest:
 - `tests/NEB/regtest-solid-state/argon.inp`
 - `tests/NEB/regtest-solid-state/TEST_FILES.toml`
 
-Byte-identical copies are in `cp2k-regtests/`. No separate IT-NEB input and no
-variable-cell dimer input were added. This is a three-image, two-step
+Identical copies sit in `cp2k-regtests/`. No separate IT-NEB input and no
+variable-cell dimer input were added. The regtest runs a three-image, two-step
 solid-state CI-NEB at 50 bar with FIST shifted-LJ argon. `NSTEPS_IT 0` makes
 it climb immediately; `MAX_STEPS 2` deliberately prevents convergence.
 
@@ -133,7 +133,7 @@ also attempted once in rgsaddle and eOn:
 | implementation | expressibility and band outcome |
 |---|---|
 | CP2K | Exact source regtest; two optimizer steps by design, not converged. |
-| rgsaddle | Same physical problem is expressible, but its chart and pressure work are not algorithmically identical. It converged in 194 iterations to maximum generalized force `9.17e-7`, middle volume `936.8655` A3 and zero forward barrier. |
+| rgsaddle | Same physical problem is expressible, but its chart and pressure work are not algorithmically identical. It converged in 194 steps to maximum generalized force `9.17e-7`, middle volume `936.8655` A3 and zero forward barrier. |
 | eOn | Same physical problem is expressible through the stress-capable rgpot LJ adapter. The one smoke attempt aborted before its first optimizer step with `[FIRE] m_dt is too small: 0.0000`; no band-convergence claim is possible. Its endpoint-relative CI rule would leave this monotone band unclimbed. |
 
 Initial endpoint agreement:
@@ -156,7 +156,7 @@ work differ.
 
 | potential | identical operational status |
 |---|---|
-| Lennard-Jones | Yes, modulo CP2K spline roundoff: shifted energy, analytic forces and stress are available to all three. This is the only current three-code solid-state choice. |
+| Lennard-Jones | Yes, modulo CP2K spline roundoff: shifted energy, analytic forces and stress are available to all three. Lennard-Jones is the only current three-code solid-state choice. |
 | EAM | No. CP2K reads tabulated EAM, while rgpot/eOn expose a fixed analytic double-exponential Al model. Its rgpot capability does not publish stress, so eOn rejects solid-state NEB. |
 | Tersoff | No. CP2K's configurable form includes a `lambda3` radial-coordination term; rgpot/eOn use a fixed Si(C) form with different defaults. Its rgpot capability does not publish stress. |
 
@@ -192,5 +192,5 @@ common tabulated EAM gains a stress capability in rgpot/eOn.
    candidates.
 4. Expose rgsaddle's solid dimer through its C ABI. CP2K and eOn still need
    variable-cell dimer implementations.
-5. The direct eOn smoke harness must initialize FIRE's time-step fields before
+5. The direct eOn smoke driver must initialize FIRE's time-step fields before
    its band can be assessed; the single allowed attempt stopped at that guard.

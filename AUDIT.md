@@ -1,16 +1,15 @@
 # Solid-state saddle audit
 
-Audited 2026-11-17. The repository SHAs below are the revisions read for
-this audit. The implementation target is the canonical stack, not a second
-potential, optimizer, structure, or rate implementation in `rgsaddle`.
+Audited 2026-11-17. This audit reads the repository commit hashes in the
+table. All work targets the canonical stack rather than duplicating
+potentials, optimizers, structures, or rate calculations in `rgsaddle`.
 
 ## Result
 
 Most of the requested search mechanics already exist in `rgsaddle`.
-At the pinned revisions below, variable-cell Vineyard analysis and
+At the pinned revisions in the table, variable-cell Vineyard analysis and
 production validation through the canonical potential path were missing.
-The pinned eOn revision already has
-SS-NEB; it is not a missing feature.
+The pinned eOn revision already implements SS-NEB.
 
 | Component | Audited revision | Existing owner and capability | Gap for this work |
 | --- | --- | --- | --- |
@@ -42,8 +41,8 @@ cell gradient. `PointSurface::cauchy_stress` supplies analytic stress and
 `src/solid_state.rs` also contains the absolute-cell band formulation from
 the 2012 SS-NEB work. Its mean-endpoint Jacobian, joint displacement,
 stress force, enthalpy, and Cartesian cell step support `BandConfig::solid`.
-This is a separate chart from `JointChart`; new dimer, joint SS-NEB, and
-joint Vineyard work should share `JointChart`.
+That formulation uses a separate chart from `JointChart`; new dimer, joint
+SS-NEB, and joint Vineyard work should share `JointChart`.
 
 ### SS-dimer
 
@@ -74,7 +73,7 @@ of positive Cartesian Hessian eigenvalues after translational modes and
 the saddle's unstable mode have been removed. `sparse_hessian` can recover
 an atomic Cartesian Hessian. Neither API includes strain degrees of
 freedom or states the mass/metric convention for a mixed atom-strain
-Hessian. Reusing the Cartesian function silently would therefore be
+Hessian. Reusing the Cartesian function without updating the metric would be
 dimensionally wrong.
 
 At the pinned rgsaddle revision, the missing library unit was a

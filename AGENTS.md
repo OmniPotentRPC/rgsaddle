@@ -40,7 +40,7 @@ cargo clippy --locked --all-targets --features capi -- -D warnings
 cargo fmt --check
 ```
 
-Check optional feature sets and MSRV (`rust-version` in `Cargo.toml`, currently `1.91.1`):
+Check optional feature sets and MSRV (`rust-version` in `Cargo.toml`, set to `1.91.1`):
 
 ```sh
 cargo test --locked --features readcon,readcon-db
@@ -117,7 +117,7 @@ Rates and free energies (PAFI, OH-TST, Bennett-Chandler, lambda integration on a
 - Wrap commit message bodies at 72 characters.
 - Put code identifiers, file paths, types, functions, and flags in backticks (`like_this`).
 - Never use dashes (double hyphens, en-dash, or em-dash) as punctuation in commit messages or documentation prose; use colons, commas, parentheses, or separate sentences instead.
-- Never include pull request numbers, commit SHAs, or ticket IDs in commit messages or documentation.
+- Never include pull request numbers, commit hashes, or ticket IDs in commit messages or documentation.
 - Never use `!` after the commit type/scope or frame changes as breaking changes.
 - Never add trailers of any kind.
 - Write commit messages from a file using `git commit -F <file> --cleanup=whitespace`.

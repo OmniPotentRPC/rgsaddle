@@ -17,7 +17,7 @@ algorithms/, /AIP Advances/ 15 (2025), doi:10.1063/5.0283639.  These papers
 are cited first because they are the direct provenance of the implementation
 and its comparisons; they did not introduce PAFI or OH-TST.
 
-This crate owns the plane geometry, the interface to a constrained ensemble
+This crate implements the plane geometry, the interface to a constrained ensemble
 and the statistics of its records.  The estimators that use them (PAFI,
 OH-TST, Bennett-Chandler shooting and lambda integration) are in rgflux,
 https://github.com/OmniPotentRPC/rgflux.  The C, Fortran and Python calls of
@@ -47,13 +47,13 @@ The method sources are:
 * Symmetry-unique hard regions and rate multiplicity
 
 A dividing hyperplane is infinite.  In a crystal it can therefore intersect
-several symmetry-equivalent images of the same transition.  Sampling all of
+multiple symmetry-equivalent images of the same transition.  Sampling all of
 them is wasteful and can mix images.  =SymmetryUniqueRegion= instead builds
 the Voronoi cell of one representative configuration under point- or
 space-group operations that leave the plane invariant.  Its faces are hard
 half-spaces.  MD reflects the in-plane velocity normal to a crossed face;
-GHMC rejects an outside proposal.  There is no collective variable, spring,
-window, or soft wall.
+GHMC rejects an outside proposal.  No collective variable, spring, window, or
+soft wall is used.
 
 The region reports the number of distinct in-plane images as its
 =degeneracy=.  =RateMultiplicity= keeps that number separate from the number
@@ -75,8 +75,7 @@ hop twice.
 
 =AffineSymmetry= and =SymmetrySource= accept generic configuration-space
 point- or space-group maps.  =PeriodicSymmetryOperations= evaluates their
-per-atom displacements with =minimage::Cell=.  =readcon-core= currently
-supplies structures and cells but no generic symmetry-operation source, while
+per-atom displacements with =minimage::Cell=.  =readcon-core= supplies structures and cells but no generic symmetry-operation source, while
 =minimage= supplies periodic geometry but no space-group finder.  Automatic
 discovery therefore belongs as a future patch to one of those owning
 libraries; rgsaddle consumes operations supplied by the host and does not
@@ -143,7 +142,7 @@ R_q(v)=q+P_qv,\qquad
 \]
 
 For a non-unit normal \(n\), both occurrences of \(\nu\nu^T\) become
-\(nn^T/(n^Tn)\).  This is the arithmetic retained by PAFI.
+\(nn^T/(n^Tn)\).  PAFI retains this arithmetic.
 
 * PAFI: a fixed family of planes
 
@@ -242,7 +241,7 @@ followed by tangent projection.  Moving the pivot inside the plane is a
 gauge.  Recentering it at the sample centroid leaves the plane unchanged
 and expresses the rotational derivative as the corresponding covariance.
 
-There is one shared =Hyperplane= type;
+Both methods share one =Hyperplane= type;
 =Hyperplane::new= stores a unit normal and =Hyperplane::from_path= retains
 PAFI's path derivative only to preserve the historical \(nn^T/(n^Tn)\)
 operation order.  The analytic two-dimensional unit test of rgflux uses
@@ -271,7 +270,7 @@ published number.
 PAFI and OH-TST answer different questions on this surface.  PAFI fixes a
 reaction path \(X(s)\), samples planes normal to that path, estimates
 \(dF/ds\), and integrates a one-dimensional potential of mean force.  It
-does not rotate those planes.  OH-TST instead holds a candidate dividing
+does not rotate those planes.  OH-TST instead places a candidate dividing
 line through the saddle and varies its orientation to maximize its
 constrained free energy.  The abrupt low-angle/high-angle branch switch is
 therefore an OH-TST variational result; PAFI sees it only if a separately
@@ -357,8 +356,8 @@ V_\lambda=(1-\lambda)V_{\rm harmonic}+\lambda V_{\rm full},\qquad
 =\left\langle V_{\rm full}-V_{\rm harmonic}\right\rangle_{\lambda,{\cal H}} .
 \]
 The sampler request has an extensible observable selector and each returned
-record has named scalar observables.  The first item below is the trait of
-this crate, and the second the estimator of rgflux:
+record has named scalar observables.  The first item defines the trait of
+this crate, and the second defines the estimator of rgflux:
 
 #+begin_src rust
 trait HyperplaneSampler {
@@ -386,8 +385,8 @@ fixed-plane MD/TI use: it does not optimize or move the chosen plane.
 
 ** Complete OH-TST workflow on engine traits
 
-Amsel's Cu run demonstrates why a sampled plane factor must not be labelled
-OH-TST by itself.  The complete path has three first-class operations, all in
+Amsel's Cu run shows why a sampled plane factor must not be labelled
+OH-TST by itself.  The complete workflow separates three operations, all in
 rgflux:
 
 #+begin_src rust
@@ -406,7 +405,7 @@ configuration energies through the same engine trait.  The transmission coeffici
 and propagates unconstrained trajectories to basin commitment.  A separate
 =HyperplaneDynamics= engine trait exposes that shooting operation.
 =AnalyticSurfaceDynamics= is the BAOAB/Newtonian analytic reference.
-Pretending that =sample_hyperplane= can provide those operations would hide
+Treating =sample_hyperplane= as a substitute for those operations would omit
 the recrossing correction.  =ohtst_rate= combines the free-energy factor and
 \(\kappa\) only when both typed results are present.
 
@@ -450,7 +449,7 @@ tail whose records all lie within it counts as constant.
 =EquilibrationReport= records the floor plus selected
 discard, \(\tau\), \(N_{\mathrm{eff}}\), drift, error, threshold, and
 pass/fail.  A failed guard returns =SaddleError::NotEquilibrated=; no plane
-estimate is silently emitted.
+estimate is emitted on failure.
 
 ** Production backends
 
