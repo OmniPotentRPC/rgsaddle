@@ -1,0 +1,132 @@
+#+TITLE: Follow a reaction path from Python
+#+OPTIONS: toc:nil num:nil
+
+#+begin_export rst
+:cite:`mullerLocationSaddlePoints1979`
+#+end_export
+
+=rgsaddle.Irc= follows the intrinsic reaction coordinate (IRC) from a first-order saddle down to a minimum.
+You give it the saddle, the masses, the direction of negative curvature and a Python function with the energy and its gradient.
+It is ~IrcSession~ of the Rust library. See @@rst::doc:`the IRC session how-to <irc>`@@ for the three kinds of step and the rule that ends a branch.
+
+* Follow both branches
+
+The surface of Müller and Brown (Theor. Chim. Acta 53, 75 (1979), doi:10.1007/BF00547608) has two coordinates, here ~x~ and ~y~ of one atom.
+
+#+begin_src python
+import numpy as np
+import rgsaddle
+
+A = np.array([-200.0, -100.0, -170.0, 15.0])
+a = np.array([-1.0, -1.0, -6.5, 0.7])
+b = np.array([0.0, 0.0, 11.0, 0.6])
+c = np.array([-10.0, -10.0, -6.5, 0.7])
+x0 = np.array([1.0, 0.0, -0.5, -1.0])
+y0 = np.array([0.0, 0.5, 1.5, 1.0])
+
+
+def surface(positions):
+    x, y, z = positions[0]
+    dx, dy = x - x0, y - y0
+    terms = A * np.exp(a * dx**2 + b * dx * dy + c * dy**2)
+    gradient = [terms @ (2 * a * dx + b * dy), terms @ (b * dx + 2 * c * dy), 100.0 * z]
+    return np.array([terms.sum() + 50.0 * z**2]), np.array([gradient])
+
+
+saddle = np.array([-0.822001558733, 0.624312802815, 0.0])
+irc = rgsaddle.Irc(saddle, masses=np.ones(1), mode=np.array([0.7, -0.7, 0.0]), dx=0.05)
+
+for direction in ("forward", "reverse"):
+    irc.set_direction(direction)
+    path = irc.trace(surface)
+    print(direction, path.at_minimum, path.positions[-1].round(3), path.energies[-1].round(3))
+#+end_src
+
+#+begin_example
+forward True [-0.05   0.467  0.   ] -80.768
+reverse True [-0.558  1.442  0.   ] -146.7
+#+end_example
+
+The two energies are those of the minima in the paper, -80.768 and -146.700.
+
+The function gets one image, a =float64= array of shape =(1, 3N)=, and returns a tuple.
+The energy has shape =(1,)=.
+The gradient has shape =(1, 3N)= and is minus the force.
+The other searches of the package from one point take the same function.
+
+The sign of =mode= does not matter.
+The =forward= branch leaves along the direction whose first nonzero component is positive, and =reverse= along the opposite one.
+
+* Use an ASE calculator
+
+#+begin_src python
+def surface(positions):
+    atoms.positions = positions.reshape(-1, 3)
+    return np.array([atoms.get_potential_energy()]), -atoms.get_forces().reshape(1, -1)
+
+
+irc = rgsaddle.Irc(atoms.positions.ravel(), atoms.get_masses(), mode)
+#+end_src
+
+With masses in atomic mass units and positions in angstrom, =dx= and =path.arcs= are in amu^{1/2} angstrom.
+=force_tol= has the unit of the gradient.
+
+* Let the session find the direction
+
+A saddle search with =MinMode= ends with a mode, =MinMode.mode()=.
+Without one, =from_surface= finds the lowest mode of the mass-weighted Hessian with finite differences of the surface:
+
+#+begin_src python
+irc = rgsaddle.Irc.from_surface(surface, saddle, masses, seed)
+#+end_src
+
+=seed= is any starting direction with a part along the mode, such as the displacement between the two minima.
+
+* Read the path
+
+=trace(surface, max_steps=500)= returns an =IrcPath= with one row for each accepted point, the saddle excluded.
+
+| Attribute | Content |
+|-----------+---------|
+| =positions= | Coordinates, shape =(points, 3N)= |
+| =energies= | Energy of each point |
+| =max_forces= | Force norm of each point, the largest force on an atom unless =force_gate= selects another norm |
+| =arcs= | Mass-weighted length of the branch from the saddle to each point |
+| =at_minimum= | True when the last point is the minimum |
+| =evaluations= | Number of surface calls of the accepted steps |
+
+Running out of =max_steps= is not an error, so look at =at_minimum=.
+Another =trace= goes on from the last point and returns the whole branch.
+=step(surface)= takes one step and returns an =IrcReport= with the same numbers for its point.
+A =trace= costs less than the same number of =step= calls, because it keeps the gradient of the last point.
+
+* When a path fails
+
+The exception says which branch failed, at which step and how far from the saddle:
+
+#+begin_example
+rgsaddle._core.NumericalError: IRC reverse branch, step 4 from arc length 0.15: non-finite value in irc energy
+#+end_example
+
+| Cause | Exception |
+|-------+-----------|
+| The surface raises | The same exception. From Python 3.11 it has the place on the path as a note |
+| The surface returns something else than two =float64= arrays | =TypeError= |
+| An array of the surface has the wrong shape | =ValueError= with both shapes |
+| An energy or a gradient that is not finite | =NumericalError= |
+| No step lowers the energy, for example because the surface returns forces | =RuntimeError= from =trace= |
+| No step can be computed | =RuntimeError= |
+| A wrong argument of the constructor | =ValueError= |
+
+The points before the failure are not lost.
+=irc.path()= returns them, =irc.position()= is the last of them, and another =trace= goes on from there:
+
+#+begin_src python
+try:
+    path = irc.trace(surface)
+except ConnectionError:
+    restart_the_server()
+    path = irc.trace(surface)
+#+end_src
+
+A second call on a session that is still at work, from another thread or from its own surface, raises =RuntimeError=.

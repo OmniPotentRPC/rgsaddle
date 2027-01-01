@@ -12,7 +12,7 @@ Lengths are a `u8` or an `i8`. The same harnesses with an `i64`
 nondeterministic length did not finish in 90 seconds, and a hosted
 runner was stopped while `cap_max_abs` was still running. That was the
 encoding of the length, not an unsupported construct. No harness is
-deferred to a schedule. The session body is not reached. Two bodies are
+deferred to a schedule. The session body is not reached. Three bodies are
 replaced under `cfg(kani)`, described below, because leaving them in the
 proof drops the build. Every other callee is the real function.
 A shard that does not report success fails the workflow.
@@ -40,8 +40,14 @@ in `open_band`. That session reaches thread locals with a destructor in
 `minimage` 0.4 and `linkcell` 0.10, and the standard library reaches
 `catch_unwind` for them. A thread local without a destructor compiles.
 Under `cfg(kani)` `open_band` panics, so a proof that succeeds also
-shows that no null or short input reaches it. A harness other than
-these two and `indexk_step_at_null_and_short` calls the real function.
+shows that no null or short input reaches it.
+
+`rgsaddle_irc_create` and `rgsaddle_irc_create_from_surface` share the
+third stub. They store the reason of a refusal for `rgsaddle_last_error`,
+in a thread local with a destructor. Under `cfg(kani)` `set_last_error`
+and `record` store nothing. The proofs check the returned pointer, and
+the text is checked by the tests. A harness other than these four and
+`indexk_step_at_null_and_short` calls the real function.
 
 `model-checking/kani-github-action` defaults to `cargo-kani` with no
 arguments. That command enables `faer` and compiles `pulp` before this

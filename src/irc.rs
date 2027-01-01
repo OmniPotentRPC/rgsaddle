@@ -303,7 +303,7 @@ impl IrcSession {
     /// [`SaddleError::Shape`] when `saddle` is empty or not a multiple of 3, or when
     /// `masses` (`N`) or `mode` (`3N`) do not match it.
     /// [`SaddleError::NonFinite`] when a mass is not finite, and
-    /// [`SaddleError::Invalid`] when a mass is not positive.
+    /// [`SaddleError::Invalid`] when a mass is not positive or `mode` has no length.
     pub fn new(
         config: IrcConfig,
         saddle: Array1<f64>,
@@ -337,7 +337,8 @@ impl IrcSession {
     ///
     /// # Errors
     ///
-    /// [`SaddleError::Shape`] when `saddle` is empty or `mode` differs in length.
+    /// [`SaddleError::Shape`] when `saddle` is empty or `mode` differs in length, and
+    /// [`SaddleError::Invalid`] when `mode` has no length.
     pub fn new_euclidean(
         config: IrcConfig,
         saddle: Array1<f64>,
@@ -384,6 +385,9 @@ impl IrcSession {
             return Err(SaddleError::Shape(
                 "coordinate weights and mode must match the saddle".into(),
             ));
+        }
+        if nrm2(metric.multiply_sqrt(mode.view())?.view()) <= 1e-16 {
+            return Err(SaddleError::Invalid("irc mode has no length".into()));
         }
         let sqrtm = metric.sqrt_vector();
         let kick = if config.kick > 0.0 {
@@ -528,9 +532,6 @@ impl IrcSession {
     fn kick_vector(&self, direction: IrcDirection) -> Result<Array1<f64>, SaddleError> {
         let mw = self.metric.multiply_sqrt(self.mode.view())?;
         let n = nrm2(mw.view());
-        if n <= 1e-16 {
-            return Ok(Array1::zeros(self.mode.len()));
-        }
         let scaled = mw.mapv(|component| self.kick * (component / n));
         let mut v0ts = self.metric.divide_sqrt(scaled.view())?;
         // Sella: first nonzero of v0ts is positive, then reverse is -v0ts.
@@ -1133,7 +1134,10 @@ fn require_finite(energy: f64, g: &Array1<f64>, n: usize) -> Result<(), SaddleEr
             "irc gradient length differs from the masses".into(),
         ));
     }
-    if !energy.is_finite() || !g.iter().all(|v| v.is_finite()) {
+    if !energy.is_finite() {
+        return Err(SaddleError::NonFinite("irc energy"));
+    }
+    if !g.iter().all(|v| v.is_finite()) {
         return Err(SaddleError::NonFinite("irc gradient"));
     }
     Ok(())
@@ -1622,6 +1626,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_mode_without_length_is_refused() {
+        let built = IrcSession::new(
+            IrcConfig::default(),
+            Array1::zeros(3),
+            Array1::ones(1),
+            Array1::zeros(3),
+            IrcDirection::Reverse,
+        );
+        assert!(matches!(built, Err(SaddleError::Invalid(_))));
     }
 
     #[test]
