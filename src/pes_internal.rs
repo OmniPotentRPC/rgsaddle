@@ -294,6 +294,48 @@ impl InternalPes {
             .map_or(crate::topology::PAPER_SV_TOL, |a| a.sv_tol())
     }
 
+    /// Active Wilson Jacobian (`n_int x p`) spanning the chart's range basis.
+    pub(crate) fn active_jacobian(&self) -> Result<Array2<f64>, SaddleError> {
+        if self.auto.is_some() {
+            self.real_jacobian()
+        } else {
+            self.b_matrix_active()
+        }
+    }
+
+    /// Update the `u`-projected subspace block `U^T H U` in place to `h_free`
+    /// via at most `r = u.ncols()` rank-1 mode seeds (`O(r * n_int^2)` instead
+    /// of diagonalizing the full redundant `n_int x n_int` Hessian).
+    pub(crate) fn update_free_block(
+        &mut self,
+        u: &Array2<f64>,
+        h_free: &Array2<f64>,
+    ) -> Result<(), SaddleError> {
+        let r = u.ncols();
+        if r == 0 {
+            return Ok(());
+        }
+        let h = self.hess.hessian();
+        let old_free = crate::geom::u_t_h_u(u, h);
+        let mut delta = h_free - &old_free;
+        for i in 0..r {
+            for j in (i + 1)..r {
+                let v = 0.5 * (delta[(i, j)] + delta[(j, i)]);
+                delta[(i, j)] = v;
+                delta[(j, i)] = v;
+            }
+        }
+        let (evals, evecs) = crate::eigensolve::exact_eigh(delta.view())?;
+        for k in 0..r {
+            if evals[k].abs() <= 1e-15 {
+                continue;
+            }
+            let mode = u.dot(&evecs.column(k));
+            self.hess.seed_mode(&mode, 1.0 + evals[k]);
+        }
+        Ok(())
+    }
+
     /// Jacobian of the internals with respect to the real atoms alone at the
     /// living geometry (`n_int x 3N`).
     pub(crate) fn real_jacobian(&self) -> Result<Array2<f64>, SaddleError> {

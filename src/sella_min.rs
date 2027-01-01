@@ -635,9 +635,23 @@ impl SellaMinSession {
             return Err(SaddleError::NonFinite("sella prediction"));
         }
         let vg = Vector::from_host(g_int.clone());
+        let j_act = pes.active_jacobian()?;
+        let wilson = crate::topology::Wilson::new(&j_act, pes.sv_tol())?;
+        let nred = wilson.rank();
         let h = pes.hessian().hessian();
-        let (evals, evecs) = crate::exact_eigh(h.view())?;
-        let mut s = qn_restricted(&evals, &evecs, &g_int, 0, self.delta);
+        let mut s = if nred == 0 {
+            Array1::zeros(g_int.len())
+        } else if nred < h.nrows() {
+            let u = wilson.range_basis();
+            let g_red = crate::geom::u_t_vec(&u, &g_int);
+            let h_red = crate::geom::u_t_h_u(&u, h);
+            let (evals, evecs) = crate::exact_eigh(h_red.view())?;
+            let s_red = qn_restricted(&evals, &evecs, &g_red, 0, self.delta);
+            u.dot(&s_red)
+        } else {
+            let (evals, evecs) = crate::exact_eigh(h.view())?;
+            qn_restricted(&evals, &evecs, &g_int, 0, self.delta)
+        };
         if self.config.restricted == crate::RestrictedKind::MaxInternalStep {
             let w = crate::restricted::weights_for_equalities(pes.chart());
             s = crate::mis_clip(&s, &w, self.delta);

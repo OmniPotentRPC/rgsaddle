@@ -3,8 +3,9 @@
 use ndarray::{Array1, ArrayView1};
 use rgsaddle::mic::Cell;
 use rgsaddle::{
-    CartAxis, Constraints, ForceGate, HessUpdate, PointSurface, SaddleError, SellaMinConfig,
-    SellaMinSession, SellaSaddleConfig, SellaSaddleSession, TopologyConfig, Translation,
+    CartAxis, Constraints, ForceGate, HessUpdate, InternalTopology, PointSurface, SaddleError,
+    SellaMinConfig, SellaMinSession, SellaSaddleConfig, SellaSaddleSession, TopologyConfig,
+    Translation,
 };
 
 struct SlabAdsorbateSurface {
@@ -147,6 +148,24 @@ fn periodic_frozen_slab_auto_internal_min_and_saddle_keep_substrate_fixed() {
     let n_atoms = elements.len();
     let masses = Array1::from_elem(n_atoms, 195.084);
     let topo = TopologyConfig::default();
+
+    // Active-region topology must stay compact on close-packed frozen slabs
+    // without losing completeness over the 15 mobile degrees of freedom.
+    let active_topo = InternalTopology::from_geometry_frozen(
+        &elements,
+        start.view(),
+        Some(&cell),
+        &frozen,
+        &topo,
+    )
+    .unwrap();
+    assert!(active_topo.check().complete);
+    assert_eq!(active_topo.check().rank, 15);
+    assert!(
+        active_topo.n_int() < 400,
+        "frozen periodic slab generated {} redundant internals",
+        active_topo.n_int()
+    );
 
     // 1. Minimization in automatic active-region internals.
     let min_surface = SlabAdsorbateSurface {

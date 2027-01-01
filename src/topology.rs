@@ -1015,7 +1015,7 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
-            if linear.is_empty() {
+            if linear.is_empty() || (self.has_frozen() && self.is_frozen(j)) {
                 continue;
             }
             let mut dummy: Option<usize> = None;
@@ -1093,7 +1093,7 @@ impl<'a> Builder<'a> {
             }
         }
         for (j, covered) in inside_torsion.into_iter().enumerate() {
-            if covered {
+            if covered || (self.has_frozen() && self.is_frozen(j)) {
                 continue;
             }
             let list = self.real_neighbours(j);
@@ -1219,6 +1219,18 @@ impl<'a> Builder<'a> {
         let bonds: Vec<BondKey> = self.bonds.iter().copied().collect();
         for b in bonds {
             let (j, k, t) = (b.i, b.j, b.shift);
+            if self.has_frozen() {
+                // Bonds touching a frozen anchor are already oriented by bonds
+                // and bends; close-packed lattice edges (both endpoints at
+                // coordination >= 6) are triangulated by bonds and angles and
+                // would otherwise generate O(E * deg^2) redundant dihedrals.
+                if self.is_frozen(j)
+                    || self.is_frozen(k)
+                    || (self.nbrs[j].len() >= 6 && self.nbrs[k].len() >= 6)
+                {
+                    continue;
+                }
+            }
             let to_k = Nbr { atom: k, shift: t };
             let to_j = Nbr {
                 atom: j,
