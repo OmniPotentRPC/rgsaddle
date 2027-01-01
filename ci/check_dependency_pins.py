@@ -45,8 +45,8 @@ OWN = frozenset(
 # needs linkcell 0.9 and minimage 0.3, and rgpot-core 5.0 needs linkcell 0.9.
 # Both use them only inside, so no type of the older copy meets one of
 # rgsaddle. readcon-core 0.27 needs dlpk 0.1. That copy has no C symbols,
-# and rgsaddle hands no dlpk type to readcon-core. Two copies of the current release still fail. Remove an entry
-# when neither crate needs it.
+# and rgsaddle hands no dlpk type to readcon-core. Two copies of the current
+# release still fail. Remove an entry when no crate here needs it.
 BEHIND = {"dlpk": "0.1.", "linkcell": "0.9.", "minimage": "0.3."}
 SHA = re.compile(r"[0-9a-f]{40}")
 LOCKED_GIT = re.compile(
