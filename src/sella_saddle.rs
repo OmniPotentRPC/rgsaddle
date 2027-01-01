@@ -13,6 +13,7 @@ use ndarray::{Array1, Array2, s};
 use rgmin::Manifold;
 use rgmin::vecops::{Vector, axpy, dot, vdot, vnrm2};
 
+use crate::climbed_mode::ClimbedModes;
 use crate::constraints::Constraints;
 use crate::error::SaddleError;
 use crate::geom::{SellaGeom, TrustSchedule, accepted_trust};
@@ -138,6 +139,7 @@ struct TrialModel {
     hvp_since: i32,
     steps_since_diag: usize,
     ritz_v: Option<Array2<f64>>,
+    climbed: ClimbedModes,
 }
 
 /// Which per-atom bound a Cartesian step carries.
@@ -189,6 +191,7 @@ pub struct SellaSaddleSession {
     restarts: usize,
     /// The most recent of them.
     last_rebuild: Option<crate::RebuildReport>,
+    climbed: ClimbedModes,
 }
 
 impl SellaSaddleSession {
@@ -235,6 +238,7 @@ impl SellaSaddleSession {
             atom_delta,
             restarts: 0,
             last_rebuild: None,
+            climbed: ClimbedModes::default(),
         })
     }
 
@@ -263,6 +267,7 @@ impl SellaSaddleSession {
             atom_delta,
             restarts: 0,
             last_rebuild: None,
+            climbed: ClimbedModes::default(),
         })
     }
 
@@ -293,6 +298,7 @@ impl SellaSaddleSession {
             atom_delta,
             restarts: 0,
             last_rebuild: None,
+            climbed: ClimbedModes::default(),
         })
     }
 
@@ -344,6 +350,7 @@ impl SellaSaddleSession {
             atom_delta,
             restarts: 0,
             last_rebuild: None,
+            climbed: ClimbedModes::default(),
         })
     }
 
@@ -383,6 +390,7 @@ impl SellaSaddleSession {
             atom_delta,
             restarts: 0,
             last_rebuild: None,
+            climbed: ClimbedModes::default(),
         })
     }
 
@@ -414,6 +422,7 @@ impl SellaSaddleSession {
             atom_delta,
             restarts: 0,
             last_rebuild: None,
+            climbed: ClimbedModes::default(),
         })
     }
 
@@ -446,6 +455,7 @@ impl SellaSaddleSession {
             atom_delta,
             restarts: 0,
             last_rebuild: None,
+            climbed: ClimbedModes::default(),
         })
     }
 
@@ -577,6 +587,7 @@ impl SellaSaddleSession {
         self.hvp_started = false;
         self.hvp_since = 0;
         self.atom_delta = atomic_ceiling(self.config.delta);
+        self.climbed.forget();
     }
 
     /// Rebuild an automatic chart that has gone stale, before the
@@ -1050,6 +1061,7 @@ impl SellaSaddleSession {
             hvp_since: self.hvp_since,
             steps_since_diag: self.steps_since_diag,
             ritz_v: self.ritz_v.clone(),
+            climbed: self.climbed.clone(),
         }
     }
 
@@ -1072,6 +1084,7 @@ impl SellaSaddleSession {
         self.hvp_since = saved.hvp_since;
         self.steps_since_diag = saved.steps_since_diag;
         self.ritz_v = saved.ritz_v.clone();
+        self.climbed = saved.climbed.clone();
         Ok(())
     }
 
@@ -1132,7 +1145,7 @@ impl SellaSaddleSession {
             crate::geom::u_t_h_u(&u, pes.hessian().hessian())
         };
         let vg = Vector::from_host(g_r.clone());
-        let (evals, evecs) = match crate::eigensolve::exact_eigh(h_free.view()) {
+        let (mut evals, mut evecs) = match crate::eigensolve::exact_eigh(h_free.view()) {
             Ok(pair) => pair,
             Err(err) => {
                 self.restore_trial(&saved)?;
@@ -1146,6 +1159,7 @@ impl SellaSaddleSession {
             AtomCeiling::Off | AtomCeiling::OverEuclidean => self.atom_delta,
         };
         let order = self.config.order.max(1);
+        self.climbed.lead(&mut evals, &mut evecs, Some(&u), order);
         let basis = CartesianPrfo {
             evals: &evals,
             evecs: &evecs,
@@ -1391,25 +1405,28 @@ impl SellaSaddleSession {
             let u = wilson.range_basis();
             let g_red = crate::geom::u_t_vec(&u, &g_int);
             let h_red = crate::geom::u_t_h_u(&u, &h);
-            let (evals, evecs) = match self.diag_free(&h_red) {
+            let (mut evals, mut evecs) = match self.diag_free(&h_red) {
                 Ok(pair) => pair,
                 Err(err) => {
                     self.restore_trial(&saved)?;
                     return Err(err);
                 }
             };
-            let s_red =
-                prfo_trust_region(&evals, &evecs, &g_red, self.config.order.max(1), self.delta);
+            let order = self.config.order.max(1);
+            self.climbed.lead(&mut evals, &mut evecs, Some(&u), order);
+            let s_red = prfo_trust_region(&evals, &evecs, &g_red, order, self.delta);
             u.dot(&s_red)
         } else {
-            let (evals, evecs) = match self.diag_free(&h) {
+            let (mut evals, mut evecs) = match self.diag_free(&h) {
                 Ok(pair) => pair,
                 Err(err) => {
                     self.restore_trial(&saved)?;
                     return Err(err);
                 }
             };
-            prfo_trust_region(&evals, &evecs, &g_int, self.config.order.max(1), self.delta)
+            let order = self.config.order.max(1);
+            self.climbed.lead(&mut evals, &mut evecs, None, order);
+            prfo_trust_region(&evals, &evecs, &g_int, order, self.delta)
         };
         if let Some(w) = weights.as_ref() {
             s = crate::mis_clip(&s, w, self.delta);
@@ -1496,7 +1513,7 @@ impl SellaSaddleSession {
         }
         let saved = self.trial_model();
         let vg = Vector::from_host(g_p.clone());
-        let (evals, evecs) = match self.diag_free(&h) {
+        let (mut evals, mut evecs) = match self.diag_free(&h) {
             Ok(pair) => pair,
             Err(err) => {
                 self.restore_trial(&saved)?;
@@ -1504,6 +1521,7 @@ impl SellaSaddleSession {
             }
         };
         let order = self.config.order.max(1);
+        self.climbed.lead(&mut evals, &mut evecs, None, order);
         let mut s = if self.config.restricted.wants_unrestricted_ambient() {
             crate::prfo::PartitionedRationalFunctionOptimization::new(order).get_s(
                 &evals,
@@ -1600,7 +1618,7 @@ impl SellaSaddleSession {
         self.config.restricted.refuse_internal()?;
         let saved = self.trial_model();
         let vg = Vector::from_host(g_p.clone());
-        let (evals, evecs) = match self.diag_free(&h) {
+        let (mut evals, mut evecs) = match self.diag_free(&h) {
             Ok(pair) => pair,
             Err(err) => {
                 self.restore_trial(&saved)?;
@@ -1618,7 +1636,9 @@ impl SellaSaddleSession {
         } else {
             None
         };
-        let mut s = prfo_trust_region(&evals, &evecs, &g_p, self.config.order.max(1), self.delta);
+        let order = self.config.order.max(1);
+        self.climbed.lead(&mut evals, &mut evecs, None, order);
+        let mut s = prfo_trust_region(&evals, &evecs, &g_p, order, self.delta);
         if let Some(w) = weights.as_ref() {
             let dq = s.slice(s![..nint]).to_owned();
             let clipped = crate::mis_clip(&dq, w, self.delta);

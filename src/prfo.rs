@@ -3,8 +3,10 @@
 //! Baker, *J. Comput. Chem.* 7 (1986) 385,
 //! <https://doi.org/10.1002/jcc.540070402>, splits an index-1 step
 //! into two rational-function problems: a 2 by 2 problem that
-//! maximizes along the lowest mode, and one problem that minimizes
-//! on the complement. Besalu and Bofill, *Theor. Chem. Acc.* 100
+//! maximizes along one mode, and one problem that minimizes
+//! on the complement. The complement takes the size of each of its
+//! curvatures, so that a second negative one does not draw the step
+//! along a mode without force. Besalu and Bofill, *Theor. Chem. Acc.* 100
 //! (1998) 265, <https://doi.org/10.1007/s002140050387>, scale that
 //! augmented Hessian by `alpha` and solve `alpha` so the step lies
 //! inside the trust sphere. `alpha = 1` is the pure partition. A
@@ -24,7 +26,7 @@
 //! components in eV/(Angstrom sqrt(amu)) and steps in Angstrom sqrt(amu).
 //! `alpha` is dimensionless.
 
-use ndarray::{Array1, ArrayView1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use crate::error::SaddleError;
 use crate::linalg::l2;
@@ -35,14 +37,14 @@ use crate::nichols::{mass_weight, masses_or_ones, sym_eigh};
 /// There is no default; pass the kind explicitly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrfoKind {
-    /// Maximize along the lowest mode and minimize along the rest.
+    /// Maximize along the first mode and minimize along the rest.
     Index1,
     /// Minimize along every mode. One restricted-step RFO.
     Minimize,
 }
 
 fn secular_minimize(evals: &[f64], gradient: &[f64], alpha: f64) -> Result<f64, SaddleError> {
-    let e0 = evals[0];
+    let e0 = evals.iter().copied().fold(f64::INFINITY, f64::min);
     let mut g2 = 0.0;
     for g in gradient {
         g2 += g * g;
@@ -81,9 +83,11 @@ fn maximize_root(curvature: f64, gradient: f64, alpha: f64) -> f64 {
 
 /// Partitioned RFO step in the eigenbasis at a fixed scaling `alpha`.
 ///
-/// `evals` ascend. `gradient` is the energy gradient in that basis.
-/// [`PrfoKind::Index1`] maximizes mode 0. [`PrfoKind::Minimize`]
-/// minimizes every mode.
+/// `gradient` is the energy gradient in the basis of `evals`.
+/// [`PrfoKind::Index1`] maximizes along mode 0, with the sign of its
+/// curvature, and minimizes along the others. [`PrfoKind::Minimize`]
+/// minimizes along every mode. A minimization takes the size of each
+/// curvature, so the order of those modes does not matter.
 ///
 /// `evals` and `gradient` have the same length `n`, in the units of the
 /// module docs. `alpha` is positive and finite; `1.0` is the pure partition
@@ -133,11 +137,13 @@ pub fn partitioned_rfo_eigen(
         0
     };
     if min_from < n {
-        let eps: Vec<f64> = evals.iter().skip(min_from).copied().collect();
+        let eps: Vec<f64> = evals.iter().skip(min_from).map(|e| e.abs()).collect();
         let g: Vec<f64> = gradient.iter().skip(min_from).copied().collect();
-        let mu = secular_minimize(&eps, &g, alpha)?;
-        for i in min_from..n {
-            step[i] = gradient[i] / (mu - evals[i]);
+        if g.iter().any(|&value| value != 0.0) {
+            let mu = secular_minimize(&eps, &g, alpha)?;
+            for (k, (&size, &force)) in eps.iter().zip(&g).enumerate() {
+                step[min_from + k] = force / (mu - size);
+            }
         }
     }
     if step.iter().any(|v| !v.is_finite()) {
@@ -285,18 +291,23 @@ pub fn restricted_prfo_displacement(
     trust_radius: f64,
     kind: PrfoKind,
 ) -> Result<Array1<f64>, SaddleError> {
-    restricted_prfo_with_lowest(hessian, gradient, masses, trust_radius, kind).map(|(dx, _)| dx)
+    restricted_prfo_with_lowest(hessian, gradient, masses, trust_radius, kind, |_, _| Ok(0))
+        .map(|(dx, _)| dx)
 }
 
 /// [`restricted_prfo_displacement`] and the lowest eigenvalue of the
 /// mass-weighted Hessian it diagonalized, so a caller that reports the
 /// curvature does not diagonalize the same matrix twice.
+///
+/// `climb` gets the ascending eigenvalues and the eigenvectors, one in each
+/// column, and returns the mode that [`PrfoKind::Index1`] maximizes along.
 pub(crate) fn restricted_prfo_with_lowest(
     hessian: ArrayView2<f64>,
     gradient: ArrayView1<f64>,
     masses: Option<ArrayView1<f64>>,
     trust_radius: f64,
     kind: PrfoKind,
+    climb: impl FnOnce(&Array1<f64>, &Array2<f64>) -> Result<usize, SaddleError>,
 ) -> Result<(Array1<f64>, f64), SaddleError> {
     let n = gradient.len();
     if hessian.nrows() != n || hessian.ncols() != n {
@@ -309,7 +320,12 @@ pub(crate) fn restricted_prfo_with_lowest(
     }
     let mass = masses_or_ones(n, masses)?;
     let weighted = mass_weight(hessian, &mass)?;
-    let (evals, evecs) = sym_eigh(weighted.view())?;
+    let (mut evals, mut evecs) = sym_eigh(weighted.view())?;
+    let lowest = evals[0];
+    if kind == PrfoKind::Index1 {
+        let first = climb(&evals, &evecs)?;
+        crate::climbed_mode::to_front(&mut evals, &mut evecs, &[first]);
+    }
     let mut gradient_eig = Array1::<f64>::zeros(n);
     for k in 0..n {
         let mut acc = 0.0;
@@ -326,7 +342,7 @@ pub(crate) fn restricted_prfo_with_lowest(
         trust_radius,
         kind,
     )?;
-    Ok((dx, evals[0]))
+    Ok((dx, lowest))
 }
 
 mod sella;

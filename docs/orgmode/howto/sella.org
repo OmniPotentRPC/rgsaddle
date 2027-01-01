@@ -171,6 +171,9 @@ That study is Goswami, Masterov, Kamath, Peña-Torres and Jónsson.
 Its paper is J. Chem. Theory Comput. 21, 7935 (2025), digital object identifier (DOI) 10.1021/acs.jctc.5c00866.
 This session takes the partitioned rational function optimization (P-RFO) step of Baker.
 That paper is J. Comput. Chem. 7, 385 (1986), doi:10.1002/jcc.540070402.
+The step differs from the one of Sella in two ways.
+Along the modes that it does not climb, it takes the size of each curvature, so a second negative one does not draw the step up to the trust radius.
+From step to step it keeps climbing the same modes while their curvatures are negative, where Sella always climbs the lowest.
 Hermes, Sargsyan, Najm and Zádor describe Sella's iterative diagonalization and its ~symm=2~ products.
 Their paper is J. Chem. Theory Comput. 18, 6974 (2022), doi:10.1021/acs.jctc.2c00395.
 

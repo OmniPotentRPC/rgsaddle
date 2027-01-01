@@ -82,6 +82,7 @@ jobs:
           cargo run --release --example band_scaling -- minmode 7 dimer 1
           cargo run --release --example minmode_calls
           cargo run --release --example step_controls
+          cargo run --release --example cluster_saddle
           cargo run --release --example fixed_slab_precon
           cargo run --release --example akmc_strain
           cargo run --release --example elastic_field_bench -- 2000

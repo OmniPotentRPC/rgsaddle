@@ -1105,7 +1105,8 @@ typedef enum {
  * Cartesian energy Hessian. `gradient` is dE/dx. `masses` is per
  * coordinate, or NULL for unit mass. `mode` is `rgsaddle_prfo_t`.
  * The Euclidean norm of `displacement` is at most `trust_radius`.
- * Index-1 maximizes the lowest mode and minimizes the rest.
+ * Index-1 maximizes along the lowest mode and minimizes along the rest,
+ * also along one with a negative curvature.
  */
 rgsaddle_status_t rgsaddle_prfo_step(int64_t n, const double *gradient,
                                      const double *hessian, const double *masses,
