@@ -57,6 +57,9 @@
 #[macro_use]
 mod config;
 
+/// Which mode of the Hessian an index-1 search climbs.
+mod climbed_mode;
+
 mod vec3;
 
 pub mod arc_path;
