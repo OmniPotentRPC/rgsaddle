@@ -1,9 +1,10 @@
 #+title: Cyclic block factorization
 #+options: toc:nil num:nil author:nil
 
-=block_cyclic= factors a ring of at least three beads.
+=block_cyclic= factors a ring of at least two beads.
 Each diagonal block is an =n= by =n= matrix supplied by the caller.
 Every neighbor coupling, including the corner that closes the ring, is =-spring= times the identity.
+Two beads are each other's neighbor on both sides, so their coupling is =-2 spring=.
 The open chain is eliminated by block Thomas.
 The last bead is the Schur complement of that chain.
 The log absolute determinant and the negative count add across those complements (Haynsworth).
@@ -22,24 +23,47 @@ That rotation is the preferred one.
 A complement with an eigenvalue inside the relative zero tolerance fails that rotation.
 The failure does not, by itself, make the ring singular.
 The next rotation, starting one bead later, is tried, and so on around the ring.
-The first rotation whose complements all lie outside the tolerance is the factor.
-It stores the open-chain inverses and the inverse of the closing Schur complement.
+A rotation without such a complement is not yet a factor.
+Every rotation is checked against the whole ring before it counts, as the next section describes.
+The first rotation that passes stores the open-chain inverses and the inverse of the closing Schur complement.
 
 The spring-squared term in each complement is applied as two scalings by =spring=.
 Forming =spring * spring= overflows for a large finite spring, and scaling twice keeps a well-conditioned complement finite.
 
-When every rotation meets a zero complement, the ring is assembled into one dense matrix of =beads * n= rows and factored from its spectrum.
+* Check against the whole ring
+The complements alone do not decide whether a ring is singular.
+Each one is compared with its own size, and its rounding grows with the number of beads.
+The ring of a free particle is singular, yet its last complement can lie outside its own tolerance.
+A nearly zero complement inside the chain can pass its own tolerance too, and then costs the factor most of its digits.
+Trying more rotations adds chances for both.
+
+The solves of a rotation therefore propose a vector \(x\).
+The smallest \(\lvert\lambda\rvert\) of a symmetric matrix is at most \(\lVert M x \rVert / \lVert x \rVert\).
+When that bound is inside the relative zero tolerance of the whole ring, the ring is singular and no further rotation is tried.
+The bound does not rest on the accuracy of the factor, so an inexact factor cannot make a regular ring look singular.
+A rotation whose solves leave a residual far above that tolerance is not used, and the next one is tried.
+
+* Dense matrix
+Some regular rings have no usable rotation.
+Three beads of one coordinate, with every diagonal entry and the spring equal to 1, have the eigenvalues 2, 2, and -1, and every rotation meets a zero complement.
+Such a ring is assembled into one dense matrix of =beads * n= rows and factored from its spectrum.
 If that spectrum has full rank, the assembled inverse replaces the block Thomas factors.
 The log absolute determinant and the negative count then come from the assembled eigenvalues.
 
-* Singular criterion
-=SaddleError::Singular= is returned only when an assembled eigenvalue lies inside the relative zero tolerance.
-The tolerance is =relative_zero_tolerance(scale, n)=, with =scale= the largest absolute eigenvalue and =n= the number of rows.
-An eigenvalue is inside the tolerance when its absolute value is less than or equal to that product.
-A zero complement of one rotation is not this error when another rotation, or the assembled spectrum, has full rank.
+The dense matrix has =(beads * n)^2= entries, which would be about 19 GB for 64 beads of 762 coordinates.
+It is formed only up to =DENSE_ROWS_MAX= rows, which is 8192, or 0.5 GB for the matrix alone.
+A larger ring without a usable rotation is =SaddleError::Solver=.
 
-The index on the error is the preferred rotation's complement.
-It is the index, in that rotation's bead order, of the first complement whose eigenvalue fell inside the tolerance.
+* Singular criterion
+=SaddleError::Singular= means that the ring has an eigenvalue inside the relative zero tolerance of the whole ring.
+The tolerance is =relative_zero_tolerance(scale, rows)=, with =rows= equal to =beads * n=.
+In the check of a rotation, =scale= is the largest row norm of the blocks or the absolute spring, whichever is larger.
+In the dense matrix, =scale= is the largest absolute eigenvalue.
+An eigenvalue is inside the tolerance when its absolute value is less than or equal to that product.
+A shift =tau= that has to lift a zero eigenvalue must be larger than this tolerance.
+
+The index on the error is the caller bead of the first complement that failed on the preferred rotation.
+When no complement failed there, it is the closing bead of the rotation that showed the singular ring.
 It is not an index into the assembled spectrum.
 A pivot inside the tolerance is not replaced by a finite value, because that substitution would change every later Schur complement.
 
