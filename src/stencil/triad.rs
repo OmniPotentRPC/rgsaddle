@@ -223,57 +223,393 @@ pub fn unit_tangent_into(
     energy_next: f64,
     mut out: ArrayViewMut1<f64>,
 ) -> Result<(), SaddleError> {
-    enum Pick {
-        Next,
-        Prev,
-        Mix { next: f64, prev: f64 },
-    }
-    let pick = match kind {
-        TangentRule::Simple => Pick::Next,
-        TangentRule::Improved => {
-            if energy_next > energy && energy > energy_prev {
-                Pick::Next
-            } else if energy > energy_next && energy_prev > energy {
-                Pick::Prev
-            } else {
-                let energy_diff_prev = energy_prev - energy;
-                let energy_diff_next = energy_next - energy;
-                let min_diff = energy_diff_prev.abs().min(energy_diff_next.abs());
-                let max_diff = energy_diff_prev.abs().max(energy_diff_next.abs());
-                if energy_diff_prev > energy_diff_next {
-                    Pick::Mix {
-                        next: min_diff,
-                        prev: max_diff,
-                    }
+    let chosen = Pick::of(kind, energy, energy_prev, energy_next);
+    chosen.fill(pos_diff_next, pos_diff_prev, out.view_mut());
+    settle(out, pos_diff_next, pos_diff_prev, |v, _| unit_in_place(v))
+}
+
+/// Segment, or blend of both segments, that a tangent rule selects.
+#[derive(Clone, Copy)]
+enum Pick {
+    Next,
+    Prev,
+    Mix { next: f64, prev: f64 },
+}
+
+impl Pick {
+    fn of(kind: TangentRule, energy: f64, energy_prev: f64, energy_next: f64) -> Self {
+        match kind {
+            TangentRule::Simple => Pick::Next,
+            TangentRule::Improved => {
+                if energy_next > energy && energy > energy_prev {
+                    Pick::Next
+                } else if energy > energy_next && energy_prev > energy {
+                    Pick::Prev
                 } else {
-                    Pick::Mix {
-                        next: max_diff,
-                        prev: min_diff,
+                    let energy_diff_prev = energy_prev - energy;
+                    let energy_diff_next = energy_next - energy;
+                    let min_diff = energy_diff_prev.abs().min(energy_diff_next.abs());
+                    let max_diff = energy_diff_prev.abs().max(energy_diff_next.abs());
+                    if energy_diff_prev > energy_diff_next {
+                        Pick::Mix {
+                            next: min_diff,
+                            prev: max_diff,
+                        }
+                    } else {
+                        Pick::Mix {
+                            next: max_diff,
+                            prev: min_diff,
+                        }
                     }
                 }
             }
         }
-    };
-    match pick {
-        Pick::Next => out.assign(&pos_diff_next),
-        Pick::Prev => out.assign(&pos_diff_prev),
-        Pick::Mix { next, prev } => Zip::from(out.view_mut())
-            .and(pos_diff_next)
-            .and(pos_diff_prev)
-            .for_each(|t, &n, &p| *t = n * next + p * prev),
     }
-    if unit_in_place(out.view_mut()) {
+
+    fn fill(
+        self,
+        pos_diff_next: ArrayView1<f64>,
+        pos_diff_prev: ArrayView1<f64>,
+        mut out: ArrayViewMut1<f64>,
+    ) {
+        match self {
+            Pick::Next => out.assign(&pos_diff_next),
+            Pick::Prev => out.assign(&pos_diff_prev),
+            Pick::Mix { next, prev } => Zip::from(out.view_mut())
+                .and(pos_diff_next)
+                .and(pos_diff_prev)
+                .for_each(|t, &n, &p| *t = n * next + p * prev),
+        }
+    }
+}
+
+/// Normalize the candidate in `out`, or else the forward and then the
+/// backward segment. `unit` gets each vector and whether it is the candidate.
+fn settle(
+    mut out: ArrayViewMut1<f64>,
+    pos_diff_next: ArrayView1<f64>,
+    pos_diff_prev: ArrayView1<f64>,
+    unit: impl Fn(ArrayViewMut1<f64>, bool) -> bool,
+) -> Result<(), SaddleError> {
+    if unit(out.view_mut(), true) {
         return Ok(());
     }
     for side in [pos_diff_next, pos_diff_prev] {
         out.assign(&side);
-        if unit_in_place(out.view_mut()) {
+        if unit(out.view_mut(), false) {
             return Ok(());
         }
     }
     Err(SaddleError::Invalid(
         "band image coincides with both neighbours; no tangent".into(),
     ))
+}
+
+/// Euclidean norm without overflow or underflow of the squares.
+fn safe_norm(v: ArrayView1<f64>) -> f64 {
+    match v.as_slice() {
+        Some(s) => rgsafemath_core::blue_norm2(s),
+        None => rgsafemath_core::blue_norm2(&v.to_vec()),
+    }
+}
+
+/// Power of two for the largest absolute component.
+///
+/// A positive normal value below `2^1023` lands in `[1, 2)`.
+/// The top binade lands in `[2, 4)`.
+fn length_scale(next: ArrayView1<f64>, prev: ArrayView1<f64>) -> f64 {
+    let largest = next
+        .iter()
+        .chain(prev.iter())
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    rgsafemath_core::equilibrate_pow2(largest)
+}
+
+/// Unit vector of one segment, scaled from that segment alone.
+fn unit_segment(v: ArrayView1<f64>) -> Option<Array1<f64>> {
+    let scale = rgsafemath_core::equilibrate_pow2(v.iter().fold(0.0, |m, x| m.max(x.abs())));
+    let mut out = v.mapv(|x| x * scale);
+    if unit_above(out.view_mut(), 0.0) {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// Weighted sum of both segments, or `None` when that sum cancels.
+///
+/// Both weights are positive. They are divided by the larger one, and both
+/// segments share one power of two.
+fn positive_blend(
+    next: ArrayView1<f64>,
+    prev: ArrayView1<f64>,
+    w_next: f64,
+    w_prev: f64,
+) -> Option<Array1<f64>> {
+    let scale = length_scale(next, prev);
+    let scaled_next = next.mapv(|x| x * scale);
+    let scaled_prev = prev.mapv(|x| x * scale);
+    let large = w_next.max(w_prev);
+    let w_next = w_next / large;
+    let w_prev = w_prev / large;
+    let mut out = Array1::zeros(scaled_next.len());
+    Pick::Mix {
+        next: w_next,
+        prev: w_prev,
+    }
+    .fill(scaled_next.view(), scaled_prev.view(), out.view_mut());
+    let terms = w_next * safe_norm(scaled_next.view()) + w_prev * safe_norm(scaled_prev.view());
+    let floor = rgsafemath_core::gamma(4) * terms;
+    if unit_above(out.view_mut(), floor) {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// Forward segment, then the backward segment, each on its own scale.
+fn fallback_segments(
+    next: ArrayView1<f64>,
+    prev: ArrayView1<f64>,
+) -> Result<Array1<f64>, SaddleError> {
+    if let Some(unit) = unit_segment(next) {
+        return Ok(unit);
+    }
+    if let Some(unit) = unit_segment(prev) {
+        return Ok(unit);
+    }
+    Err(SaddleError::Invalid(
+        "band image coincides with both neighbours; no tangent".into(),
+    ))
+}
+
+fn vanished_direction() -> SaddleError {
+    SaddleError::Invalid("the chosen tangent direction vanished".into())
+}
+
+/// Segment choice after one halving of an overflowing energy gap.
+fn finite_pick(energy: f64, energy_prev: f64, energy_next: f64) -> Pick {
+    let chosen = Pick::of(TangentRule::Improved, energy, energy_prev, energy_next);
+    if let Pick::Mix {
+        next: w_next,
+        prev: w_prev,
+    } = chosen
+        && !(w_next.is_finite() && w_prev.is_finite())
+    {
+        return Pick::of(
+            TangentRule::Improved,
+            0.5 * energy,
+            0.5 * energy_prev,
+            0.5 * energy_next,
+        );
+    }
+    chosen
+}
+
+/// Scale `v` to unit length when its norm exceeds `floor`.
+///
+/// A subnormal sum is lifted before the division.
+fn unit_above(mut v: ArrayViewMut1<f64>, floor: f64) -> bool {
+    let norm = safe_norm(v.view());
+    if norm > floor && norm.is_finite() {
+        if norm.is_subnormal() {
+            let largest = v.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+            v *= rgsafemath_core::equilibrate_pow2(largest);
+            v /= safe_norm(v.view());
+        } else {
+            v /= norm;
+        }
+        return true;
+    }
+    false
+}
+
+/// Plateau and a vanished direction for [`unit_tangent_scale_free_with`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TangentFallback {
+    /// Forward segment, then the backward segment.
+    #[default]
+    Forward,
+    /// Secant `next + prev` when the three energies are equal.
+    /// A vanished direction is an error.
+    Secant,
+}
+
+/// Improved tangent of [`unit_tangent`] with [`TangentRule::Improved`].
+///
+/// [`unit_tangent`] treats every norm of `1e-10` or less as zero.
+/// At an extremum that norm is an energy difference times a length.
+/// This function has no such floor.
+/// It is [`unit_tangent_scale_free_with`] with [`TangentFallback::Forward`].
+///
+/// `pos_diff_next` and `pos_diff_prev` are the forward and backward
+/// segments. `energy`, `energy_prev` and `energy_next` are the energies
+/// of the centre, the previous and the next image. The result is a unit
+/// vector.
+///
+/// A strict rise uses the forward segment and a strict fall uses the
+/// backward segment. That segment is scaled on its own.
+/// Every other pattern weights both segments by the absolute energy gaps.
+/// The segment toward the higher neighbour gets the larger gap, and both
+/// weights are divided by that gap.
+/// A weight of zero leaves the other segment on its own scale.
+///
+/// A blend of two positive weights scales both segments by one power of two.
+/// When the ratio of the two segment lengths or of the two energy gaps
+/// exceeds about `2^1000`, a term can lose precision or vanish.
+/// A difference of two finite energies can overflow.
+/// The blend is then chosen again from the three energies each halved once.
+///
+/// The weighted sum counts as cancelled when its norm is at most
+/// [`rgsafemath_core::gamma`]`(4)` (about `4.4e-16`) times the sum of the
+/// norms of the two weighted segments.
+/// Three equal energies give zero weights.
+/// The forward segment, then the backward segment, replaces a cancelled sum,
+/// a zero plateau, or a zero segment on a slope.
+/// Each of those segments is scaled on its own.
+///
+/// # Errors
+///
+/// [`SaddleError::Shape`] when the segments differ in length.
+/// [`SaddleError::NonFinite`] when an energy or a component is NaN or
+/// infinite. [`SaddleError::Invalid`] when both segments are zero.
+///
+/// # Examples
+///
+/// ```
+/// use ndarray::array;
+/// use rgsaddle::stencil::unit_tangent_scale_free;
+///
+/// // A maximum with energy gaps of 1e-20 and 2e-20.
+/// let next = array![1e-12, 0.0];
+/// let prev = array![0.0, 1e-12];
+/// let t = unit_tangent_scale_free(next.view(), prev.view(), 0.0, -2e-20, -1e-20)?;
+/// assert!((t[0] / t[1] - 2.0).abs() < 1e-12);
+/// # Ok::<(), rgsaddle::SaddleError>(())
+/// ```
+pub fn unit_tangent_scale_free(
+    pos_diff_next: ArrayView1<f64>,
+    pos_diff_prev: ArrayView1<f64>,
+    energy: f64,
+    energy_prev: f64,
+    energy_next: f64,
+) -> Result<Array1<f64>, SaddleError> {
+    unit_tangent_scale_free_with(
+        TangentFallback::Forward,
+        pos_diff_next,
+        pos_diff_prev,
+        energy,
+        energy_prev,
+        energy_next,
+    )
+}
+
+/// [`unit_tangent_scale_free`] with an explicit [`TangentFallback`].
+///
+/// [`TangentFallback::Secant`] uses `next + prev` when the three energies
+/// are equal, and applies the same cancellation test as the blend.
+/// A vanished direction is [`SaddleError::Invalid`] instead of a fallback.
+///
+/// # Errors
+///
+/// The same [`SaddleError::Shape`] and [`SaddleError::NonFinite`] cases as
+/// [`unit_tangent_scale_free`]. [`TangentFallback::Forward`] returns
+/// [`SaddleError::Invalid`] when both segments vanish.
+/// [`TangentFallback::Secant`] also returns it when the chosen direction does.
+pub fn unit_tangent_scale_free_with(
+    fallback: TangentFallback,
+    pos_diff_next: ArrayView1<f64>,
+    pos_diff_prev: ArrayView1<f64>,
+    energy: f64,
+    energy_prev: f64,
+    energy_next: f64,
+) -> Result<Array1<f64>, SaddleError> {
+    if pos_diff_next.len() != pos_diff_prev.len() {
+        return Err(SaddleError::Shape(format!(
+            "tangent segments have lengths {} and {}",
+            pos_diff_next.len(),
+            pos_diff_prev.len()
+        )));
+    }
+    if ![energy, energy_prev, energy_next]
+        .iter()
+        .all(|e| e.is_finite())
+    {
+        return Err(SaddleError::NonFinite("tangent energies"));
+    }
+    if !pos_diff_next
+        .iter()
+        .chain(pos_diff_prev.iter())
+        .all(|x| x.is_finite())
+    {
+        return Err(SaddleError::NonFinite("tangent segments"));
+    }
+    match finite_pick(energy, energy_prev, energy_next) {
+        Pick::Next => one_segment(fallback, pos_diff_next, pos_diff_next, pos_diff_prev),
+        Pick::Prev => one_segment(fallback, pos_diff_prev, pos_diff_next, pos_diff_prev),
+        Pick::Mix {
+            next: w_next,
+            prev: w_prev,
+        } => {
+            if !w_next.is_finite() || !w_prev.is_finite() {
+                return when_vanished(fallback, pos_diff_next, pos_diff_prev);
+            }
+            if w_next == 0.0 && w_prev == 0.0 {
+                return plateau(fallback, pos_diff_next, pos_diff_prev);
+            }
+            if w_next == 0.0 {
+                return one_segment(fallback, pos_diff_prev, pos_diff_next, pos_diff_prev);
+            }
+            if w_prev == 0.0 {
+                return one_segment(fallback, pos_diff_next, pos_diff_next, pos_diff_prev);
+            }
+            match positive_blend(pos_diff_next, pos_diff_prev, w_next, w_prev) {
+                Some(tangent) => Ok(tangent),
+                None => when_vanished(fallback, pos_diff_next, pos_diff_prev),
+            }
+        }
+    }
+}
+
+/// One chosen segment on its own scale, or the vanished-direction rule.
+fn one_segment(
+    fallback: TangentFallback,
+    segment: ArrayView1<f64>,
+    next: ArrayView1<f64>,
+    prev: ArrayView1<f64>,
+) -> Result<Array1<f64>, SaddleError> {
+    if let Some(unit) = unit_segment(segment) {
+        Ok(unit)
+    } else {
+        when_vanished(fallback, next, prev)
+    }
+}
+
+/// Three equal energies: the forward segment, or the secant.
+fn plateau(
+    fallback: TangentFallback,
+    next: ArrayView1<f64>,
+    prev: ArrayView1<f64>,
+) -> Result<Array1<f64>, SaddleError> {
+    match fallback {
+        TangentFallback::Forward => fallback_segments(next, prev),
+        TangentFallback::Secant => match positive_blend(next, prev, 1.0, 1.0) {
+            Some(tangent) => Ok(tangent),
+            None => Err(vanished_direction()),
+        },
+    }
+}
+
+fn when_vanished(
+    fallback: TangentFallback,
+    next: ArrayView1<f64>,
+    prev: ArrayView1<f64>,
+) -> Result<Array1<f64>, SaddleError> {
+    match fallback {
+        TangentFallback::Forward => fallback_segments(next, prev),
+        TangentFallback::Secant => Err(vanished_direction()),
+    }
 }
 
 /// Parallel and full spring, the two pieces a projection consumes.
