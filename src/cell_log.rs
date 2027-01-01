@@ -405,7 +405,7 @@ impl CellState {
             let (sin, cos) = rgsafemath_core::sincos_certified(angle);
             let (b, c) = ((axis + 1) % 3, (axis + 2) % 3);
             let mut cell = self.cell9();
-            for row in cell.chunks_exact_mut(3) {
+            for row in cell.as_chunks_mut::<3>().0 {
                 (row[b], row[c]) = (cos * row[b] - sin * row[c], sin * row[b] + cos * row[c]);
             }
             let mut state = self.clone();
