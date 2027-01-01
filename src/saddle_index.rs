@@ -1173,7 +1173,7 @@ pub fn saddle_index<S: PointSurface>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::array;
+    use ndarray::{ArrayView2, array};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// `(a^4 - 2a^2)/4 + (b^4 - 2 c b^2)/4 + z^2/2`: index 2 at the

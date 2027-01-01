@@ -609,6 +609,7 @@ pub fn place_perp_dummy(x: ArrayView1<f64>, i: usize, j: usize) -> Result<[f64; 
 }
 
 /// Session PES: Cartesian BFGS, Sella InternalPES, or cell-packed Cartesian.
+#[allow(clippy::large_enum_variant)]
 pub enum SellaPes {
     /// The Cartesian.
     Cartesian(CartesianPes),
