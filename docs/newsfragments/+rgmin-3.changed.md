@@ -1,0 +1,1 @@
+**Breaking for Rust:** `rgsaddle` uses `rgmin` 3 and `eindir-core` 0.12. Types of `rgmin` appear in its public functions, so a program that passes them has to be on `rgmin` 3 too, and every crate in it that uses eindir has to be on 0.12: two versions with the C interface do not link together.
