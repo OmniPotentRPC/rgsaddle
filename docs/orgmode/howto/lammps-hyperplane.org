@@ -82,7 +82,7 @@ rgflux after lammpc returns the records.
 
 Each record exposes two thermostat metadata observables:
 =lammps.thermostat= and =lammps.effective_degrees_of_freedom=. The thermostat
-field is a stable enum code (currently BAOAB Langevin). The effective degrees
+field is a stable enum code (BAOAB Langevin). The effective degrees
 of freedom are \(3N - 1 - n_{\mathrm{excluded}}\), with
 =n_{\mathrm{excluded}}= supplied through
 =LammpsSamplerConfig::with_excluded_modes=.

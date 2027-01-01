@@ -17,7 +17,7 @@ the same species.  Periodic distances and the final unwrapping use
 =minimage::Cell::displacement_euclidean=.  The implementation does not
 duplicate a minimum-image convention.
 
-This is a consumer API, not a space-group finder.  The host remains
+This module exposes a consumer API rather than a space-group finder.  The host remains
 responsible for supplying the candidate crystallographic operations.
 The affine form and the distinction between point and space-group
 operations follow the conventions in International Tables for
@@ -35,7 +35,7 @@ m_{\rm path} = |H \cdot s| = {|H| \over |H_s|},
 \]
 
 where \(H_s\) is the joint stabilizer, the subgroup of \(H\) that also maps
-that saddle to itself.  This is the orbit-stabilizer theorem; see
+that saddle to itself.  This equality is the orbit-stabilizer theorem; see
 Jean-Pierre Serre, /Linear Representations of Finite Groups/, Springer
 (1977), doi:10.1007/978-1-4684-9458-7.  \(m_{\rm path}\) is the number of
 equivalent hops.  Callers pass it to =RateMultiplicity::with_paths=.  It is
@@ -53,7 +53,7 @@ Multiplying again by \(m_{\rm path}\) counts the other hops.
 Jóhannesson and Jónsson, /Optimization of hyperplanar transition states/,
 /The Journal of Chemical Physics/ 115, 9644-9656 (2001),
 doi:10.1063/1.1415499, build this kind of restricted sample in Sec. II D
-("Incorporation of symmetry").  For an \(n\)-fold axis, half-lines start at
+("Incorporation of symmetry").  For an \(n\)-fold rotational symmetry, half-lines start at
 the reactant minimum and run toward each symmetry-equivalent product.  The
 sample is kept in the sector of one product: a step that comes closer to
 another half-line is rejected and the velocity is reflected in the mirror

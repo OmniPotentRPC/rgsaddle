@@ -14,7 +14,7 @@ shared libraries and are not needed by default builds.
 | =LammpsSystem= | Flat =PotentialConfig=, Cartesian positions, atomic numbers, masses, and optional cell |
 | =LammpsSamplerConfig= | Shared library path, BAOAB time step in ps, Langevin friction in inverse ps, thermostat kind, the excluded-mode count used in \(3N - 1 - n_{\mathrm{excluded}}\), and an optional Taylor reference for lambda mixing |
 | =LammpsThermodynamicReference= | Reference geometry, energy, gradient, and dense Hessian in the sampler coordinates of the plane |
-| =LammpsThermostatKind= | Thermostat enum stored in records; currently =BaoabLangevin= |
+| =LammpsThermostatKind= | Thermostat enum stored in records; =BaoabLangevin= is the supported variant |
 | =LammpsThermostatRecord= | Serializable thermostat metadata with =thermostat= and =effective_degrees_of_freedom= |
 | =LammpsHyperplaneSampler= | Persistent lammpc session implementing =HyperplaneSampler= |
 
@@ -73,7 +73,7 @@ steps. =md_state= returns positions, projected forces, removed velocities,
 the scalar constraint force, the force-evaluation count, and the completed
 step count.
 
-LAMMPS hard-region sampling additionally requires lammpc to advertise that
+LAMMPS hard-region sampling also requires lammpc to advertise that
 =md_step= applies a registered hard-boundary callback, restores the complete
 accepted state on rejection, and refreshes projected forces after reflection.
 The callback registration symbols alone do not establish this behavior.
