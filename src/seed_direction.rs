@@ -10,7 +10,7 @@
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
-use crate::eigensolve::DENSE_JACOBI_LIMIT;
+use crate::eigensolve::SAME_DIGITS_LIMIT;
 use crate::{
     PointSurface, SaddleError, SparseHessianOpts, SparsityPattern, exact_eigh, one_atom_hessian,
     sparse_hessian,
@@ -191,7 +191,7 @@ pub fn hessian_mode_sweep_directions<S: PointSurface>(
             "mode sweep carrier must be finite and positive".into(),
         ));
     }
-    if !cfg!(feature = "faer") && dof > DENSE_JACOBI_LIMIT {
+    if !cfg!(feature = "faer") && dof > SAME_DIGITS_LIMIT {
         return Err(SaddleError::Solver(
             "mode sweep above 128 degrees of freedom requires the faer feature".into(),
         ));
