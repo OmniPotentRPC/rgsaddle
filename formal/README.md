@@ -63,17 +63,17 @@ with [elan](https://github.com/leanprover/elan).
 `tests/formal_mirror.rs` compares `climbing_image_force` and
 `compute_tangent` to those bits. `translated_gradient` is `pub(crate)`.
 Its rows are compared from `src/kani_proofs.rs` under `#[cfg(test)]`.
-There is no public shim.
+No public shim exists.
 
 The n-dimensional frozen-axis statement is open. The two-dimensional
 theorem is the one above. A search for `n = 3..6`
 (`validation/stencil/fortyfive.py`) did not produce a counterexample
 with `|v · e_min| > 1/√2` and a negative real part below `1e-6`.
 The best candidates sit just above the threshold, with smallest real
-part about `8.7e-4`. That is not a proof.
+part about `8.7e-4`. That search gives numerical evidence only.
 
 Signed zero, from `validation/signed_zero_z3.py` (de Moura and Bjørner,
-Z3, TACAS 2008, doi:10.1007/978-3-540-78800-3_24). Z3 proves that
+Z3, TACAS 2008, doi:10.1007/978-3-540-78800-3_24). Z3 verifies that
 `x + 0.0` preserves every binary64 bit pattern except `-0`, which
 becomes `+0`. Adding a zero DNEB vector can therefore change a `-0`
 component. The ascend branch scales the mode by `-parallel`, so a zero
@@ -85,7 +85,7 @@ written.
 `SpringKind::Weighted` does not evaluate
 `α = (E_max - E_i) / (E_max - E_ref)`. The caller must not divide when
 `E_max = E_ref`. On `E_i ≤ E_max` that case is `k_i = k_min`.
-The golden rows check this formula, not the spring method.
+The golden rows check this formula directly.
 
 ## Preconditions and how the Rust code meets them
 
@@ -127,7 +127,7 @@ The Python scripts reject optimization flags that remove assertions.
 The Rust and C tests exercise valid and invalid seeds through the public entry points.
 
 For the floating-point bound, let `q` denote the exact squared norm and `u = 2^-53`.
-Assume the dot product has relative error at most `eta`, and the square root and divisions have relative error at most `u`.
+Take the dot product relative error to be at most `eta`, and the square root and divisions to have relative error at most `u`.
 The normalized vector's squared norm then lies in:
 
 ```text
@@ -137,6 +137,6 @@ The normalized vector's squared norm then lies in:
 
 Sollya encloses both bounds with interval arithmetic for dimensions 3, 75, 512, and 4096, using `eta = 2*n*u/(1-2*n*u)`.
 The checked error budget is `(4*n+16)*u`.
-This relative-error model assumes finite, normal intermediate results.
+This relative-error model requires finite, normal intermediate results.
 Overflow and underflow require separate analysis; these certificates do not cover them.
-The entry-point tests include zero, tiny, infinite, NaN, and overflowing norms.
+The entry-point tests include zero, near-zero, infinite, NaN, and overflowing norms.

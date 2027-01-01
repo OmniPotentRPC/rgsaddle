@@ -1,7 +1,7 @@
 #+title: Run the CI gate locally
 #+options: toc:nil num:nil
 
-Install pixi, then generate and check the committed gate files:
+Install pixi, then generate and check the committed CI plan files:
 
 #+begin_src sh
 pixi run --locked gen-gate
@@ -16,7 +16,7 @@ The Actions cache stores all of =.pixi=. Its key is a prefix plus a hash of =pix
 
 The all-features cargo tasks set =CARGO_BUILD_JOBS=2=. Four jobs peaked near 19 GiB, above a 16 GiB runner. The same cap belongs on every all-features build the workflows run.
 
-Run the gate's own tests:
+Run the plan runner's own tests:
 
 #+begin_src sh
 pixi run --locked -e python gate-selftest
@@ -28,7 +28,7 @@ Run the portable leg. The report path is relative to the checkout:
 python3 ci/gate/run.py --leg pixi --report gate.md
 #+end_src
 
-Run both legs when EESSI 2026.06 is mounted and =eb-local= is on =PATH=:
+Run both checks when EESSI 2026.06 is mounted and =eb-local= is on =PATH=:
 
 #+begin_src sh
 python3 ci/gate/run.py --leg all --report gate.md

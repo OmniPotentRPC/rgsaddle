@@ -84,7 +84,7 @@ Cartesian update is
 \]
 
 The largest atom move is bounded by =TricInversionConfig::max_atom_move=.
-An update that increases the residual, or that lands where a primitive or
+An update that increases the residual, or that reaches a point where a primitive or
 its Wilson row is singular, is rejected and retried at half damping.
 Accepted updates increase damping by a factor of 1.2 up to one.  Five
 consecutive rejected updates, a damped step below tolerance, or reaching the
@@ -120,8 +120,8 @@ the whole path, TRICS interpolates once and skips the splice iteration.
 Three images split into two segments of two images that share the middle
 image.  Neither segment has an interior image to place, so TRICS returns
 =SaddleError::Solver= (=RGSADDLE_SOLVER= from C) and does not return the
-unrefined path.  A path of four or more images still splices, because its
-segments then overlap by two images.
+unrefined path.  A path of four or more images splices cleanly: its
+segments overlap by two images.
 
 The coordinate construction is kept in =rgsaddle::trics= behind an
 engine-independent Cartesian boundary.  It can therefore serve future
@@ -136,7 +136,7 @@ the caller's coordinates (1 by default, 0.1 for nanometres, about 1.8897 for
 bohr).  =trics_path= divides the path by it before the work and multiplies
 the result by it afterwards, and returns the first and last image exactly as
 given, so a path in any unit needs only that one option.  The finite
-difference step of the primitive derivatives is a fraction of the size of the
+difference step of the primitive derivatives scales with the size of the
 atoms it moves and does not depend on the unit.  The Kabsch rotation inside
 the rotation coordinates treats two eigenvalues as equal when they differ by
 a fixed fraction of the largest, so it does not depend on the unit either.

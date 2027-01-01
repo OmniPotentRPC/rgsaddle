@@ -23,7 +23,7 @@ region degeneracy, and the nearest-image convention are described in
 * Index-1 Newton
 =Index1Session= searches an index-1 saddle on a Cartesian energy Hessian. The displacement is Baker's restricted-step partitioned RFO: a 2 by 2 rational-function problem maximizes the lowest mode, a second rational-function problem minimizes the complement, and the Besalu-Bofill scaling is solved so the Cartesian step lies inside the trust sphere. Powell or Bofill updates the Hessian from the gradient difference. The trust radius shrinks when that model predicts the energy change poorly and grows when a step on the sphere agrees with it.
 
-=nichols_step= is the separate i-PI level shift. A host that already holds a spectrum can call it. =rgsaddle_prfo_step= is the restricted-step partition. =rgsaddle_hessian_powell= and =rgsaddle_hessian_bofill= update the Hessian.
+=nichols_step= is the separate i-PI level shift. A host that already has a spectrum can call it. =rgsaddle_prfo_step= is the restricted-step partition. =rgsaddle_hessian_powell= and =rgsaddle_hessian_bofill= update the Hessian.
 
 * Cyclic block factorization
 =block_cyclic= factors a cyclic block-tridiagonal matrix whose neighbor coupling is a scalar spring.
@@ -44,7 +44,7 @@ For ~L-BFGS~ the secant pairs \((s_n, y_n)\) are taken across the reparametrized
 When a linearly interpolated guess between reactant and product crosses a rugged region far from the minimum energy path, ~GrowingStringSession~ (Peters, Heyden, Bell, and Chakraborty, J. Chem. Phys. 120, 7877 (2004), doi:10.1063/1.1691018 @@rst::cite:`petersGrowingStringMethod2004`@@) grows reactant and product string fragments inward under frontier tangent constraints and separate fragment relaxation until the fragments meet, then hands off to ~StringSession~ with image IDs and batched evaluations preserved.
 
 * Periodicity
-Positions stay unwrapped Cartesian. =Cell= wraps per-atom differences for the band mechanics with =minimage='s Euclidean displacement (rows are lattice vectors; a zero row is a non-periodic axis). A periodic band stores the lattice shift of each neighbour link and keeps that shift between steps, so a link that crosses half a cell does not flip to the other image. Neighbor lists, when a surface wants them, are vesin's job.
+Positions stay unwrapped Cartesian. =Cell= wraps per-atom differences for the band mechanics with =minimage='s Euclidean displacement (rows are lattice vectors; a zero row disables periodicity along that coordinate). A periodic band stores the lattice shift of each neighbour link and keeps that shift between steps, so a link that crosses half a cell does not flip to the other image. Neighbor lists, when a surface wants them, are vesin's job.
 
 The point-defect finite-cell correction is described in @@rst::doc:`elastic dipoles and periodic images <explanation/elastic-dipole>`@@.  It uses =linkcell::Cell= / minimage for the defect separation, Barnett's anisotropic Green function, and a spherical periodic-image order with an explicit error estimate.
 
@@ -67,7 +67,7 @@ A warm band step costs =n_images - 2= image evaluations, twice that when FIRE 2.
 * Saddle index
 The climbing image of the OCI-NEB of Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063, and the min-mode search, the dimer that Goswami, Masterov, Kamath, Peña-Torres, and Jónsson, J. Chem. Theory Comput. 21, 7935 (2025), doi:10.1021/acs.jctc.5c00866, accelerate with a Gaussian process, each follow one mode.
 Here both converge where the force vanishes and the curvature along that mode is negative.
-That holds at a saddle of any index whose other negative modes the force never excites, as on a band that keeps a symmetry of its start.
+Both stop at a saddle of any index whose other negative modes the force never excites, as on a band that keeps a symmetry of its start.
 The index-1 saddle that Gould, Ortner, and Packwood, Math. Comp. 85, 2939 (2016), doi:10.1090/mcom/3096, analyse is positive definite off its one negative mode, and eOn fails a process search whose prefactor Hessian at the saddle has any other count.
 The check counts the negative curvatures at the converged point without a full Hessian.
 Block Lanczos with full reorthogonalization grows a Krylov space from the search's mode and pseudo-random vectors, one finite-difference action per vector, until the lowest few Ritz pairs and the first non-negative one past the negatives meet a residual and the count is certain.
@@ -78,7 +78,7 @@ Small residuals alone do not show that no lower eigenvalue is missing: a soft ne
 For an eigenvector \(x\) of curvature \(\mu\) and a Ritz pair \((\theta_i, u_i)\) with residual \(r_i\), \(x \cdot u_i = x \cdot r_i / (\mu - \theta_i)\), since the Hessian is symmetric.
 A start vector \(v\) in the space therefore has \(x \cdot v = x \cdot w\) with \(w = \sum_i (u_i \cdot v)\, r_i / (\mu - \theta_i)\), and \(|w|\) bounds the overlap of a mode that is still unseen.
 The search goes on along \(w\) until fewer than 1 in 100 random starts would have so small an overlap.
-This is the certificate by the start vector of van Dorsselaer, Hochstenbach, and van der Vorst, SIAM J. Matrix Anal. Appl. 22, 837 (2001), doi:10.1137/S0895479800366859, written with the residuals; the density of the overlap comes from the cube sections of Ball, Proc. Amer. Math. Soc. 97, 465 (1986), doi:10.1090/S0002-9939-1986-0840631-0.
+This stop criterion is the certificate by the start vector of van Dorsselaer, Hochstenbach, and van der Vorst, SIAM J. Matrix Anal. Appl. 22, 837 (2001), doi:10.1137/S0895479800366859, written with the residuals; the density of the overlap comes from the cube sections of Ball, Proc. Amer. Math. Soc. 97, 465 (1986), doi:10.1090/S0002-9939-1986-0840631-0.
 It takes no Hessian action of its own, and finite differences make it approximate.
 A negative curvature that turns up as often as the start vectors can show it may have more copies, so the space then gets one more random vector.
 When =max_actions= runs out first, =converged= is false and the index is a lower bound.

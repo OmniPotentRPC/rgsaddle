@@ -132,9 +132,9 @@ Table 1 is measured from ~MinModeConfig::time_step~, the opening step, so a
 retreat changes the current step and leaves the ceiling at 10 times the opening
 step and the floor at 0.02 times that opening step.
 Table 1 sets ~N_delay~ to 20.
-The paper's test ~i < N_delay~, with ~i~ starting at 1, holds the opening step
+The paper's test ~i < N_delay~, with ~i~ starting at 1, keeps the opening step
 for 19 steps.
-The rgmin 2.2.1 solver holds it for the first 20 steps.
+The rgmin 2.2.1 solver keeps it for the first 20 steps.
 Holding it for 19 would also move the delay before the step grows, so this
 solver keeps 20.
 A retreat starts the integrator from rest, so that delay runs again.
@@ -167,14 +167,14 @@ The reported force norm must satisfy the selected ~ForceGate~, and the estimated
 
 ** Certify the saddle index
 
-~MinModeConfig::saddle_check~ holds a ~SaddleIndexCheck~, on by default.
+~MinModeConfig::saddle_check~ stores a ~SaddleIndexCheck~, on by default.
 At the first converged step at a position the session estimates the lowest curvatures there by block Lanczos on forward-difference Hessian actions, one gradient each, seeded with its own mode and pseudo-random vectors, off the directions that ~PointSurface::excluded_modes~ names; ~index~ counts those under ~-negative_tol~ (1e-3).
 A curvature that decides the count is measured again with a central difference where the error of the forward one could change its side of that threshold.
 The controls and the method are those of the band's check in =howto/band=.
-A coordinate that is zero in the gradient and stays zero under one forward action along all such coordinates is left out as well, so a host that zeroes the force on the atoms it holds needs no exclusion for them.
+A coordinate that is zero in the gradient and stays zero under one forward action along all such coordinates is left out as well, so a host that zeroes the force on its fixed atoms needs no exclusion for them.
 ~MinModeReport::saddle_index~ carries the result and its evaluations count in ~MinModeReport::evaluations~; ~MinModeSession::saddle_index~ returns it while the session stays at that position, and ~saddle_evaluations~ and ~saddle_escapes~ sum the session's.
 The search takes the same steps with the check on or off, and ~with_saddle_check(None)~ or ~set_saddle_check(None)~ turns it off.
-A first-order saddle has one negative Hessian eigenvalue, the count eOn requires of the saddle Hessian it builds for a prefactor.
+A first-order saddle has one negative Hessian eigenvalue, the count eOn requires of the saddle Hessian assembled for a prefactor.
 A start that shares a symmetry with the surface can stop the search on a saddle of higher index, since a mode the symmetry keeps out of the force never moves the point; Zhang and Du, SIAM J. Numer. Anal. 50, 1899 (2012), doi:10.1137/110843149, Theorem 3.2, show that such a point is a fixed point of the Euler scheme of shrinking dimer dynamics, though not a contractive one.
 
 With ~SaddleIndexCheck::escape~ set to a ~SaddleEscape~, a converged point of index two or more keeps the negative Ritz vector closest to the session's mode as the reaction mode, moves by ~push~ (0.1, the largest per-atom displacement) along the other negative modes, each to the side of lower energy that two evaluations find, and searches again from there along the reaction mode.
@@ -191,7 +191,7 @@ The band's escape, whose climb steps on a quasi-Newton model, reaches the first-
 
 ~hessian_mode_sweep_directions~ seeds a saddle search from the Hessian modes of a minimum, soft to stiff, where ~soft_mode_then_full_directions~ draws random vectors. It recovers the Hessian by central differences over an all-pairs sparsity pattern and diagonalizes it in full, so it costs ~6 N~ gradient evaluations, ~O((3N)^3)~ time and ~O((3N)^2)~ memory for ~N~ atoms. Above 128 degrees of freedom the diagonalization needs the ~faer~ feature, and without it the call returns ~SaddleError::Solver~.
 
-~rigid_modes~ is the number of lowest eigenpairs left out, and it assumes they are the rigid modes of a stable minimum. Each eigenvector takes the sign that makes its first largest-magnitude component positive, so the directions do not follow the sign the eigensolver chose. A direction is the mode plus ~carrier~ times itself, with the first copy optionally scaled atom by atom by one row of ~localization_weights~ (entries in ~[0, 1]~, rows assigned to modes cyclically), then normalized. Its squared overlap with the mode is at least ~(carrier / (1 + carrier))^2~, for every finite positive carrier: the combination is formed at a scale that cannot overflow or underflow, so a carrier of 1e160 or a carrier of 1e-13 on an all-zero weight row still gives the mode direction. A direction that cannot be formed, because the Hessian is not finite, is an error and never a stand-in coordinate axis. The Hessian is recovered with one colour per atom, which is the colouring of the all-pairs pattern, so the call skips the colouring search.
+~rigid_modes~ is the number of lowest eigenpairs left out, treating them as the rigid modes of a stable minimum. Each eigenvector takes the sign that makes its first largest-magnitude component positive, so the directions do not follow the sign the eigensolver chose. A direction is the mode plus ~carrier~ times itself, with the first copy optionally scaled atom by atom by one row of ~localization_weights~ (entries in ~[0, 1]~, rows assigned to modes cyclically), then normalized. Its squared overlap with the mode is at least ~(carrier / (1 + carrier))^2~, for every finite positive carrier: the combination is formed at a scale that cannot overflow or underflow, so a carrier of 1e160 or a carrier of 1e-13 on an all-zero weight row still gives the mode direction. A non-finite Hessian returns an error instead of falling back to a Cartesian basis vector. The Hessian is recovered with one colour per atom, which is the colouring of the all-pairs pattern, so the call skips the colouring search.
 
 The call returns a ~ModeSweepDirectionPlan~. ~eigenvalues~ is the whole spectrum, ascending. ~mode_indices~ and ~directions~ list one entry for every mode that was not skipped, and ~minimum_squared_mode_weight~ is the overlap bound above.
 
@@ -204,7 +204,7 @@ The call returns a ~ModeSweepDirectionPlan~. ~eigenvalues~ is the whole spectrum
 These are the primary-source protocol statements, quoted rather than inferred from the later efficiency comparisons.
 
 - Malek and Mousseau write that the configuration is "first pushed along a random direction until a negative eigenvalue appears" and "at each step ... relaxed in the hyperplane perpendicular to it"; after the lowest eigenvalue passes their threshold, it is pushed along that eigenvector while the other directions are minimized (Phys. Rev. E 62, 7723 (2000), doi:10.1103/PhysRevE.62.7723, Sec. II, p. 7724). The same paragraph on Lanczos says its iterative scheme "can use the direction of the previous step as a seed".
-- Marinica, Willaime, and Mousseau use ARTn for the iron interstitial landscape and introduce efficiency modifications in that application (Phys. Rev. B 83, 094119 (2011), doi:10.1103/PhysRevB.83.094119). The implementation-level account by Cancès, Legoll, Marinica, Minoukadeh, and Willaime describes basin relaxation in the hyperplane orthogonal to the fixed random deformation and activation as alternating an eigenvector move with projected steepest descent. It reports 15 Lanczos iterations for each eigenpair calculation (J. Chem. Phys. 130, 114711 (2009), doi:10.1063/1.3088532, Sec. III, pp. 114711-6–8).
+- Marinica, Willaime, and Mousseau use ARTn for the iron interstitial landscape and introduce efficiency modifications in that application (Phys. Rev. B 83, 094119 (2011), doi:10.1103/PhysRevB.83.094119). The implementation-level account by Cancès, Legoll, Marinica, Minoukadeh, and Willaime describes basin relaxation in the hyperplane orthogonal to the fixed random deformation and activation as alternating an eigenvector move with projected steepest descent. It reports 15 Lanczos iterations for each eigenpair calculation (J. Chem. Phys. 130, 114711 (2009), doi:10.1063/1.3088532, Sec. III, pp. 114711-6-8).
 - Jay et al. describe the standard workflow as random increments followed by hyperplane relaxation, with Lanczos delayed for "a few iterations"; activation follows the lowest eigenvector and each push is again followed by perpendicular relaxation (J. Chem. Theory Comput. 16, 6726 (2020), doi:10.1021/acs.jctc.0c00541, "Previous ARTn workflow"). The "ARTn parameters" section reports "6 steps of perpendicular relaxations, after each push", the first eigenpair evaluation "after the third pushing step", an activation count "increased from 5 to 25", and 16 Lanczos iterations (Jay et al. 2020, "ARTn parameters"). Equation 2 gives the 0.5 eV/Angstrom squared denominator floor and says the push cap is "set to 0.2 Angstrom". These reported values set the unit-bearing defaults here. ~eigenvalue_threshold~ defaults to -0.01 eV/Angstrom squared, at the conservative end of the commonly used -0.01 to -0.05 range; it remains a setter because the papers use system- and unit-dependent thresholds (Malek and Mousseau use a magnitude of \(10^{-3}\) in Lennard-Jones units, while Cancès et al. tabulate -2 for their iron tests). ~relaxation_step~ is likewise explicit because a steepest-descent scale is unit dependent.
 
 #+begin_src rust
@@ -227,7 +227,7 @@ The command keeps the campaign's repetition 1, seed 20261016 and displacement se
 
 ** Keep one session across a host search
 
-A host that climbs with its own optimizer keeps one session for the whole search. At each new centre it calls ~set_position~ (~rgsaddle_minmode_set_position~) with the gradient it already has, so the session does not evaluate the centre, then ~estimate_mode~ (~rgsaddle_minmode_estimate~). The previous mode seeds the next rotation. Dimer rotations also retain their Polak--Ribiere force and direction across a translation; a repeated estimate at exactly one centre restarts that rotational history. A failed surface evaluation leaves the retained rotation history unchanged, so a recoverable callback error does not silently turn the next estimate into a fresh rotation. ~set_mode~ (~rgsaddle_minmode_set_mode~) replaces the seed and clears both rotational history and the carried curvature. ~reset~ clears them at a surface-epoch boundary. All three need ABI minor 5 and do not extend the minimum-mode configuration layout.
+A host that climbs with its own optimizer keeps one session for the whole search. At each new centre it calls ~set_position~ (~rgsaddle_minmode_set_position~) with the gradient it already has, so the session does not evaluate the centre, then ~estimate_mode~ (~rgsaddle_minmode_estimate~). The previous mode seeds the next rotation. Dimer rotations also retain their Polak--Ribiere force and direction across a translation; a repeated estimate at exactly one centre restarts that rotational history. A failed surface evaluation leaves the retained rotation history unchanged, so a recoverable callback error does not turn the next estimate into a fresh rotation without notice. ~set_mode~ (~rgsaddle_minmode_set_mode~) replaces the seed and clears both rotational history and the carried curvature. ~reset~ clears them at a surface-epoch boundary. All three need ABI minor 5 and do not extend the minimum-mode configuration layout.
 
 Lanczos through ~rgsaddle_minmode_estimate~ advances one Hessian action and keeps the Krylov basis until ~set_position~, ~set_mode~, or ~reset~. Repeat the call until the host's own test on the mode passes. The basis grows to the free dimension rather than stopping at ~krylov_dim~. After k actions the returned mode lies in the k + 1 Lanczos vectors: the last is the residual direction the k-th action already produced. In the Lanczos basis an eigenvector's components are the Lanczos polynomials at its eigenvalue (Parlett, The Symmetric Eigenvalue Problem, SIAM (1998), doi:10.1137/1.9781611971163, Ch. 7), and only the known k rows of the tridiagonal enter. The session evaluates them at an estimate of the lowest eigenvalue: the next Ritz value predicted with the last Lanczos diagonal, extrapolated with the two previous Ritz values by Aitken's delta-squared (Aitken, Proc. R. Soc. Edinburgh 46, 289 (1927), doi:10.1017/S0370164600022070) when those fall with shrinking steps. At the Ritz value the same formula is the plain Ritz vector. No surface call is added, and the reported curvature is still the Ritz value of the k vectors, an upper bound on the lowest eigenvalue. Sella 0.1.1 (Hermes, Sargsyan, Najm, and Zádor, J. Chem. Theory Comput. 15, 6536 (2019), doi:10.1021/acs.jctc.9b00869) expands by the same residual at this stage, where it has no Hessian yet to precondition with, and tests the Ritz vector of the vectors it has applied the Hessian to. On ~lowest-eigenvector/lj38~ that iteration and the plain Ritz vector both take about 16.8 actions per start. ~MinModeSession::estimate_mode~ and ~step~ still finish their own stop, the residual test or the torque window, before a translation (Olsen, Kroes, Henkelman, Arnaldsson, and Jónsson, J. Chem. Phys. 121, 9776 (2004), doi:10.1063/1.1809574). A dimer estimate is the full rotation.
 
@@ -259,16 +259,16 @@ Under a host relative tolerance (~set_lanczos_rel_tol~, which the climbing image
 The window-off searches are those of the estimate before minor 41, call for call.
 Calls are the median and interquartile range over the starts that converge in both arms, and steps and Hessian actions are summed over the same starts.
 
-| System | Translator | Converged off / on | Same saddle | Calls off → on | Steps off → on | Actions off → on |
+| System | Translator | Converged off / on | Same saddle | Calls off -> on | Steps off -> on | Actions off -> on |
 |---+---+---+---+---+---+---|
-| LJ13 | FIRE | 4 / 3 | 0 | 26726 → 15489 | 2149 → 1267 | 24513 → 14179 |
-| LJ13 | L-BFGS | 12 / 12 | 3 | 454 [411, 485] → 422 [358, 476] | 850 → 938 | 5453 → 4597 |
-| LJ38 | FIRE | 12 / 12 | 7 | 3316 [2860, 3680] → 3106 [2614, 3380] | 5196 → 6164 | 35313 → 32857 |
-| LJ38 | L-BFGS | 12 / 12 | 10 | 628 [607, 680] → 534 [506, 588] | 967 → 1004 | 7157 → 5564 |
-| vacancy, 255 atoms | FIRE | 12 / 12 | 5 | 992 [892, 1137] → 1190 [871, 1464] | 1631 → 2178 | 10894 → 17236 |
-| vacancy, 255 atoms | L-BFGS | 12 / 12 | 3 | 238 [129, 385] → 340 [150, 549] | 522 → 679 | 3153 → 4529 |
-| Müller-Brown | FIRE | 12 / 12 | 12 | 348 [322, 381] → 347 [321, 380] | 1584 → 1584 | 2349 → 2334 |
-| Müller-Brown | L-BFGS | 12 / 12 | 12 | 42 [39, 43] → 41 [38, 42] | 151 → 151 | 329 → 314 |
+| LJ13 | FIRE | 4 / 3 | 0 | 26726 -> 15489 | 2149 -> 1267 | 24513 -> 14179 |
+| LJ13 | L-BFGS | 12 / 12 | 3 | 454 [411, 485] -> 422 [358, 476] | 850 -> 938 | 5453 -> 4597 |
+| LJ38 | FIRE | 12 / 12 | 7 | 3316 [2860, 3680] -> 3106 [2614, 3380] | 5196 -> 6164 | 35313 -> 32857 |
+| LJ38 | L-BFGS | 12 / 12 | 10 | 628 [607, 680] -> 534 [506, 588] | 967 -> 1004 | 7157 -> 5564 |
+| vacancy, 255 atoms | FIRE | 12 / 12 | 5 | 992 [892, 1137] -> 1190 [871, 1464] | 1631 -> 2178 | 10894 -> 17236 |
+| vacancy, 255 atoms | L-BFGS | 12 / 12 | 3 | 238 [129, 385] -> 340 [150, 549] | 522 -> 679 | 3153 -> 4529 |
+| Müller-Brown | FIRE | 12 / 12 | 12 | 348 [322, 381] -> 347 [321, 380] | 1584 -> 1584 | 2349 -> 2334 |
+| Müller-Brown | L-BFGS | 12 / 12 | 12 | 42 [39, 43] -> 41 [38, 42] | 151 -> 151 | 329 -> 314 |
 
 One LJ13 FIRE start converges in both arms.
 Where both arms converge, the window takes fewer calls on the two clusters, though LJ13 FIRE converges from one start fewer, and about the same on Müller-Brown.
@@ -290,49 +290,49 @@ The length is the host's translation scale; 0, the default, turns the stop off, 
 From C ABI minor 38 ~rgsaddle_minmode_set_rotation_stop_length~ does the same, the C++ ~MinMode~ wrapper has ~set_rotation_stop_length~, and Python's ~MinMode~ takes ~rotation_stop_length~.
 
 ~examples/minmode_calls.rs~ with ~RGSADDLE_BENCH_ROTATION_STOP=max_move~ runs every system and translator of that benchmark from 12 seeded starts with the stop off and on at \(L\) equal to ~max_move~ (0.2) and ~force_tol~ 1e-3.
-The sums below are over the starts where both arms reach the same saddle (energy within 1e-6, aligned RMSD within 1e-3).
+The following sums cover the starts where both arms reach the same saddle (energy within 1e-6, aligned RMSD within 1e-3).
 Their Lanczos rows predate the torque window of minor 41.
 
-| System | Estimator | Translator | Same saddle | Force calls off → on | Rotations off → on |
+| System | Estimator | Translator | Same saddle | Force calls off -> on | Rotations off -> on |
 |---+---+---+---+---+---|
-| Müller-Brown | dimer | FIRE | 12/12 | 10415 → 10182 | 3929 → 3828 |
-| Müller-Brown | dimer | L-BFGS | 12/12 | 748 → 748 | 326 → 326 |
-| Müller-Brown | Lanczos | FIRE | 12/12 | 4013 → 4001 | 2369 → 2357 |
-| Müller-Brown | Lanczos | L-BFGS | 12/12 | 492 → 480 | 329 → 317 |
-| LJ13 | dimer | FIRE | 10/12 | 4211 → 4056 | 1639 → 1514 |
-| LJ13 | dimer | L-BFGS | 12/12 | 1143 → 1143 | 381 → 381 |
-| LJ13 | Lanczos | FIRE | 12/12 | 9003 → 9003 | 7241 → 7241 |
-| LJ13 | Lanczos | L-BFGS | 12/12 | 6315 → 6315 | 5453 → 5453 |
-| LJ38 | dimer | FIRE | 9/12 | 19159 → 19399 | 7063 → 7035 |
-| LJ38 | dimer | L-BFGS | 8/12 | 3335 → 3334 | 1731 → 1730 |
-| LJ38 | Lanczos | FIRE | 12/12 | 12824 → 12824 | 10456 → 10456 |
-| LJ38 | Lanczos | L-BFGS | 12/12 | 8136 → 8136 | 7157 → 7157 |
-| vacancy, 255 atoms | dimer | FIRE | 6/12 | 12907 → 12771 | 5881 → 5745 |
-| vacancy, 255 atoms | dimer | L-BFGS | 12/12 | 2685 → 2683 | 1395 → 1393 |
-| vacancy, 255 atoms | Lanczos | L-BFGS | 12/12 | 3687 → 3687 | 3153 → 3153 |
+| Müller-Brown | dimer | FIRE | 12/12 | 10415 -> 10182 | 3929 -> 3828 |
+| Müller-Brown | dimer | L-BFGS | 12/12 | 748 -> 748 | 326 -> 326 |
+| Müller-Brown | Lanczos | FIRE | 12/12 | 4013 -> 4001 | 2369 -> 2357 |
+| Müller-Brown | Lanczos | L-BFGS | 12/12 | 492 -> 480 | 329 -> 317 |
+| LJ13 | dimer | FIRE | 10/12 | 4211 -> 4056 | 1639 -> 1514 |
+| LJ13 | dimer | L-BFGS | 12/12 | 1143 -> 1143 | 381 -> 381 |
+| LJ13 | Lanczos | FIRE | 12/12 | 9003 -> 9003 | 7241 -> 7241 |
+| LJ13 | Lanczos | L-BFGS | 12/12 | 6315 -> 6315 | 5453 -> 5453 |
+| LJ38 | dimer | FIRE | 9/12 | 19159 -> 19399 | 7063 -> 7035 |
+| LJ38 | dimer | L-BFGS | 8/12 | 3335 -> 3334 | 1731 -> 1730 |
+| LJ38 | Lanczos | FIRE | 12/12 | 12824 -> 12824 | 10456 -> 10456 |
+| LJ38 | Lanczos | L-BFGS | 12/12 | 8136 -> 8136 | 7157 -> 7157 |
+| vacancy, 255 atoms | dimer | FIRE | 6/12 | 12907 -> 12771 | 5881 -> 5745 |
+| vacancy, 255 atoms | dimer | L-BFGS | 12/12 | 2685 -> 2683 | 1395 -> 1393 |
+| vacancy, 255 atoms | Lanczos | L-BFGS | 12/12 | 3687 -> 3687 | 3153 -> 3153 |
 
 The vacancy Lanczos FIRE row converges from no start in either arm.
 The starts that differ are dimer FIRE and LJ38 dimer L-BFGS runs where both arms converge, to different saddles, or where neither converges; the stop changes the trajectory, and FIRE amplifies the change.
 At \(L\) equal to the finite-difference ~dr~ (1e-3, ~RGSADDLE_BENCH_ROTATION_STOP=dr~) the stop fires far earlier.
 It cuts the calls on every matched row, but fewer starts reach the same saddle, and three LJ38 dimer L-BFGS starts and one LJ38 dimer FIRE start that converge with the stop off do not converge with it on.
 
-| System | Estimator | Translator | Same saddle | Force calls off → on | Rotations off → on |
+| System | Estimator | Translator | Same saddle | Force calls off -> on | Rotations off -> on |
 |---+---+---+---+---+---|
-| Müller-Brown | dimer | FIRE | 12/12 | 10415 → 5206 | 3929 → 1158 |
-| Müller-Brown | dimer | L-BFGS | 12/12 | 748 → 659 | 326 → 241 |
-| Müller-Brown | Lanczos | FIRE | 12/12 | 4013 → 3639 | 2369 → 1957 |
-| Müller-Brown | Lanczos | L-BFGS | 12/12 | 492 → 401 | 329 → 238 |
-| LJ13 | dimer | FIRE | 11/12 | 4615 → 3389 | 1795 → 779 |
-| LJ13 | dimer | L-BFGS | 12/12 | 1143 → 972 | 381 → 176 |
-| LJ13 | Lanczos | FIRE | 10/12 | 7147 → 4153 | 5733 → 2676 |
-| LJ13 | Lanczos | L-BFGS | 1/12 | 447 → 362 | 383 → 286 |
-| LJ38 | dimer | FIRE | 3/12 | 4095 → 2797 | 1497 → 571 |
-| LJ38 | dimer | L-BFGS | 8/12 | 3335 → 3096 | 1731 → 1462 |
-| LJ38 | Lanczos | FIRE | 12/12 | 12824 → 8158 | 10456 → 5706 |
-| LJ38 | Lanczos | L-BFGS | 8/12 | 4904 → 3592 | 4303 → 2913 |
-| vacancy, 255 atoms | dimer | FIRE | 2/12 | 2246 → 602 | 868 → 74 |
-| vacancy, 255 atoms | dimer | L-BFGS | 9/12 | 863 → 677 | 319 → 133 |
-| vacancy, 255 atoms | Lanczos | L-BFGS | 4/12 | 505 → 396 | 389 → 279 |
+| Müller-Brown | dimer | FIRE | 12/12 | 10415 -> 5206 | 3929 -> 1158 |
+| Müller-Brown | dimer | L-BFGS | 12/12 | 748 -> 659 | 326 -> 241 |
+| Müller-Brown | Lanczos | FIRE | 12/12 | 4013 -> 3639 | 2369 -> 1957 |
+| Müller-Brown | Lanczos | L-BFGS | 12/12 | 492 -> 401 | 329 -> 238 |
+| LJ13 | dimer | FIRE | 11/12 | 4615 -> 3389 | 1795 -> 779 |
+| LJ13 | dimer | L-BFGS | 12/12 | 1143 -> 972 | 381 -> 176 |
+| LJ13 | Lanczos | FIRE | 10/12 | 7147 -> 4153 | 5733 -> 2676 |
+| LJ13 | Lanczos | L-BFGS | 1/12 | 447 -> 362 | 383 -> 286 |
+| LJ38 | dimer | FIRE | 3/12 | 4095 -> 2797 | 1497 -> 571 |
+| LJ38 | dimer | L-BFGS | 8/12 | 3335 -> 3096 | 1731 -> 1462 |
+| LJ38 | Lanczos | FIRE | 12/12 | 12824 -> 8158 | 10456 -> 5706 |
+| LJ38 | Lanczos | L-BFGS | 8/12 | 4904 -> 3592 | 4303 -> 2913 |
+| vacancy, 255 atoms | dimer | FIRE | 2/12 | 2246 -> 602 | 868 -> 74 |
+| vacancy, 255 atoms | dimer | L-BFGS | 9/12 | 863 -> 677 | 319 -> 133 |
+| vacancy, 255 atoms | Lanczos | L-BFGS | 4/12 | 505 -> 396 | 389 -> 279 |
 
 Neither length is better on every row, so the stop stays off unless a host asks for it.
 
@@ -342,7 +342,7 @@ Neither length is better on every row, so the stop stays off unless a host asks 
 
 eOn 3.6.0 is the source of the L-BFGS half. ~MinModeObjectiveFunction::knownCurvature~ returns ~-λ~ once the mode curvature is negative, and ~LBFGS::getStep~ sets ~H0 = 1/known~ on the optimizer's first iteration (https://github.com/TheochemUI/eOn/blob/v3.6.0/client/MinModeSaddleSearch.cpp and ~client/LBFGS.cpp~). The record doi:10.5281/zenodo.18529496 is TheochemUI/eOn v2.9.0.1. In that release, and at tag v2.17.0, the opening scale is still a finite difference along the force, so that record is not this seed. After the first step the scale is ~s·y / y·y~ (Liu and Nocedal, Math. Program. 45, 503 (1989), doi:10.1007/BF01589116). The reflected force those steps follow is Equation 3 of Goswami, Gunde, and Jónsson, Front. Chem. 14, 1807063 (2026), doi:10.3389/fchem.2026.1807063. FIRE's later steps are its own integrator (Bitzek, Koskinen, Gähler, Moseler, and Gumbsch, Phys. Rev. Lett. 97, 170201 (2006), doi:10.1103/PhysRevLett.97.170201).
 
-The comparison below is the median of seven serial release runs after one warmup. Force calls are the cost counted by Goswami, AIP Advances 15, 085210 (2025), doi:10.1063/5.0283639. ~examples/minmode_trust.rs~ is the run. Both columns use the dimer. Calls count every gradient, the centre and the rotations included. The step cap is 400 on the quadratic, 800 on the double well and the 12-dimensional diagonals, and 1500 on Müller-Brown. Every search converged.
+The following comparison gives the median of seven serial release runs after one warmup. Force calls are the cost counted by Goswami, AIP Advances 15, 085210 (2025), doi:10.1063/5.0283639. ~examples/minmode_trust.rs~ is the run. Both columns use the dimer. Calls count every gradient, the centre and the rotations included. The step cap is 400 on the quadratic, 800 on the double well and the 12-dimensional diagonals, and 1500 on Müller-Brown. Every search converged.
 
 | System | Translator | Calls off | ms off | Calls on | ms on |
 |---+----+----+----+----+----|
@@ -357,7 +357,7 @@ The comparison below is the median of seven serial release runs after one warmup
 | 12-D, curvature 40 | FIRE | 131 | 0.082 | 131 | 0.088 |
 | 12-D, curvature 40 | L-BFGS | 11 | 0.007 | 11 | 0.007 |
 
-Müller-Brown with FIRE is the row that improves. Müller-Brown with L-BFGS takes 84 calls instead of 46, because that one secant is a poor scale for the rest of the surface. The curvature-40 searches take the same number of calls either way. The switch stays off.
+Müller-Brown with FIRE is the row that improves. Müller-Brown with L-BFGS takes 84 calls instead of 46 since that single secant scales poorly across the rest of the surface. The curvature-40 searches take the same number of calls either way. The switch stays off.
 
 ** A stalled FIRE step on a stiff mode
 
@@ -365,7 +365,7 @@ FIRE 2.0 keeps its opening timestep through the initial delay (Guénolé, Nöhri
 
 ~set_cg_translate~ replaces the translator with a Polak-Ribiere step perpendicular to the mode and a Newton step along it (Kästner and Sherwood, J. Chem. Phys. 128, 014106 (2008), doi:10.1063/1.2815812; Baker, J. Comput. Chem. 7, 385 (1986), doi:10.1002/jcc.540070402). ~set_lbfgs_project~ drops the component of each stored L-BFGS pair along the mode after a turn inside the 45 degree cone. Both are off.
 
-~set_lbfgs_rotate~ chooses the dimer rotation plane by L-BFGS in the tangent space of the axis (Kästner and Sherwood, J. Chem. Phys. 128, 014106 (2008), doi:10.1063/1.2815812). The angle in that plane and the extrapolated trial gradient stay the modified Newton step, the memory restarts at each estimate, and the switch is off unless a host sets it. Lanczos does not read it.
+~set_lbfgs_rotate~ chooses the dimer rotation plane by L-BFGS in the tangent space of the dimer vector (Kästner and Sherwood, J. Chem. Phys. 128, 014106 (2008), doi:10.1063/1.2815812). The angle in that plane and the extrapolated trial gradient stay the modified Newton step, the memory restarts at each estimate, and the switch is off unless a host sets it. Lanczos does not read it.
 
 The table is twelve seeds from base 20261111, release, cap 0.2, from ~examples/minmode_calls.rs~. Force calls are counted as in Goswami, AIP Advances 15, 085210 (2025), doi:10.1063/5.0283639, without the energy read after the search. A pair is the same saddle when both searches converge, the energies agree to 1e-6, and the aligned root-mean-square distance is under 1e-3. The calls and the milliseconds are the median of the matched pairs, and the bracket is the interquartile range. ~validation/minmode_translator.csv~ is every seed. Its Lanczos rows predate the torque window of minor 41.
 
@@ -388,7 +388,7 @@ The table is twelve seeds from base 20261111, release, cap 0.2, from ~examples/m
 | Müller-Brown | Lanczos | FIRE | 12/12 | 342 [315, 346] | 342 [315, 346] |
 | Müller-Brown | Lanczos | L-BFGS | 12/12 | 42 [39, 43] | 42 [39, 43] |
 
-Vacancy Lanczos FIRE with the probe off converges on 0 of 12 seeds. With the probe on it converges on 12 of 12, so the matched column is empty. Those twelve searches take 25820 [25310, 27241] calls and 9396.760 [8944.507, 9878.244] ms. The unmatched vacancy dimer seed, 10372713005381289396, converges on neither side. LJ38 dimer L-BFGS uses 408 calls where FIRE uses 2038, but on LJ13 dimer only 4 of 12 L-BFGS searches land on the FIRE saddle. Conjugate gradients match 0/12 there, projected L-BFGS 4/12, Barzilai-Borwein 2/12, and quick-min 1/12. The default translator stays FIRE. The Gaussian-process surrogate in Goswami, Masterov, Kamath, Peña-Torres, and Jónsson, J. Chem. Theory Comput. 21, 7935 (2025), doi:10.1021/acs.jctc.5c00866, is a different method and is not used here.
+Vacancy Lanczos FIRE with the probe off converges on 0 of 12 seeds. With the probe on it converges on 12 of 12, so the matched column is empty. Those twelve searches take 25820 [25310, 27241] calls and 9396.760 [8944.507, 9878.244] ms. The unmatched vacancy dimer seed, 10372713005381289396, converges on neither side. LJ38 dimer L-BFGS uses 408 calls where FIRE uses 2038, but on LJ13 dimer only 4 of 12 L-BFGS searches land on the FIRE saddle. Conjugate gradients match 0/12 there, projected L-BFGS 4/12, Barzilai-Borwein 2/12, and quick-min 1/12. The default translator stays FIRE. The Gaussian-process surrogate in Goswami, Masterov, Kamath, Peña-Torres, and Jónsson, J. Chem. Theory Comput. 21, 7935 (2025), doi:10.1021/acs.jctc.5c00866, belongs to a separate surrogate-assisted workflow.
 
 ** Buffers
 A dimer estimate keeps one set of buffers for all its rotations: the
@@ -518,7 +518,7 @@ from one generator seeded with the campaign seed.
 On the first 200 starts eOn's Lanczos repeats the 0.60 and 0.62 eV hops
 in 157 of its 171 connected repeats (=searches_eon_lanczos.csv=).
 
-The repeats came from where the estimate stopped, not from the mode it
+The repeats came from where the estimate stopped rather than from the mode it
 reached.
 =results/torque_window= runs the campaign again on 8bb8f88, before the
 torque window of minor 41, and on 3b67101, with it.
@@ -589,13 +589,13 @@ runs found, and ~same_saddle.py~ numbered the saddles of the four
 
 * One force-Fourier dimer step
 
-=dimer_rotational_force=, =dimer_trial_angle=, and =dimer_modified_newton_step= are single steps. =DimerLbfgsPair= is one caller-owned L-BFGS pair and =DimerNewtonStep= is the axis, curvature, and image those steps return. The session dimer does not call them.
+=dimer_rotational_force=, =dimer_trial_angle=, and =dimer_modified_newton_step= are single steps. =DimerLbfgsPair= is one caller-owned L-BFGS pair and =DimerNewtonStep= is the dimer direction, curvature, and image those steps return. The session dimer does not call them.
 
-=dimer_rotational_force= builds =F1 = -G1= and =F2 = -2 G0 + G1= (Henkelman and Jónsson, J. Chem. Phys. 111, 7010 (1999), doi:10.1063/1.480097; Heyden, Bell, and Keil, J. Chem. Phys. 123, 224101 (2005), doi:10.1063/1.2104507). A missing variance removes the raw dot with the axis and does not divide by the square of the axis. A diagonal variance fills non-positive entries with the mean of the positive ones. No positive entry, a denominator that is not finite and positive, or a non-finite weighted vector uses the isotropic projection. An optional basis then replaces the force by =Q Q^T= times it, one column at a time, without assuming the columns are orthonormal.
+=dimer_rotational_force= builds =F1 = -G1= and =F2 = -2 G0 + G1= (Henkelman and Jónsson, J. Chem. Phys. 111, 7010 (1999), doi:10.1063/1.480097; Heyden, Bell, and Keil, J. Chem. Phys. 123, 224101 (2005), doi:10.1063/1.2104507). A missing variance removes the raw dot with the dimer vector and does not divide by its squared norm. A diagonal variance fills non-positive entries with the mean of the positive ones. No positive entry, a denominator that is not finite and positive, or a non-finite weighted vector uses the isotropic projection. An optional basis then replaces the force by =Q Q^T= times it, one column at a time, without requiring the columns to be orthonormal.
 
 =dimer_trial_angle= is =0.5*atan2(0.5*norm, abs(C))=. A zero norm returns zero for every finite curvature, including a zero curvature. A negative norm returns a negative angle. =rotation_force_error= uses =atan2(|F|, |C|)/2= and is a different angle (Kästner and Sherwood, J. Chem. Phys. 128, 014106 (2008), doi:10.1063/1.2815812).
 
-=dimer_modified_newton_step= takes one force-Fourier angle in that L-BFGS plane (Heyden, Bell, and Keil (2005), doi:10.1063/1.2104507; Kästner and Sherwood (2008), doi:10.1063/1.2815812). Pairs are oldest first. A pair is kept when =s·y= is finite and positive. =H0= starts at 0.01 and each kept pair replaces it. The angle follows the unit oriented force, so a plane vector that points against the force still rotates with the force. A trial angle strictly below the tolerance writes the unit axis and does not evaluate the image. A zero in-plane force has trial angle zero for every finite curvature, so a tolerance above zero does the same. A tolerance of zero or a finite negative tolerance is non-finite and writes nothing, because a zero angle is not strictly below that tolerance. NaN and negative infinity are invalid. The in-plane length is the ordinary Euclidean norm when the sum of squares is finite, and is scaled by its largest absolute component when those squares overflow, so a finite force still rotates when the length fits. Only an exactly zero in-plane force takes that zero-angle path. Midpoint gradient (8e307, 0.25), image gradient (0, 0), unit axis (1, 0), and separation 0.2 have a finite force and a non-finite curvature, which writes nothing. The caller keeps the pair history.
+=dimer_modified_newton_step= takes one force-Fourier angle in that L-BFGS plane (Heyden, Bell, and Keil (2005), doi:10.1063/1.2104507; Kästner and Sherwood (2008), doi:10.1063/1.2815812). Pairs are oldest first. A pair is kept when =s·y= is finite and positive. =H0= starts at 0.01 and each kept pair replaces it. The angle follows the unit oriented force, so a plane vector that points against the force still rotates with the force. A trial angle strictly below the tolerance writes the unit dimer vector and does not evaluate the image. A zero in-plane force has trial angle zero for every finite curvature, so a tolerance above zero does the same. A tolerance of zero or a finite negative tolerance is non-finite and writes nothing since a zero angle is not strictly below that tolerance. NaN and negative infinity are invalid. The in-plane length is the ordinary Euclidean norm when the sum of squares is finite, and is scaled by its largest absolute component when those squares overflow, so a finite force still rotates when the length fits. Only an exactly zero in-plane force takes that zero-angle path. Midpoint gradient (8e307, 0.25), image gradient (0, 0), unit vector (1, 0), and separation 0.2 have a finite force and a non-finite curvature, which writes nothing. The caller keeps the pair history.
 
 From C, ~rgsaddle_minmode_set_hvp~ (ABI minor 81) registers an analytic
 Hessian action for ~rgsaddle_minmode_step~ and ~rgsaddle_minmode_estimate~,

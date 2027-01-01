@@ -1720,7 +1720,7 @@ typedef struct {
 RgsaddleConstraints *rgsaddle_constraints_create(
     const rgsaddle_constraints_config_t *config, int64_t n_atoms);
 
-/** Fix the fragment COM on every axis. `x` is 3N. */
+/** Fix the fragment COM along all three Cartesian coordinates. `x` is 3N. */
 rgsaddle_status_t rgsaddle_constraints_fix_com(RgsaddleConstraints *cons, const double *x);
 
 /**
@@ -1805,7 +1805,7 @@ RgsaddleInternalPes *rgsaddle_internal_pes_create_from_find(
 rgsaddle_status_t rgsaddle_place_perp_dummy(int64_t n_atoms, const double *x, int64_t i,
                               int64_t j, double *out);
 rgsaddle_status_t rgsaddle_internal_pes_n_int(const RgsaddleInternalPes *pes, int64_t *out);
-/** `out` holds n_int doubles. */
+/** `out` receives n_int doubles. */
 rgsaddle_status_t rgsaddle_internal_pes_internals(const RgsaddleInternalPes *pes, double *out);
 rgsaddle_status_t rgsaddle_internal_pes_position(const RgsaddleInternalPes *pes, double *out);
 /** `dq` is n_int. */
@@ -3025,7 +3025,7 @@ typedef struct {
 /**
  * Fill `out` with the default geodesic controls (step and gradient
  * tolerances 1e-6, max_move 0.5, lower_ratio 0.95, upper_ratio 1.1,
- * 40 sweeps, 40 iterations, memory 8, 10 bound samples, 32 images,
+ * 40 sweeps, 40 steps, memory 8, 10 bound samples, 32 images,
  * seed 0). ABI minor 64.
  */
 rgsaddle_status_t rgsaddle_geodesic_config_default(

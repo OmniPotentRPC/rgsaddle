@@ -1,11 +1,11 @@
 #+title: CI gate report
 #+options: toc:nil num:nil
 
-The gate report starts with:
+The CI check report starts with:
 
 - =Instance / host=: the Actions runner name or =local=, and the host name.
 - =Repository=: the checkout's =origin= URL.
-- =Building on=: the operating system and the gate's eight-CPU ceiling.
+- =Building on=: the operating system and the runner's eight-CPU ceiling.
 - =Building for arch=: the machine architecture.
 - =Job dir=: the checkout used for every command.
 - =Commit SHA=: the tested commit.

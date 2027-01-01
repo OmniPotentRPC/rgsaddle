@@ -65,11 +65,11 @@ product: status converged, iterations 174, force calls 522, session max componen
 
 After that relaxation, rgsaddle FIRE at 1e-3 returns 6/6 and passes force on 6 and stress on 6. At 0.01 it passes force on 0 and stress on 6. The 0.01 frames that miss the atomic limit are stored with the logs as tersoff-rgsaddle-miss/0.01/rep-0 through rep-5, each with final.geom, common.txt, result.txt, and config.txt.
 
-eOn's Tersoff rows diverge. The common-frame barrier is about 2.7e4 to 2.9e4 eV, Fmax is about 1e3 eV/A, and the runs hit the 2000-iteration cap. Those rows are a failure, not a comparison. The force-call medians are 14002 and 14002. The two tolerances match because the cap is reached first. CP2K returns a barrier on this relaxed path and misses the atomic limit.
+eOn's Tersoff rows diverge. The common-frame barrier is about 2.7e4 to 2.9e4 eV, Fmax is about 1e3 eV/A, and the runs hit the 2000-iteration cap. Those rows record divergence. The force-call medians are 14002 and 14002. Both tolerances hit the cap before converging. CP2K returns a barrier on this relaxed path and misses the atomic limit.
 
 ## Vacancy
 
-CP2K DIIS does not return. The harness stops a line search that keeps rewriting one energy, so the force calls are the counts at the stop, in repeat order: 150601, 142693, 150761, 150250, 150074, 151071. The median is 150425.5 (603).
+CP2K DIIS does not return. The runner stops a line search that keeps rewriting one energy, so the force calls are the counts at the stop, in repeat order: 150601, 142693, 150761, 150250, 150074, 151071. The median is 150425.5 (603).
 
 CG and BFGS were submitted as band optimizer rows. Every repeat exits with status exit -6. The band output on each repeat says invalid value for enumeration, for CG and for BFGS. This build's band optimizer accepts MD and DIIS. The DIIS row is kept.
 
@@ -79,5 +79,5 @@ eOn at 0.01 misses the atomic limit and meets the stress limit. eOn at 1e-3 meet
 
 eOn L-BFGS at 0.01 passes the atomic test on 0 of 6. The median final atomic force is 0.002219771183 eV/A. The same optimizer at 1e-3 passes on 6 of 6, with median final atomic force 0.0002146138469 eV/A. The 0/6 result is the 0.01 setting. Stress passes on every Bain row.
 
-At 0.01, CP2K and eOn FIRE place the saddle on image 2, while rgsaddle and eOn L-BFGS place it on image 3. The enthalpies agree and the volumes do not, because the winning image differs. At 1e-3, eOn FIRE also places the saddle on image 3.
+At 0.01, CP2K and eOn FIRE place the saddle on image 2, while rgsaddle and eOn L-BFGS place it on image 3. The enthalpies agree while the volumes differ: the winning image shifts between indices 2 and 3. At 1e-3, eOn FIRE also places the saddle on image 3.
 

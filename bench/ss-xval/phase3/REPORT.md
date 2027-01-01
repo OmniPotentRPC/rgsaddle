@@ -8,7 +8,7 @@ Builds reused from the earlier scout and phase 2, release, one thread, affinity 
 - rgpot e40fd175f5230098d56333bf2aff38cd839dc810
 - readcon-core 6183e294d14547a140b1342c42514efcfe6faece
 
-Six repeats. Median and the linear-percentile interquartile range, with the quartile position `(n-1)*fraction`. A blank cell was not finite. Counts are how many of the six repeats passed. Pass and fail below are the common frame, plus the width guard.
+Six repeats. Median and the linear-percentile interquartile range, with the quartile position `(n-1)*fraction`. A blank cell was not finite. Counts are how many of the six repeats passed. Pass and fail counts use the common frame plus the width guard.
 
 ## Optimizer settings
 
@@ -32,7 +32,7 @@ bain-tet: 3x3x3 shifted Lennard-Jones, cutoff 1.2, epsilon = sigma = 1, pressure
 
 vacancy-vc: the 31-atom hop on the cubic cell of side 2*2^(2/3), cutoff 1.5, pressure 0, with the cell free. The ideal path rises 10.359 eV. Guard 3.0 A. The initial perpendicular width is 3.1748 A. All three codes accept a cell degree of freedom for this potential.
 
-ar-replica: 3x3x3 copies of the 10 A cube, side 30 A, 27 dimers, 54 atoms. Each dimer sits at 2^(1/6)*3.405 A and rotates from x to y, so the ideal path compresses every dimer and rises 13.658 eV. This is not a tiling of the earlier monotonic shear. Pressure 50 bar, cutoff 4.8 A, guard 9.6 A. The cell is free.
+ar-replica: 3x3x3 copies of the 10 A cube, side 30 A, 27 dimers, 54 atoms. Each dimer sits at 2^(1/6)*3.405 A and rotates from x to y, so the ideal path compresses every dimer and rises 13.658 eV. That geometry differs from a tiling of the earlier monotonic shear. Pressure 50 bar, cutoff 4.8 A, guard 9.6 A. The cell is free.
 
 tersoff: diamond conventional cell 5.431 A, 2x2x2, the origin atom removed and the (0.25, 0.25, 0.25) neighbor moved to the origin. 63 atoms, fixed cell, pressure 0, outer cutoff 3.0 A, guard 6.0 A. The ideal path rises 6.358 eV. rgpot Tersoff publishes energy and forces and does not publish stress, so eOn refuses a solid-state band and the cell is not a degree of freedom in any of the three codes. The common-frame cell derivative is a central difference of the energy at fixed fractional coordinates, step 1e-6. CP2K lambda3 is 0. The remaining parameters are the rgpot Si(C) numbers: A 1830.8, B 471.18, lambda1 2.4799, lambda2 1.7322, alpha 0, beta 1.1e-6, n 0.78734, c 100390, d 16.217, h -0.59825, bigR 2.85, bigD 0.15.
 
@@ -69,7 +69,7 @@ Each numeric cell is the median, with the interquartile range in parentheses. Wa
 | tersoff | eon | lbfgs | 0/6 | 2000 (0) | 2 (0) | 0.8779 (0.019) | 62.1693 (0) | 24771.1 (0) | 1281.53 (0) | 1.14e+03 (0) | 27.0 (0) | 10.86 (0) | 0 | 0 | 6 |
 | tersoff | eon | fire | 0/6 | 2000 (0) | 2 (0) | 0.7800 (0.040) | 82.2081 (0) | 26835.2 (0) | 1281.53 (0) | 1.20e+03 (0) | 28.5 (0) | 10.86 (0) | 0 | 0 | 6 |
 
-The vacancy-vc CP2K native barrier is the last completed band step, not a converged saddle. Its six force-call counts are 601438, 138411, 67845, 145350, 135755, and 138869. Those counts are how far the repeated evaluation had been written when the run was stopped. They are not a converged total.
+The vacancy-vc CP2K native barrier comes from the last completed band step before stopping. Its six force-call counts are 601438, 138411, 67845, 145350, 135755, and 138869. Those counts are how far the repeated evaluation had been written when the run was stopped. They are not a converged total.
 
 ## Agreement
 

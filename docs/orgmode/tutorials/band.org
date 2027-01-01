@@ -23,7 +23,7 @@ oci-neb  Converged after 50 steps, 513 force calls, max force 3.0e-4, climbing i
 Both runs stop on the same saddle. The rest of this page goes through the program, =examples/muller_brown_band.rs=, and then the two figures.
 
 * The surface
-The host owns the potential. A =BandSurface= receives a block of images, one per row, and fills their energies and gradients. The atom moves in the plane z = 0, so the z gradient is zero. The counter is there only to count force calls.
+The host supplies the potential. A =BandSurface= receives a block of images, one per row, and fills their energies and gradients. The atom moves in the plane z = 0, so the z gradient is zero. The counter is there only to count force calls.
 
 #+INCLUDE: "../../../examples/muller_brown_band.rs" src rust :lines "43-68"
 
@@ -56,7 +56,7 @@ The climbing image is image 3 in both runs, at (-0.82200, 0.62431) with energy -
 Open =ci-neb_trace.csv= and =oci-neb_trace.csv= side by side.
 Each force call evaluates one image.
 The first row records 20 calls.
-A step over the nine interior images usually adds nine calls, but step 19 adds 18.
+A step over the nine interior images adds nine calls on normal moves, while step 19 adds 18.
 Use the cumulative =force_calls= column to compare the runs.
 
 Both runs select image 3 at step 45, after 497 calls.
