@@ -936,7 +936,18 @@ impl<S: PointSurface + ?Sized> PointSurface for Metered<'_, S> {
         Ok((energy, gradient))
     }
 
+    fn batches_eval(&self) -> bool {
+        self.surface.batches_eval()
+    }
+
     fn eval_batch(&self, points: ArrayView2<f64>) -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
+        if !self.surface.batches_eval() {
+            return points
+                .rows()
+                .into_iter()
+                .map(|row| self.eval(row))
+                .collect();
+        }
         self.calls.fetch_add(points.nrows(), Ordering::Relaxed);
         let mut batch = self.surface.eval_batch(points)?;
         for (_, gradient) in &mut batch {
@@ -955,6 +966,24 @@ impl<S: PointSurface + ?Sized> PointSurface for Metered<'_, S> {
             self.hold(action);
         }
         Ok(action)
+    }
+
+    fn hessian_vectors_batch(
+        &self,
+        x: ArrayView1<f64>,
+        directions: ArrayView2<f64>,
+    ) -> Result<Option<Array2<f64>>, SaddleError> {
+        let mut actions = self.surface.hessian_vectors_batch(x, directions)?;
+        if let Some(actions) = &mut actions {
+            for mut row in actions.rows_mut() {
+                for (component, &held) in row.iter_mut().zip(&self.held) {
+                    if held {
+                        *component = 0.0;
+                    }
+                }
+            }
+        }
+        Ok(actions)
     }
 
     fn excluded_modes(&self, x: ArrayView1<f64>) -> Result<Array2<f64>, SaddleError> {

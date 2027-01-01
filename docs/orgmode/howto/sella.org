@@ -316,3 +316,11 @@ A chart you build with ~InternalPes::new~ or ~VocnFound~ is never rebuilt, so th
 
 A TS search in internals needs ~HessUpdate::TsBfgs~; a plain BFGS update cannot learn the negative curvature.
 ~tests/auto_internals.rs~ finds the same first-order saddle with an automatic and a hand-written chart on ethane, hydrogen peroxide, methanol, methanethiol and ammonia (energies within 1e-6, RMSD under 1e-3, one negative finite-difference mode), through the linear window of an OCO bend with a rebuild and a dummy, and across the boundary of a 10 length-unit cell.
+
+** Frozen atoms and hybrid active-region internals
+
+Periodic slabs and surface reactions often hold deep substrate layers fixed while relaxing the top layers and adsorbate.
+Use ~SellaSaddleSession::on_auto_internal_frozen~ or ~SellaMinSession::on_auto_internal_frozen~ (and ~SellaSaddleSession::on_internal_frozen~ / ~SellaMinSession::on_internal_frozen~ for a hand-specified chart, or ~InternalTopology::from_geometry_frozen~, ~InternalPes::auto_frozen~, and ~InternalPes::with_frozen~ directly) with one boolean per real atom.
+Frozen-frozen bonds are skipped, fragment welding stops as soon as every mobile atom connects to at least one frozen atom, frozen real-atom columns are masked out of every Wilson Jacobian and back-transformation, and any remaining rank deficit in the active ~3 * n_mobile~ subspace is completed by greedy single-atom Cartesian ~Translation~ anchors.
+The stopping force gate reads only the mobile gradient entries so nonzero constraint forces on frozen atoms never stall convergence, and frozen coordinates remain bitwise unchanged on every step.
+From C (ABI minor 88), pass a ~const uint8_t *fixed~ mask (NULL or ~n_atoms~ bytes in ~{0, 1}~) to ~rgsaddle_sella_min_create_internal_frozen~, ~rgsaddle_sella_min_create_auto_internal_frozen~, ~rgsaddle_sella_saddle_create_internal_frozen~, or ~rgsaddle_sella_saddle_create_auto_internal_frozen~.

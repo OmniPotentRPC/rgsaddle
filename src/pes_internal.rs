@@ -26,6 +26,7 @@ use crate::vec3::{angle_deg, dot3};
 
 mod auto;
 
+pub(crate) use auto::effective_jacobian;
 pub use auto::{HessianCarry, RebuildReason, RebuildReport};
 
 /// Sella `InternalPES`: Cartesian geometry, internals chart, internals Hessian.
@@ -36,6 +37,8 @@ pub struct InternalPes {
     update: HessUpdate,
     /// Extra 3-vectors Sella hangs on linear fragments. Not in the surface.
     dummies: Array1<f64>,
+    /// Per-atom frozen real-atom mask; empty when all atoms are mobile.
+    frozen: Vec<bool>,
     /// Present when the chart was built by [`InternalPes::auto`]; a
     /// hand-specified chart keeps `None` and is never rebuilt.
     auto: Option<Box<auto::AutoState>>,
@@ -63,6 +66,7 @@ impl InternalPes {
             hess: BfgsModel::identity(nint),
             update: HessUpdate::Bfgs,
             dummies: Array1::zeros(0),
+            frozen: Vec::new(),
             auto: None,
         };
         pes.guess_hessian();
@@ -109,10 +113,87 @@ impl InternalPes {
             hess: BfgsModel::identity(nint),
             update: HessUpdate::Bfgs,
             dummies,
+            frozen: Vec::new(),
             auto: None,
         };
         pes.guess_hessian();
         Ok(pes)
+    }
+
+    /// Hold the flagged real atoms fixed in every Jacobian, gradient
+    /// projection, and Cartesian back-transformation.
+    ///
+    /// For an automatic chart, the topology is rebuilt immediately with the
+    /// frozen mask and the model Hessian is reseeded.
+    pub fn with_frozen(mut self, frozen: &[bool]) -> Result<Self, SaddleError> {
+        let n_atoms = self.cart.position().len() / 3;
+        let mask = crate::topology::validate_frozen(frozen, n_atoms)?;
+        if let Some(auto) = &self.auto {
+            let x = self.cart.position().to_owned();
+            let elements = auto.elements().to_vec();
+            let lattice = auto.lattice();
+            let config = auto.config().clone();
+            let topology = crate::topology::InternalTopology::from_lattice_frozen(
+                &elements,
+                x.view(),
+                lattice,
+                &mask,
+                &config,
+            )?;
+            let new_chart = topology.constraints().clone();
+            if new_chart.equalities().is_empty() {
+                return Err(SaddleError::Shape("internals chart is empty".into()));
+            }
+            let nint = new_chart.equalities().len();
+            self.chart = new_chart;
+            self.hess = BfgsModel::identity(nint);
+            self.dummies = topology.dummy_positions().to_owned();
+            self.frozen = topology.frozen().to_vec();
+            self.auto = Some(Box::new(auto::AutoState::from_topology(
+                &topology, &elements, 0,
+            )));
+            self.guess_hessian();
+            return Ok(self);
+        }
+        self.frozen = mask;
+        Ok(self)
+    }
+
+    /// Per-atom frozen real-atom mask; empty when all atoms are mobile.
+    pub fn frozen(&self) -> &[bool] {
+        &self.frozen
+    }
+
+    /// Copy of `g` with frozen real-atom Cartesian slots zeroed.
+    pub(crate) fn mask_gradient(&self, g: ArrayView1<f64>) -> Array1<f64> {
+        let mut out = g.to_owned();
+        self.mask_displacement(&mut out);
+        out
+    }
+
+    /// Zero frozen real-atom Cartesian slots in place.
+    pub(crate) fn mask_displacement(&self, dx: &mut Array1<f64>) {
+        if self.frozen.is_empty() {
+            return;
+        }
+        for (atom, &is_frozen) in self.frozen.iter().enumerate() {
+            if !is_frozen {
+                continue;
+            }
+            let base = 3 * atom;
+            if base + 3 <= dx.len() {
+                dx[base] = 0.0;
+                dx[base + 1] = 0.0;
+                dx[base + 2] = 0.0;
+            }
+        }
+    }
+
+    /// Wilson B matrix with frozen real-atom columns masked to zero.
+    pub(crate) fn b_matrix_active(&self) -> Result<ndarray::Array2<f64>, SaddleError> {
+        let mut b = self.b_matrix()?;
+        crate::topology::zero_frozen_columns(&mut b, &self.frozen);
+        Ok(b)
     }
 
     /// Number of dummy atoms (Sella `ndummies`).
@@ -213,6 +294,48 @@ impl InternalPes {
             .map_or(crate::topology::PAPER_SV_TOL, |a| a.sv_tol())
     }
 
+    /// Active Wilson Jacobian (`n_int x p`) spanning the chart's range basis.
+    pub(crate) fn active_jacobian(&self) -> Result<Array2<f64>, SaddleError> {
+        if self.auto.is_some() {
+            self.real_jacobian()
+        } else {
+            self.b_matrix_active()
+        }
+    }
+
+    /// Update the `u`-projected subspace block `U^T H U` in place to `h_free`
+    /// via at most `r = u.ncols()` rank-1 mode seeds (`O(r * n_int^2)` instead
+    /// of diagonalizing the full redundant `n_int x n_int` Hessian).
+    pub(crate) fn update_free_block(
+        &mut self,
+        u: &Array2<f64>,
+        h_free: &Array2<f64>,
+    ) -> Result<(), SaddleError> {
+        let r = u.ncols();
+        if r == 0 {
+            return Ok(());
+        }
+        let h = self.hess.hessian();
+        let old_free = crate::geom::u_t_h_u(u, h);
+        let mut delta = h_free - &old_free;
+        for i in 0..r {
+            for j in (i + 1)..r {
+                let v = 0.5 * (delta[(i, j)] + delta[(j, i)]);
+                delta[(i, j)] = v;
+                delta[(j, i)] = v;
+            }
+        }
+        let (evals, evecs) = crate::eigensolve::exact_eigh(delta.view())?;
+        for k in 0..r {
+            if evals[k].abs() <= 1e-15 {
+                continue;
+            }
+            let mode = u.dot(&evecs.column(k));
+            self.hess.seed_mode(&mode, 1.0 + evals[k]);
+        }
+        Ok(())
+    }
+
     /// Jacobian of the internals with respect to the real atoms alone at the
     /// living geometry (`n_int x 3N`).
     pub(crate) fn real_jacobian(&self) -> Result<Array2<f64>, SaddleError> {
@@ -232,7 +355,9 @@ impl InternalPes {
         if !b.iter().all(|v| v.is_finite()) {
             return Err(SaddleError::NonFinite("internals Jacobian"));
         }
-        Ok(b.slice(s![.., ..x.len()]).to_owned())
+        let mut b_r = b.slice(s![.., ..x.len()]).to_owned();
+        crate::topology::zero_frozen_columns(&mut b_r, &self.frozen);
+        Ok(b_r)
     }
 
     /// Seed the internals Hessian from a Cartesian `3N` mode and curvature.
@@ -262,11 +387,12 @@ impl InternalPes {
         if mode.iter().any(|value| !value.is_finite()) || !curvature.is_finite() {
             return Err(SaddleError::NonFinite("internals Hessian mode seed"));
         }
-        let norm = mode.dot(&mode).sqrt();
+        let masked = self.mask_gradient(mode);
+        let norm = masked.dot(&masked).sqrt();
         if !norm.is_finite() || norm <= 1e-16 {
             return Err(SaddleError::Shape("seed mode must be nonzero".into()));
         }
-        let u_x = mode.to_owned() / norm;
+        let u_x = masked / norm;
         let j = self.real_jacobian()?;
         let dq = j.dot(&u_x);
         let dq_norm = dq.dot(&dq).sqrt();
@@ -351,25 +477,25 @@ impl InternalPes {
     /// Internals gradient `B^{+T} g` on the Wilson frame. Dummy
     /// slots have zero Cartesian force.
     pub fn internals_grad(&self, g_cart: ArrayView1<f64>) -> Result<Array1<f64>, SaddleError> {
+        let g_active = self.mask_gradient(g_cart);
         if let Some(auto) = &self.auto {
             let frame = self.frame();
             let j = self.effective_jacobian(&frame)?;
-            return Ok(
-                crate::topology::Wilson::new(&j, auto.sv_tol())?.gradient(&g_cart.to_owned())
-            );
+            return Ok(crate::topology::Wilson::new(&j, auto.sv_tol())?.gradient(&g_active));
         }
-        let b = self.b_matrix()?;
-        let g = self.pad_grad(g_cart);
+        let b = self.b_matrix_active()?;
+        let g = self.pad_grad(g_active.view());
         internals_grad_from_b(&b, g.view())
     }
 
     /// Map `dq` onto the Wilson frame by `B dx = dq`. No surface eval.
     pub fn displace(&mut self, dq: ArrayView1<f64>) -> Result<(), SaddleError> {
         if self.auto.is_some() {
-            let dx = self.move_auto(dq)?;
+            let mut dx = self.move_auto(dq)?;
+            self.mask_displacement(&mut dx);
             return self.cart.displace(dx.view());
         }
-        let b = self.b_matrix()?;
+        let b = self.b_matrix_active()?;
         if dq.len() != b.nrows() {
             return Err(SaddleError::Shape(
                 "internals increment must match the chart".into(),
@@ -377,7 +503,8 @@ impl InternalPes {
         }
         let dx = min_norm_dx(&b, &dq.to_owned());
         let n = self.cart.position().len();
-        let dx_real = dx.slice(s![..n]).to_owned();
+        let mut dx_real = dx.slice(s![..n]).to_owned();
+        self.mask_displacement(&mut dx_real);
         if self.dummies.len() + n == dx.len() {
             for i in 0..self.dummies.len() {
                 self.dummies[i] += dx[n + i];
@@ -396,17 +523,19 @@ impl InternalPes {
         if self.auto.is_some() {
             return self.kick_auto(surface, dq);
         }
-        let b = self.b_matrix()?;
+        let b = self.b_matrix_active()?;
         if dq.len() != b.nrows() {
             return Err(SaddleError::Shape(
                 "internals increment must match the chart".into(),
             ));
         }
         let (_, g0) = surface.eval(self.cart.position())?;
-        let g0_int = internals_grad_from_b(&b, self.pad_grad(g0.view()).view())?;
+        let g0_active = self.mask_gradient(g0.view());
+        let g0_int = internals_grad_from_b(&b, self.pad_grad(g0_active.view()).view())?;
         let dx = min_norm_dx(&b, &dq.to_owned());
         let n = self.cart.position().len();
-        let dx_real = dx.slice(s![..n]).to_owned();
+        let mut dx_real = dx.slice(s![..n]).to_owned();
+        self.mask_displacement(&mut dx_real);
         if self.dummies.len() + n == dx.len() {
             for i in 0..self.dummies.len() {
                 self.dummies[i] += dx[n + i];
@@ -480,6 +609,7 @@ pub fn place_perp_dummy(x: ArrayView1<f64>, i: usize, j: usize) -> Result<[f64; 
 }
 
 /// Session PES: Cartesian BFGS, Sella InternalPES, or cell-packed Cartesian.
+#[allow(clippy::large_enum_variant)]
 pub enum SellaPes {
     /// The Cartesian.
     Cartesian(CartesianPes),

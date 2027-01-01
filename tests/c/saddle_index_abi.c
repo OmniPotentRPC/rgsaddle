@@ -439,9 +439,138 @@ static int check_point_with_modes(void) {
   return 0;
 }
 
+typedef struct {
+  int calls;
+  int64_t max_batch;
+  int64_t total_dirs;
+} batch_counter_t;
+
+static int wells_hvp_batch(void *user, int64_t n_dirs, int64_t n_dof,
+                           const double *position, const double *directions,
+                           double *actions) {
+  if (n_dof != DOF || n_dirs <= 0) {
+    return RGSADDLE_SHAPE;
+  }
+  if (user) {
+    batch_counter_t *c = (batch_counter_t *)user;
+    c->calls += 1;
+    if (n_dirs > c->max_batch) {
+      c->max_batch = n_dirs;
+    }
+    c->total_dirs += n_dirs;
+  }
+  const double a = position[0], b = position[1];
+  for (int64_t d = 0; d < n_dirs; ++d) {
+    const double *v = directions + d * DOF;
+    double *hv = actions + d * DOF;
+    hv[0] = (3.0 * a * a - 1.0) * v[0];
+    hv[1] = (3.0 * b * b - 0.5) * v[1];
+    hv[2] = v[2];
+  }
+  return RGSADDLE_OK;
+}
+
+static rgsaddle_status_t batched_surface(void *user,
+                                         rgsaddle_surface_request_t *req) {
+  const int64_t rows = (req->flags & RGSADDLE_REQ_ONE_IMAGE) ? 1 : req->n_images;
+  if (user) {
+    batch_counter_t *c = (batch_counter_t *)user;
+    c->calls += 1;
+    if (rows > c->max_batch) {
+      c->max_batch = rows;
+    }
+    c->total_dirs += rows;
+    if (rows > 1 && ((req->flags & RGSADDLE_REQ_ONE_IMAGE) != 0 || req->image != -1)) {
+      return RGSADDLE_INVALID_PARAMETER;
+    }
+  }
+  for (int64_t r = 0; r < rows; ++r) {
+    energy(req->positions + r * DOF, req->energies + r, req->gradients + r * DOF);
+  }
+  return RGSADDLE_OK;
+}
+
+static int check_point_with_modes_batched(void) {
+  rgsaddle_saddle_check_t check;
+  if (rgsaddle_saddle_check_default(&check) != RGSADDLE_OK) {
+    return 1;
+  }
+  const double top[DOF] = {0.0, 0.0, 0.0};
+  const double zero_grad[DOF] = {0.0, 0.0, 0.0};
+  double curvatures[4];
+  double modes[4 * DOF];
+  rgsaddle_saddle_index_t index;
+
+  /* Batched analytic HVP + supplied gradient: NULL surface, multi-direction batch. */
+  batch_counter_t hvp_cnt = {0, 0, 0};
+  rgsaddle_status_t st = rgsaddle_saddle_index_with_modes_batched(
+      &check, 1, top, zero_grad, NULL, NULL, NULL, NULL, wells_hvp_batch,
+      &hvp_cnt, &index, curvatures, 4, modes, 4);
+  if (st != RGSADDLE_OK || !index.certified || index.index != 2 ||
+      !index.converged || index.n_curvatures != 3 || index.evaluations != 0 ||
+      hvp_cnt.calls < 1 || hvp_cnt.max_batch < 2 ||
+      fabs(curvatures[0] + 1.0) > 1e-6 || fabs(curvatures[1] + 0.5) > 1e-6 ||
+      fabs(curvatures[2] - 1.0) > 1e-6) {
+    fprintf(stderr,
+            "batched hvp_only: index %d evals %lld calls %d max_batch %lld curvs %g %g %g\n",
+            index.index, (long long)index.evaluations, hvp_cnt.calls,
+            (long long)hvp_cnt.max_batch, curvatures[0], curvatures[1], curvatures[2]);
+    return fail("saddle_index_with_modes_batched analytic HVP only", st);
+  }
+  if (fabs(fabs(modes[0]) - 1.0) > 1e-6 || fabs(modes[1]) > 1e-6 ||
+      fabs(modes[2]) > 1e-6 || fabs(modes[3]) > 1e-6 ||
+      fabs(fabs(modes[4]) - 1.0) > 1e-6 || fabs(modes[5]) > 1e-6 ||
+      fabs(modes[6]) > 1e-6 || fabs(modes[7]) > 1e-6 ||
+      fabs(fabs(modes[8]) - 1.0) > 1e-6) {
+    fprintf(stderr, "unexpected batched Ritz modes\n");
+    return 1;
+  }
+
+  /* Batched finite-difference surface callback: multi-image request with image == -1. */
+  batch_counter_t surf_cnt = {0, 0, 0};
+  st = rgsaddle_saddle_index_with_modes_batched(
+      &check, 1, top, NULL, NULL, NULL, batched_surface, &surf_cnt, NULL, NULL,
+      &index, curvatures, 4, modes, 2);
+  if (st != RGSADDLE_OK || index.index != 2 || index.evaluations <= 1 ||
+      surf_cnt.max_batch < 2 || fabs(curvatures[0] + 1.0) > 1e-2 ||
+      fabs(curvatures[1] + 0.5) > 1e-2 || fabs(fabs(modes[0]) - 1.0) > 1e-2 ||
+      fabs(fabs(modes[4]) - 1.0) > 1e-2) {
+    fprintf(stderr, "batched fd: index %d evals %lld max_batch %lld\n",
+            index.index, (long long)index.evaluations, (long long)surf_cnt.max_batch);
+    return fail("saddle_index_with_modes_batched finite difference", st);
+  }
+
+  /* Argument validation. */
+  if (rgsaddle_saddle_index_with_modes_batched(&check, 1, top, zero_grad, NULL, NULL,
+                                               NULL, NULL, NULL, NULL, &index, NULL, 0,
+                                               NULL, 0) != RGSADDLE_NULL_SURFACE ||
+      rgsaddle_saddle_index_with_modes_batched(&check, 1, top, NULL, NULL, NULL, NULL,
+                                               NULL, wells_hvp_batch, NULL, &index,
+                                               NULL, 0, NULL, 0) != RGSADDLE_NULL_SURFACE ||
+      rgsaddle_saddle_index_with_modes_batched(&check, 1, top, zero_grad, NULL, NULL,
+                                               NULL, NULL, wells_hvp_batch, NULL, NULL,
+                                               NULL, 0, NULL, 0) != RGSADDLE_NULL_REPORT ||
+      rgsaddle_saddle_index_with_modes_batched(&check, 1, top, zero_grad, NULL, NULL,
+                                               NULL, NULL, wells_hvp_batch, NULL, &index,
+                                               NULL, 1, NULL, 0) != RGSADDLE_SHAPE ||
+      rgsaddle_saddle_index_with_modes_batched(&check, 1, top, zero_grad, NULL, NULL,
+                                               NULL, NULL, wells_hvp_batch, NULL, &index,
+                                               NULL, -1, NULL, 0) != RGSADDLE_SHAPE ||
+      rgsaddle_saddle_index_with_modes_batched(&check, 1, top, zero_grad, NULL, NULL,
+                                               NULL, NULL, wells_hvp_batch, NULL, &index,
+                                               NULL, 0, NULL, 1) != RGSADDLE_SHAPE ||
+      rgsaddle_saddle_index_with_modes_batched(&check, 1, top, zero_grad, NULL, NULL,
+                                               NULL, NULL, wells_hvp_batch, NULL, &index,
+                                               NULL, 0, modes, -1) != RGSADDLE_SHAPE) {
+    return fail("saddle_index_with_modes_batched argument checks", RGSADDLE_SHAPE);
+  }
+  return 0;
+}
+
 int main(void) {
   if (check_point() != 0 || check_point_with_modes() != 0 ||
-      check_minmode() != 0 || check_band() != 0) {
+      check_point_with_modes_batched() != 0 || check_minmode() != 0 ||
+      check_band() != 0) {
     return 1;
   }
   printf("RGSADDLE_SADDLE_INDEX_ABI_OK\n");

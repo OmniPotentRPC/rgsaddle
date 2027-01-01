@@ -55,6 +55,16 @@ pub trait PointSurface: Sync {
     /// Energy and Cartesian gradient at `x`, in the host's units.
     fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError>;
 
+    /// Whether [`Self::eval_batch`] executes multiple rows in one provider
+    /// batch rather than looping sequentially over [`Self::eval`].
+    ///
+    /// Metering wrappers use this to preserve exact evaluation counts when a
+    /// sequential surface fails mid-batch while still forwarding native batches
+    /// intact.
+    fn batches_eval(&self) -> bool {
+        false
+    }
+
     /// Independent geometries, one per row, with results in the same order.
     /// Providers may execute the geometries together or concurrently.
     fn eval_batch(&self, points: ArrayView2<f64>) -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
@@ -72,6 +82,55 @@ pub trait PointSurface: Sync {
         _v: ArrayView1<f64>,
     ) -> Result<Option<Array1<f64>>, SaddleError> {
         Ok(None)
+    }
+
+    /// Optional analytic Cartesian Hessian actions for a batch of directions,
+    /// one direction per row of `directions` (`n_dirs x n_dof`).
+    ///
+    /// Returns `Ok(None)` when the surface supplies no analytic Hessian action,
+    /// selecting batched gradient finite differences through [`Self::eval_batch`].
+    /// The default implementation delegates row-by-row to [`Self::hessian_vector`].
+    fn hessian_vectors_batch(
+        &self,
+        x: ArrayView1<f64>,
+        directions: ArrayView2<f64>,
+    ) -> Result<Option<Array2<f64>>, SaddleError> {
+        let n_dirs = directions.nrows();
+        let n_dof = x.len();
+        if directions.ncols() != n_dof {
+            return Err(SaddleError::Shape(
+                "Hessian-vector batch direction width must match position".into(),
+            ));
+        }
+        if n_dirs == 0 {
+            return Ok(None);
+        }
+        let Some(first) = self.hessian_vector(x, directions.row(0))? else {
+            return Ok(None);
+        };
+        if first.len() != n_dof {
+            return Err(SaddleError::Shape(format!(
+                "surface Hessian action has {} entries for {n_dof} coordinates",
+                first.len()
+            )));
+        }
+        let mut out = Array2::zeros((n_dirs, n_dof));
+        out.row_mut(0).assign(&first);
+        for row in 1..n_dirs {
+            let Some(hv) = self.hessian_vector(x, directions.row(row))? else {
+                return Err(SaddleError::Solver(
+                    "surface stopped supplying analytic Hessian products mid-batch".into(),
+                ));
+            };
+            if hv.len() != n_dof {
+                return Err(SaddleError::Shape(format!(
+                    "surface Hessian action has {} entries for {n_dof} coordinates",
+                    hv.len()
+                )));
+            }
+            out.row_mut(row).assign(&hv);
+        }
+        Ok(Some(out))
     }
 
     /// Rigid or constrained Cartesian directions, one direction per row.
