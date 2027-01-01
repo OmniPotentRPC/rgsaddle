@@ -5,6 +5,7 @@ use rgsaddle::error::SaddleError;
 use rgsaddle::minmode::PointSurface;
 use rgsaddle::nichols::{HessianUpdate, Index1Config, Index1Session, Index1Status};
 use rgsaddle::prfo_restricted::{PrfoKind, restricted_partitioned_rfo};
+use rgsaddle::search_end::SearchEnd;
 
 struct Quadratic {
     hessian: Array2<f64>,
@@ -82,7 +83,9 @@ fn a_stationary_point_reports_curvature_without_a_displacement() {
     assert_eq!(report.iteration, 0);
     assert_eq!(report.max_step, 0.0);
     assert!((report.curvature + 2.0).abs() < 1e-14);
-    assert_eq!(surface.calls.load(Ordering::Relaxed), 1);
+    // The start, a look at whether a shift costs energy, and the unstable mode.
+    assert_eq!(surface.calls.load(Ordering::Relaxed), 3);
+    assert_eq!(session.end(), SearchEnd::Saddle);
 }
 
 #[test]

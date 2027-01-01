@@ -899,7 +899,7 @@ type Quenched = (usize, Result<StationaryPoint, SaddleError>);
 
 /// The surface of one search. It counts the evaluations and gives a frozen
 /// coordinate no force.
-struct Metered<'a, S: ?Sized> {
+pub(crate) struct Metered<'a, S: ?Sized> {
     surface: &'a S,
     /// One entry per coordinate, or empty for none.
     held: Vec<bool>,
@@ -907,7 +907,7 @@ struct Metered<'a, S: ?Sized> {
 }
 
 impl<'a, S: PointSurface + ?Sized> Metered<'a, S> {
-    fn new(surface: &'a S, held: Vec<bool>) -> Self {
+    pub(crate) fn new(surface: &'a S, held: Vec<bool>) -> Self {
         Self {
             surface,
             held,
@@ -915,7 +915,7 @@ impl<'a, S: PointSurface + ?Sized> Metered<'a, S> {
         }
     }
 
-    fn calls(&self) -> usize {
+    pub(crate) fn calls(&self) -> usize {
         self.calls.load(Ordering::Relaxed)
     }
 
@@ -988,6 +988,33 @@ impl<S: PointSurface + ?Sized> PointSurface for Metered<'_, S> {
 
     fn excluded_modes(&self, x: ArrayView1<f64>) -> Result<Array2<f64>, SaddleError> {
         self.surface.excluded_modes(x)
+    }
+
+    fn eval_in_cell(
+        &self,
+        x: ArrayView1<f64>,
+        cell: &[f64; 9],
+    ) -> Result<(f64, Array1<f64>), SaddleError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let (energy, mut gradient) = self.surface.eval_in_cell(x, cell)?;
+        self.hold(&mut gradient);
+        Ok((energy, gradient))
+    }
+
+    fn cell_grad(
+        &self,
+        x: ArrayView1<f64>,
+        cell: &[f64; 9],
+    ) -> Result<Option<[f64; 9]>, SaddleError> {
+        self.surface.cell_grad(x, cell)
+    }
+
+    fn cauchy_stress(
+        &self,
+        x: ArrayView1<f64>,
+        cell: &[f64; 9],
+    ) -> Result<Option<[f64; 9]>, SaddleError> {
+        self.surface.cauchy_stress(x, cell)
     }
 }
 

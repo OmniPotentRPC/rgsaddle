@@ -279,6 +279,8 @@ int main(void) {
             RGSADDLE_INVALID_PARAMETER,
         "discrete export without copy must fail");
 
+  /* A search that has ended evaluates nothing, so start it again. */
+  CHECK(rgsaddle_sella_saddle_reset(s_dl) == RGSADDLE_OK, "sella reset");
   ws.copy = sim_copy;
   CHECK(rgsaddle_sella_saddle_step_dlpack(s_dl, &ws, dlpack_surface, &ctx,
                                           dlpack_hvp, &ctx, &rep) == RGSADDLE_OK,
@@ -290,6 +292,7 @@ int main(void) {
 
   /* 6. Error guards: non-finite energy, flags, missing HVP buffers. */
   ctx.return_nan = 1;
+  CHECK(rgsaddle_sella_saddle_reset(s_dl) == RGSADDLE_OK, "sella reset");
   CHECK(rgsaddle_sella_saddle_step_dlpack(s_dl, &ws, dlpack_surface, &ctx,
                                           NULL, NULL, &rep) == RGSADDLE_NON_FINITE,
         "non-finite energy rejected");

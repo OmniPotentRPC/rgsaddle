@@ -22,7 +22,8 @@
 //! [`nichols::Index1Session`] is the index-1 search on a dense
 //! Hessian: Baker's restricted-step partitioned RFO (maximize the
 //! lowest mode, minimize the rest, with the step inside a Euclidean
-//! trust sphere) and a Powell or Bofill update. The i-PI Nichols
+//! trust sphere) and a Powell or Bofill update. Where the force is gone
+//! it tells a saddle from a minimum ([`SearchEnd`]). The i-PI Nichols
 //! shift remains [`nichols::nichols_step`] for a host that already
 //! holds a spectrum.
 //!
@@ -288,6 +289,7 @@ pub mod qn;
 pub mod restricted;
 pub mod rfo;
 pub mod samd;
+pub mod search_end;
 pub mod seed_direction;
 pub mod sella_min;
 pub mod sella_saddle;
@@ -367,6 +369,8 @@ pub use seed_direction::{
     ModeSweepDirectionPlan, SoftModeDirectionPlan, hessian_mode_sweep_directions,
     mode_sweep_schedule, soft_mode_then_full_directions, spectral_gap_rank,
 };
+
+pub use search_end::{EndCheck, SearchEnd};
 
 pub use sella_min::{SellaMinConfig, SellaMinReport, SellaMinSession};
 

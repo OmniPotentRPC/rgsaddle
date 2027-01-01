@@ -118,6 +118,23 @@ class RestrictedKind(IntEnum):
     RESTRICTED_ATOMIC_STEP = 2
 
 
+class SearchEnd(IntEnum):
+    """What is known of the point where a saddle search stands.
+
+    ``SADDLE`` stands for at least one negative curvature and not for
+    exactly one. ``UNSETTLED`` means that the lowest curvature is no larger
+    than its error, ``UNFINISHED`` that the calls of the check ran out, and
+    ``UNCHECKED`` that the check is off.
+    """
+
+    SEARCHING = 0
+    SADDLE = 1
+    NO_SADDLE = 2
+    UNSETTLED = 3
+    UNFINISHED = 4
+    UNCHECKED = 5
+
+
 __all__ = [
     "Band",
     "BandFrames",
@@ -141,6 +158,7 @@ __all__ = [
     "PathwayMap",
     "RestrictedKind",
     "SaddleIndex",
+    "SearchEnd",
     "SessionReport",
     "Stencil",
     "StencilReport",

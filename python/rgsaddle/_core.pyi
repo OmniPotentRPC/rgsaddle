@@ -15,6 +15,20 @@ RGSADDLE_FORCE_L2: int = 0
 
 RGSADDLE_FORCE_LINF: int = 1
 
+RGSADDLE_STATUS_NO_SADDLE: int = 2
+
+RGSADDLE_SEARCH_END_SEARCHING: int = 0
+
+RGSADDLE_SEARCH_END_SADDLE: int = 1
+
+RGSADDLE_SEARCH_END_NO_SADDLE: int = 2
+
+RGSADDLE_SEARCH_END_UNSETTLED: int = 3
+
+RGSADDLE_SEARCH_END_UNFINISHED: int = 4
+
+RGSADDLE_SEARCH_END_UNCHECKED: int = 5
+
 RGSADDLE_FORCE_MAX_ATOM: int = 2
 
 RGSADDLE_FORCE_MW_L2: int = 3
@@ -56,7 +70,9 @@ def hyperplane_thermodynamic_integration(sampler: Callable[..., numpy.typing.NDA
 class StencilReport:
     @property
     def status(self) -> int:
-        """0 while running, 1 when converged."""
+        """
+        0 while running, 1 when converged, 2 when a saddle search has ended at a minimum.
+        """
 
     @property
     def max_force(self) -> float:
@@ -468,7 +484,17 @@ class SellaSaddle:
 
     def step(self, surface: Callable[..., tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]]) -> SessionReport:
         """
-        One partitioned-RFO trust step. surface(x) is one image shaped (1, 3N).
+        One partitioned-RFO trust step. surface(x) is one image shaped (1, 3N). Once the force is gone the step looks for a negative curvature, and later steps neither move nor call surface.
+        """
+
+    def end(self) -> int:
+        """
+        What is known of the point where the search stands, as a rgsaddle.SearchEnd value.
+        """
+
+    def set_end_check(self, max_calls: int = 100, dr: float = 0.001) -> None:
+        """
+        Bound the surface calls of the check at the end, and set the displacement of its force differences. max_calls=0 turns the check off.
         """
 
     def position(self) -> NDArray[numpy.float64]:

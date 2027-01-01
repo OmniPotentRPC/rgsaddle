@@ -18,6 +18,7 @@ from rgsaddle import (
     IrcKind,
     MinModeKind,
     RestrictedKind,
+    SearchEnd,
 )
 
 # member name -> discriminant, in declaration order.
@@ -46,6 +47,14 @@ TABLE: dict[type[enum.IntEnum], list[tuple[str, int]]] = {
         ("MAX_INTERNAL_STEP", 1),
         ("RESTRICTED_ATOMIC_STEP", 2),
     ],
+    SearchEnd: [
+        ("SEARCHING", 0),
+        ("SADDLE", 1),
+        ("NO_SADDLE", 2),
+        ("UNSETTLED", 3),
+        ("UNFINISHED", 4),
+        ("UNCHECKED", 5),
+    ],
 }
 
 
@@ -66,6 +75,8 @@ def test_header_constants_match_the_int_enums() -> None:
     assert int(IrcKind.GS2) == _core.RGSADDLE_IRC_GS2
     assert int(IrcKind.MOROKUMA) == _core.RGSADDLE_IRC_MOROKUMA
     assert int(IrcKind.SELLA_SPHERE) == _core.RGSADDLE_IRC_SELLA_SPHERE
+    for end in SearchEnd:
+        assert int(end) == getattr(_core, f"RGSADDLE_SEARCH_END_{end.name}")
 
 
 def test_names_and_values() -> None:

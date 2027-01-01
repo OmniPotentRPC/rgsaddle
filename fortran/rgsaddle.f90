@@ -4,7 +4,7 @@ module rgsaddle
   private
 
   integer(c_int), parameter, public :: RGSADDLE_ABI_MAJOR = 2_c_int
-  integer(c_int), parameter, public :: RGSADDLE_ABI_MINOR = 88_c_int
+  integer(c_int), parameter, public :: RGSADDLE_ABI_MINOR = 89_c_int
   integer(c_int), parameter, public :: RGSADDLE_OK = 0_c_int
   integer(c_int), parameter, public :: RGSADDLE_NULL_SESSION = -1_c_int
   integer(c_int), parameter, public :: RGSADDLE_NULL_BAND = -2_c_int
@@ -23,6 +23,7 @@ module rgsaddle
   integer(c_int), parameter, public :: RGSADDLE_INSUFFICIENT_EFFECTIVE_SAMPLES = -15_c_int
   integer(c_int), parameter, public :: RGSADDLE_STATUS_RUNNING = 0_c_int
   integer(c_int), parameter, public :: RGSADDLE_STATUS_CONVERGED = 1_c_int
+  integer(c_int), parameter, public :: RGSADDLE_STATUS_NO_SADDLE = 2_c_int
   integer(c_int), parameter, public :: RGSADDLE_METHOD_FIRE = 0_c_int
   integer(c_int), parameter, public :: RGSADDLE_METHOD_LBFGS = 1_c_int
   integer(c_int), parameter, public :: RGSADDLE_MINMODE_DIMER = 0_c_int

@@ -120,6 +120,12 @@ struct Report {
     [[nodiscard]] bool converged() const noexcept {
         return status == RGSADDLE_STATUS_CONVERGED;
     }
+
+    // A saddle search has ended at a minimum, and no further step moves it.
+    // ABI minor 89.
+    [[nodiscard]] bool no_saddle() const noexcept {
+        return status == RGSADDLE_STATUS_NO_SADDLE;
+    }
 };
 
 // The certificate of a converged saddle, ABI minor 40. Without one,

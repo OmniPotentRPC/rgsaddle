@@ -122,7 +122,7 @@ const FORWARD_DOUBT: f64 = 1000.0;
 
 /// Largest chance, over the draw of the start vectors, that a negative mode
 /// overlaps them too little to be seen.
-const MISSED_MODE: f64 = 1.0e-2;
+pub(crate) const MISSED_MODE: f64 = 1.0e-2;
 
 /// Bound on the chance that `count` start vectors, with components uniform on
 /// `[-1, 1]`, have overlaps with one unit vector whose root sum of squares is
@@ -398,7 +398,7 @@ impl FreeSpace {
 
 /// Orthonormalize `v` against `basis` in two passes. False when what
 /// is left is under 1e-8 of where it started.
-fn orthonormalize(v: &mut Array1<f64>, basis: &[Array1<f64>]) -> bool {
+pub(crate) fn orthonormalize(v: &mut Array1<f64>, basis: &[Array1<f64>]) -> bool {
     orthonormalize_two(v, basis, &[])
 }
 
@@ -550,15 +550,19 @@ fn actions_batch<S: PointSurface>(
 /// Orthonormal directions of the free space, each with the Hessian's image
 /// of it.
 #[derive(Default)]
-struct Krylov {
-    basis: Vec<Array1<f64>>,
-    images: Vec<Array1<f64>>,
+pub(crate) struct Krylov {
+    pub(crate) basis: Vec<Array1<f64>>,
+    pub(crate) images: Vec<Array1<f64>>,
     /// False for the image of a forward difference.
-    second_order: Vec<bool>,
+    pub(crate) second_order: Vec<bool>,
 }
 
 impl Krylov {
-    fn push(&mut self, direction: Array1<f64>, (image, second_order): (Array1<f64>, bool)) {
+    pub(crate) fn push(
+        &mut self,
+        direction: Array1<f64>,
+        (image, second_order): (Array1<f64>, bool),
+    ) {
         self.basis.push(direction);
         self.images.push(image);
         self.second_order.push(second_order);
@@ -567,7 +571,7 @@ impl Krylov {
     /// The symmetrized operator on the space. Two directions of which one
     /// has an image of second order take the element of that image, so the
     /// error of first order stays among the other directions.
-    fn projected(&self) -> Array2<f64> {
+    pub(crate) fn projected(&self) -> Array2<f64> {
         let m = self.basis.len();
         let mut t = Array2::zeros((m, m));
         for i in 0..m {
@@ -636,7 +640,7 @@ impl Krylov {
     /// is orthogonal to the found pairs. Each copy found takes one of the
     /// start vectors, so past the second only the last one is left to show
     /// the next.
-    fn chance_of_a_miss(
+    pub(crate) fn chance_of_a_miss(
         &self,
         starts: &[Array1<f64>],
         pairs: (&Array1<f64>, &Array2<f64>),
@@ -671,13 +675,13 @@ impl Krylov {
     }
 
     /// The directions whose image has an error of first order.
-    fn rough(&self) -> impl Iterator<Item = usize> {
+    pub(crate) fn rough(&self) -> impl Iterator<Item = usize> {
         (0..self.basis.len()).filter(|&k| !self.second_order[k])
     }
 
     /// Weight of the rough directions in the unit vector with the
     /// components `y`. The curvature along it has that part of their error.
-    fn rough_weight(&self, y: ArrayView1<f64>) -> f64 {
+    pub(crate) fn rough_weight(&self, y: ArrayView1<f64>) -> f64 {
         self.rough().map(|k| y[k] * y[k]).sum()
     }
 
@@ -688,7 +692,7 @@ impl Krylov {
     /// This is the Householder reflection `1 - h h' / (1 + |f_p|)` with
     /// `h = f + sign(f_p) e_p`, where `f` is that part at unit length and
     /// `p` its largest component.
-    fn turn(&mut self, y: ArrayView1<f64>) -> usize {
+    pub(crate) fn turn(&mut self, y: ArrayView1<f64>) -> usize {
         let length = self.rough_weight(y).sqrt();
         let mut h: Vec<(usize, f64)> = self.rough().map(|k| (k, y[k] / length)).collect();
         let mut largest = 0;

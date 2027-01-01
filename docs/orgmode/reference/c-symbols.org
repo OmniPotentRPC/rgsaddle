@@ -74,6 +74,8 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_index1_step=. Purpose: One Nichols step, trust cap, and Hessian update. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_index1_position=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_index1_hessian=. Purpose: Copies the Cartesian Hessian. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_index1_end=. Purpose: Writes the rgsaddle_search_end_t of the session to `out`. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_index1_set_end_check=. Purpose: ABI minor 89. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_index1_reset=. Purpose: Drop the Hessian and the gradient cache at a surface boundary. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_index1_free=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_force_gate_name=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
@@ -122,8 +124,10 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_sella_saddle_create_auto_internal_frozen=. Purpose: P-RFO in automatic active-region internals with frozen atoms held fixed, ABI minor 88. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_create_cell=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_create_cell_internal=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
-- =rgsaddle_sella_saddle_step=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_sella_saddle_step=. Purpose: One P-RFO trust step. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_position=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_sella_saddle_end=. Purpose: Writes the rgsaddle_search_end_t of the session to `out`. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_sella_saddle_set_end_check=. Purpose: As rgsaddle_index1_set_end_check, for a Sella saddle session. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_reset=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_seed_mode=. Purpose: Seed a Cartesian or internals session's Hessian with a 3N Cartesian mode and its curvature. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_set_hess_update=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
@@ -302,6 +306,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_reparametrization_t=. Purpose: Equal arc-length placement of rgsaddle_reparametrize (ABI minor 38).
 - =rgsaddle_difference_t=. Purpose: Finite difference of the min-mode Hessian actions.
 - =rgsaddle_run_status_t=. Purpose: C enum typedef in include/rgsaddle.h.
+- =rgsaddle_search_end_t=. Purpose: What is known of the point where an index-1 or a Sella saddle search stands.
 - =rgsaddle_hyperplane_budget_t=. Purpose: Hyperplane ensemble request (ABI minor 42).
 - =rgsaddle_hyperplane_observation_t=. Purpose: Borrowed hyperplane observation (ABI minor 42).
 - =rgsaddle_hyperplane_ti_config_t=. Purpose: C struct typedef in include/rgsaddle.h.
@@ -471,6 +476,13 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =RGSADDLE_DIFFERENCE_CENTRAL=. Purpose: Enumerator of =rgsaddle_difference_t=.
 - =RGSADDLE_STATUS_RUNNING=. Purpose: Enumerator of =rgsaddle_run_status_t=.
 - =RGSADDLE_STATUS_CONVERGED=. Purpose: Enumerator of =rgsaddle_run_status_t=.
+- =RGSADDLE_STATUS_NO_SADDLE=. Purpose: Enumerator of =rgsaddle_run_status_t=.
+- =RGSADDLE_SEARCH_END_SEARCHING=. Purpose: Enumerator of =rgsaddle_search_end_t=.
+- =RGSADDLE_SEARCH_END_SADDLE=. Purpose: Enumerator of =rgsaddle_search_end_t=.
+- =RGSADDLE_SEARCH_END_NO_SADDLE=. Purpose: Enumerator of =rgsaddle_search_end_t=.
+- =RGSADDLE_SEARCH_END_UNSETTLED=. Purpose: Enumerator of =rgsaddle_search_end_t=.
+- =RGSADDLE_SEARCH_END_UNFINISHED=. Purpose: Enumerator of =rgsaddle_search_end_t=.
+- =RGSADDLE_SEARCH_END_UNCHECKED=. Purpose: Enumerator of =rgsaddle_search_end_t=.
 - =RGSADDLE_QUICKMIN_RGMIN=. Purpose: Enumerator of =rgsaddle_quickmin_t=.
 - =RGSADDLE_QUICKMIN_EON=. Purpose: Enumerator of =rgsaddle_quickmin_t=.
 - =RGSADDLE_QUICKMIN_PER_ATOM=. Purpose: Enumerator of =rgsaddle_quickmin_t=.

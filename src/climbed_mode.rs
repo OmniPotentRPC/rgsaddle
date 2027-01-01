@@ -8,7 +8,7 @@ use crate::nichols::Index1Config;
 
 /// Largest part of a gradient along the motions of the whole system, over
 /// the gradient, for which the energy does not change along them.
-const FREE_MOTION: f64 = 1e-3;
+pub(crate) const FREE_MOTION: f64 = 1e-3;
 
 /// The modes that the last step climbed.
 ///

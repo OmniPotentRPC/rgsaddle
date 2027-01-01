@@ -308,6 +308,7 @@ impl PackedHess {
 /// assert!((state.lattice()[0][0] - stretched).abs() < 0.001);
 /// # Ok::<(), rgsaddle::SaddleError>(())
 /// ```
+#[derive(Clone, Debug)]
 pub struct CellState {
     cell: Cell,
     orig: [f64; 9],
@@ -394,6 +395,32 @@ impl CellState {
     /// The lattice as three row vectors in Angstrom.
     pub fn lattice(&self) -> [[f64; 3]; 3] {
         lattice_of(&self.cell)
+    }
+
+    /// Changes of the free parameters and of the held entries per radian that
+    /// the cell turns about a Cartesian axis.
+    pub(crate) fn turning(&self, axis: usize) -> Result<(Array1<f64>, [f64; 9]), SaddleError> {
+        const ANGLE: f64 = 1e-5;
+        let turned = |angle: f64| -> Result<(Array1<f64>, [f64; 9]), SaddleError> {
+            let (sin, cos) = rgsafemath_core::sincos_certified(angle);
+            let (b, c) = ((axis + 1) % 3, (axis + 2) % 3);
+            let mut cell = self.cell9();
+            for row in cell.chunks_exact_mut(3) {
+                (row[b], row[c]) = (cos * row[b] - sin * row[c], sin * row[b] + cos * row[c]);
+            }
+            let mut state = self.clone();
+            state.apply_cell9(cell)?;
+            Ok((state.params()?, cell))
+        };
+        let ((ahead, cell_ahead), (behind, cell_behind)) = (turned(ANGLE)?, turned(-ANGLE)?);
+        let held = std::array::from_fn(|i| {
+            if self.mask[i] {
+                0.0
+            } else {
+                (cell_ahead[i] - cell_behind[i]) / (2.0 * ANGLE)
+            }
+        });
+        Ok(((ahead - behind) / (2.0 * ANGLE), held))
     }
 
     fn apply_cell9(&mut self, c: [f64; 9]) -> Result<(), SaddleError> {

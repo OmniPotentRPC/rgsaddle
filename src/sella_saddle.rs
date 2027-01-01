@@ -9,17 +9,23 @@
 //! Hosts own the loop.
 
 use crate::prfo::prfo_trust_region;
-use ndarray::{Array1, Array2, s};
+use ndarray::{Array1, Array2, ArrayView1, s};
 use rgmin::Manifold;
 use rgmin::vecops::{Vector, axpy, dot, vdot, vnrm2};
 
+use crate::cell_log::CellState;
 use crate::climbed_mode::ClimbedModes;
 use crate::constraints::Constraints;
+use crate::edge::Metered;
 use crate::error::SaddleError;
 use crate::geom::{SellaGeom, TrustSchedule, accepted_trust};
 use crate::minmode::PointSurface;
 use crate::pes::CartesianPes;
-use crate::pes_internal::{CellCartesianPes, CellInternalPes, InternalPes, SellaPes};
+use crate::pes_internal::{
+    CellCartesianPes, CellInternalPes, InternalPes, SellaPes, chart_cell_grad,
+};
+use crate::search_end::{EndCheck, Ground, Place, Rigid, SearchEnd, settle_end};
+use crate::topology::Wilson;
 
 /// Trust-region, eigensolver, and P-RFO controls for [`SellaSaddleSession`].
 ///
@@ -72,6 +78,9 @@ pub struct SellaSaddleConfig {
     /// Applies to Cartesian `TrustRegion` sessions with `eig`. On by
     /// default; off keeps the Euclidean radius alone for these searches.
     pub small_system_atom_ceiling: bool,
+    /// Look at the surface where the force is gone, and do not report a
+    /// minimum as a saddle. `None` stops at the force alone.
+    pub end_check: Option<EndCheck>,
 }
 
 with_setters!(SellaSaddleConfig {
@@ -92,6 +101,7 @@ with_setters!(SellaSaddleConfig {
     with_restricted => restricted: val crate::RestrictedKind,
     with_symmetrized_ritz => symmetrized_ritz: val bool,
     with_small_system_atom_ceiling => small_system_atom_ceiling: val bool,
+    with_end_check => end_check: opt EndCheck,
 });
 
 impl SellaSaddleConfig {
@@ -126,6 +136,7 @@ impl Default for SellaSaddleConfig {
             restricted: crate::RestrictedKind::TrustRegion,
             symmetrized_ritz: false,
             small_system_atom_ceiling: true,
+            end_check: Some(EndCheck::default()),
         }
     }
 }
@@ -154,12 +165,16 @@ enum AtomCeiling {
 }
 
 /// Diagnostics returned by [`SellaSaddleSession::step`] and [`SellaSaddleSession::run`].
+#[derive(Clone, Debug)]
 pub struct SellaSaddleReport {
     /// Potential energy in the host's energy unit.
     pub energy: f64,
     /// Convergence force norm selected by [`SellaSaddleConfig::force_gate`], in the host's force units.
     pub max_force: f64,
-    /// `true` once `max_force` is at or below [`SellaSaddleConfig::force_tol`].
+    /// `true` once `max_force` is at or below [`SellaSaddleConfig::force_tol`]
+    /// and the point is not known to be a minimum. A search that ends at a
+    /// minimum keeps this `false` and no longer moves, so a loop on it needs a
+    /// limit or [`SellaSaddleSession::end`], which tells the two apart.
     pub at_saddle: bool,
     /// Ratio of the actual energy change to the model's prediction.
     pub rho: f64,
@@ -168,6 +183,11 @@ pub struct SellaSaddleReport {
 }
 
 /// Step-by-step Sella P-RFO saddle search over Cartesian, internal, or cell charts.
+///
+/// Where the force is gone the search looks at the surface once more, for a
+/// direction of negative curvature: see [`SellaSaddleConfig::end_check`].
+/// [`SellaSaddleSession::end`] has what it found. That takes one or two forces
+/// at a saddle as a rule. A search that has ended stays where it is.
 pub struct SellaSaddleSession {
     pes: SellaPes,
     config: SellaSaddleConfig,
@@ -192,6 +212,118 @@ pub struct SellaSaddleSession {
     /// The most recent of them.
     last_rebuild: Option<crate::RebuildReport>,
     climbed: ClimbedModes,
+    /// Gradient of the atoms where the session stands.
+    gradient: Array1<f64>,
+    /// The last place that still had a force.
+    before: Option<Place>,
+    end: SearchEnd,
+    /// What the step that ended the search has reported.
+    last: Option<SellaSaddleReport>,
+    evaluations: usize,
+}
+
+/// The coordinates of a [`SellaSaddleSession`] on `surface`.
+struct SellaGround<'a, S> {
+    session: &'a SellaSaddleSession,
+    surface: &'a Metered<'a, S>,
+}
+
+impl<S: PointSurface> SellaGround<'_, S> {
+    fn gradient(
+        &self,
+        x: &Array1<f64>,
+        g: &Array1<f64>,
+        cell: Option<&CellState>,
+    ) -> Result<Array1<f64>, SaddleError> {
+        if g.len() != x.len() {
+            return Err(SaddleError::Shape("surface gradient length changed".into()));
+        }
+        Ok(match (&self.session.pes, cell) {
+            (SellaPes::Cartesian(_), _) => self.session.geom.egrad2rgrad(x, g),
+            (SellaPes::Internal(pes), _) => pes.mask_gradient(g.view()),
+            (_, None) => g.clone(),
+            (_, Some(cell)) => {
+                let of_cell = chart_cell_grad(self.surface, x.view(), cell)?;
+                ndarray::concatenate![ndarray::Axis(0), *g, of_cell]
+            }
+        })
+    }
+}
+
+impl<S: PointSurface> Ground for SellaGround<'_, S> {
+    fn open(&self, place: &Place) -> Result<Array2<f64>, SaddleError> {
+        let (jacobian, tolerance) = match &self.session.pes {
+            SellaPes::Cartesian(_) => return Ok(self.session.geom.ufree(&place.x)),
+            SellaPes::Cell(_) => return Ok(Array2::eye(place.gradient.len())),
+            SellaPes::Internal(pes) => (pes.real_jacobian_at(place.x.view())?, pes.sv_tol()),
+            SellaPes::CellInternal(pes) => {
+                let pes = pes.internals();
+                (pes.real_jacobian_at(place.x.view())?, pes.sv_tol())
+            }
+        };
+        let wilson = Wilson::new(&jacobian, tolerance)?;
+        let atoms = wilson.right_basis();
+        let cell = place.gradient.len() - atoms.nrows();
+        let mut open = Array2::zeros((atoms.nrows() + cell, atoms.ncols() + cell));
+        open.slice_mut(s![..atoms.nrows(), ..atoms.ncols()])
+            .assign(atoms);
+        for k in 0..cell {
+            open[(atoms.nrows() + k, atoms.ncols() + k)] = 1.0;
+        }
+        Ok(open)
+    }
+
+    fn go(&self, displacement: Array1<f64>) -> Result<Place, SaddleError> {
+        let pes = &self.session.pes;
+        let here = pes.position();
+        let of_atoms = displacement.slice(s![..here.len()]);
+        let x = match pes {
+            SellaPes::Cartesian(_) => self
+                .session
+                .geom
+                .retract(&here.to_owned(), &of_atoms.to_owned()),
+            _ => &here + &of_atoms,
+        };
+        let mut cell = self.session.cell_state().cloned();
+        let (energy, g) = match &mut cell {
+            Some(cell) => {
+                cell.kick_params(&displacement.slice(s![here.len()..]).to_owned())?;
+                self.surface.eval_in_cell(x.view(), &cell.cell9())?
+            }
+            None => self.surface.eval(x.view())?,
+        };
+        Ok(Place {
+            energy,
+            gradient: self.gradient(&x, &g, cell.as_ref())?,
+            x,
+            cell,
+        })
+    }
+
+    fn action(&self, direction: ArrayView1<f64>) -> Result<Option<Array1<f64>>, SaddleError> {
+        let session = self.session;
+        // The force of a held equality bends the surface that it holds to,
+        // and a product with the Hessian of the energy has no part of that.
+        let flat = match &session.pes {
+            SellaPes::Cartesian(_) => matches!(session.geom, SellaGeom::Kind(_)),
+            SellaPes::Internal(_) => true,
+            SellaPes::Cell(_) | SellaPes::CellInternal(_) => false,
+        };
+        if !flat {
+            return Ok(None);
+        }
+        let image = self
+            .surface
+            .hessian_vector(session.pes.position(), direction)?;
+        Ok(image.map(|image| match &session.pes {
+            SellaPes::Internal(pes) => pes.mask_gradient(image.view()),
+            _ => image,
+        }))
+    }
+
+    fn spent(&self) -> usize {
+        self.surface.calls()
+    }
 }
 
 impl SellaSaddleSession {
@@ -239,6 +371,11 @@ impl SellaSaddleSession {
             restarts: 0,
             last_rebuild: None,
             climbed: ClimbedModes::default(),
+            gradient: Array1::zeros(0),
+            before: None,
+            end: SearchEnd::default(),
+            last: None,
+            evaluations: 0,
         })
     }
 
@@ -268,6 +405,11 @@ impl SellaSaddleSession {
             restarts: 0,
             last_rebuild: None,
             climbed: ClimbedModes::default(),
+            gradient: Array1::zeros(0),
+            before: None,
+            end: SearchEnd::default(),
+            last: None,
+            evaluations: 0,
         })
     }
 
@@ -299,6 +441,11 @@ impl SellaSaddleSession {
             restarts: 0,
             last_rebuild: None,
             climbed: ClimbedModes::default(),
+            gradient: Array1::zeros(0),
+            before: None,
+            end: SearchEnd::default(),
+            last: None,
+            evaluations: 0,
         })
     }
 
@@ -351,6 +498,11 @@ impl SellaSaddleSession {
             restarts: 0,
             last_rebuild: None,
             climbed: ClimbedModes::default(),
+            gradient: Array1::zeros(0),
+            before: None,
+            end: SearchEnd::default(),
+            last: None,
+            evaluations: 0,
         })
     }
 
@@ -391,6 +543,11 @@ impl SellaSaddleSession {
             restarts: 0,
             last_rebuild: None,
             climbed: ClimbedModes::default(),
+            gradient: Array1::zeros(0),
+            before: None,
+            end: SearchEnd::default(),
+            last: None,
+            evaluations: 0,
         })
     }
 
@@ -423,6 +580,11 @@ impl SellaSaddleSession {
             restarts: 0,
             last_rebuild: None,
             climbed: ClimbedModes::default(),
+            gradient: Array1::zeros(0),
+            before: None,
+            end: SearchEnd::default(),
+            last: None,
+            evaluations: 0,
         })
     }
 
@@ -456,6 +618,11 @@ impl SellaSaddleSession {
             restarts: 0,
             last_rebuild: None,
             climbed: ClimbedModes::default(),
+            gradient: Array1::zeros(0),
+            before: None,
+            end: SearchEnd::default(),
+            last: None,
+            evaluations: 0,
         })
     }
 
@@ -505,6 +672,7 @@ impl SellaSaddleSession {
                 "seed mode must match the session position".into(),
             ));
         }
+        self.go_on();
         match &mut self.pes {
             SellaPes::Cartesian(pes) => {
                 let x = pes.position().to_owned();
@@ -569,6 +737,52 @@ impl SellaSaddleSession {
     pub fn reset(&mut self) {
         self.pes.reset();
         self.restart_trust();
+        self.before = None;
+        self.go_on();
+    }
+
+    /// Forget what is known of the end.
+    fn go_on(&mut self) {
+        self.end = SearchEnd::Searching;
+        self.last = None;
+    }
+
+    /// Change or turn off the check at the end: see
+    /// [`SellaSaddleConfig::end_check`]. What is known of an end is forgotten, so the
+    /// next step without a force looks again.
+    pub fn set_end_check(&mut self, check: impl Into<Option<EndCheck>>) -> Result<(), SaddleError> {
+        let check = check.into();
+        if let Some(check) = &check {
+            check.validate()?;
+        }
+        self.config.end_check = check;
+        self.go_on();
+        Ok(())
+    }
+
+    /// What is known of the point where the search stands.
+    ///
+    /// The answer stays until [`Self::reset`], [`Self::seed_mode`] or
+    /// [`Self::set_end_check`]. Until then a further step neither moves the search nor evaluates the surface,
+    /// unless the check is off.
+    #[must_use]
+    pub fn end(&self) -> SearchEnd {
+        self.end
+    }
+
+    /// Evaluations of the surface so far, with those for the Hessian, for the
+    /// cell gradient and for the check at the end.
+    #[must_use]
+    pub fn evaluations(&self) -> usize {
+        self.evaluations
+    }
+
+    fn cell_state(&self) -> Option<&CellState> {
+        match &self.pes {
+            SellaPes::Cartesian(_) | SellaPes::Internal(_) => None,
+            SellaPes::Cell(pes) => Some(pes.cell_state()),
+            SellaPes::CellInternal(pes) => Some(pes.cell_state()),
+        }
     }
 
     /// Start the trust history over: the radius from `delta0` and the
@@ -609,13 +823,104 @@ impl SellaSaddleSession {
     }
 
     /// Advance one restricted P-RFO step (and iterative Hessian refinement when due) on `surface`.
+    ///
+    /// Where the force is gone it is the check of the end instead, and after
+    /// that nothing: see [`Self::end`].
     pub fn step<S: PointSurface>(&mut self, surface: &S) -> Result<SellaSaddleReport, SaddleError> {
-        match &self.pes {
+        self.advance(surface, usize::MAX)
+    }
+
+    /// One step, with at most `limit` evaluations to look at the end.
+    fn advance<S: PointSurface>(
+        &mut self,
+        surface: &S,
+        limit: usize,
+    ) -> Result<SellaSaddleReport, SaddleError> {
+        if let Some(last) = &self.last {
+            return Ok(last.clone());
+        }
+        self.end = SearchEnd::Searching;
+        let metered = Metered::new(surface, Vec::new());
+        let report = self.metered_step(&metered, limit);
+        self.evaluations += metered.calls();
+        report
+    }
+
+    fn metered_step<S: PointSurface>(
+        &mut self,
+        surface: &Metered<'_, S>,
+        limit: usize,
+    ) -> Result<SellaSaddleReport, SaddleError> {
+        let mut report = match &self.pes {
             SellaPes::Internal(_) => self.step_internal(surface),
             SellaPes::Cell(_) => self.step_cell(surface),
             SellaPes::CellInternal(_) => self.step_cell_internal(surface),
             SellaPes::Cartesian(_) => self.step_cartesian(surface),
+        }?;
+        if report.at_saddle {
+            let Some(check) = self.config.end_check else {
+                self.end = SearchEnd::Unchecked;
+                return Ok(report);
+            };
+            self.end = self.look_around(surface, &check, limit, report.energy)?;
+            report.at_saddle = self.end != SearchEnd::NoSaddle;
+            self.last = Some(report.clone());
         }
+        Ok(report)
+    }
+
+    fn look_around<S: PointSurface>(
+        &self,
+        surface: &Metered<'_, S>,
+        check: &EndCheck,
+        limit: usize,
+        energy: f64,
+    ) -> Result<SearchEnd, SaddleError> {
+        check.validate()?;
+        let ground = SellaGround {
+            session: self,
+            surface,
+        };
+        let spent = surface.calls();
+        let x = self.pes.position().to_owned();
+        let cell = self.cell_state().cloned();
+        let here = Place {
+            energy,
+            gradient: ground.gradient(&x, &self.gradient, cell.as_ref())?,
+            x,
+            cell,
+        };
+        let cost = 1 + surface.calls() - spent;
+        // The model of the atoms in internals, for the displacements that
+        // the check takes.
+        let model = match &self.pes {
+            SellaPes::Cartesian(pes) => pes.hessian().hessian().to_owned(),
+            SellaPes::Cell(pes) => pes.hessian().hessian().to_owned(),
+            SellaPes::Internal(pes) => {
+                let j = pes.real_jacobian()?;
+                j.t().dot(pes.hessian().hessian()).dot(&j)
+            }
+            SellaPes::CellInternal(pes) => {
+                let j = pes.internals().real_jacobian()?;
+                let (rows, columns) = j.dim();
+                let mut whole = Array2::zeros((pes.packed_len(), here.gradient.len()));
+                whole.slice_mut(s![..rows, ..columns]).assign(&j);
+                for k in 0..pes.n_cell_dof() {
+                    whole[(rows + k, columns + k)] = 1.0;
+                }
+                whole.t().dot(pes.hessian().hessian()).dot(&whole)
+            }
+        };
+        settle_end(
+            check,
+            limit,
+            (spent, cost),
+            &ground,
+            Rigid::Seen,
+            &here,
+            self.before.as_ref(),
+            Some(&model),
+        )
     }
 
     /// Sella `PES.diag`: iterative diagonalization of a finite-difference
@@ -1116,6 +1421,7 @@ impl SellaSaddleSession {
             gradient = g;
             let max_force = self.config.force_gate.value(g_r.view());
             if max_force <= self.config.force_tol {
+                self.gradient = gradient;
                 return Ok(SellaSaddleReport {
                     energy,
                     max_force,
@@ -1245,6 +1551,13 @@ impl SellaSaddleSession {
         let (energy, g1) = pes.kick_from(surface, d.view(), gradient.view())?;
         let x_new = pes.position().to_owned();
         let g1_r = self.geom.egrad2rgrad(&x_new, &g1);
+        self.before = Some(Place {
+            energy: e0,
+            x,
+            cell: None,
+            gradient: g_r,
+        });
+        self.gradient = g1;
         let max_force = self.config.force_gate.value(g1_r.view());
         if cap_active {
             // The trial step already used the Alone ceiling. A prediction
@@ -1346,6 +1659,7 @@ impl SellaSaddleSession {
                 .force_gate
                 .value(pes.mask_gradient(g.view()).view());
             if max_force <= self.config.force_tol {
+                self.gradient = g;
                 return Ok(SellaSaddleReport {
                     energy,
                     max_force,
@@ -1458,6 +1772,13 @@ impl SellaSaddleSession {
             .config
             .force_gate
             .value(pes.mask_gradient(g1.view()).view());
+        self.before = Some(Place {
+            energy: e0,
+            x,
+            cell: None,
+            gradient: pes.mask_gradient(g.view()),
+        });
+        self.gradient = g1;
         (self.rho, self.delta) = accepted_trust(
             self.delta,
             pred,
@@ -1500,6 +1821,7 @@ impl SellaSaddleSession {
             }
             let max_force = self.config.force_gate.value(g.view());
             if max_force <= self.config.force_tol {
+                self.gradient = g;
                 return Ok(SellaSaddleReport {
                     energy,
                     max_force,
@@ -1555,6 +1877,7 @@ impl SellaSaddleSession {
                 unreachable!()
             }
         };
+        let cell = pes.cell_state().clone();
         let (energy, g1p) = pes.kick_packed(surface, s.view())?;
         let n = x.len();
         let mut g1_cart = Array1::zeros(n);
@@ -1562,6 +1885,13 @@ impl SellaSaddleSession {
             g1_cart[i] = g1p[i];
         }
         let max_force = self.config.force_gate.value(g1_cart.view());
+        self.before = Some(Place {
+            energy: e0,
+            x,
+            cell: Some(cell),
+            gradient: g_p,
+        });
+        self.gradient = g1_cart;
         (self.rho, self.delta) = accepted_trust(
             self.delta,
             pred,
@@ -1603,6 +1933,7 @@ impl SellaSaddleSession {
             }
             let max_force = self.config.force_gate.value(g.view());
             if max_force <= self.config.force_tol {
+                self.gradient = g;
                 return Ok(SellaSaddleReport {
                     energy,
                     max_force,
@@ -1664,9 +1995,17 @@ impl SellaSaddleSession {
             SellaPes::CellInternal(p) => p,
             _ => unreachable!(),
         };
+        let cell = pes.cell_state().clone();
         let (energy, _) = pes.kick_packed(surface, s.view())?;
         let (_, g1) = surface.eval_in_cell(pes.position(), &pes.cell9())?;
         let max_force = self.config.force_gate.value(g1.view());
+        self.before = Some(Place {
+            energy: e0,
+            x,
+            cell: Some(cell),
+            gradient: ndarray::concatenate![ndarray::Axis(0), g, g_p.slice(s![nint..])],
+        });
+        self.gradient = g1;
         (self.rho, self.delta) = accepted_trust(
             self.delta,
             pred,
@@ -1683,19 +2022,23 @@ impl SellaSaddleSession {
         })
     }
 
-    /// Step up to `max_steps` iterations, stopping early once [`SellaSaddleReport::at_saddle`] holds.
+    /// Step up to `max_steps` iterations, stopping early once the search has ended.
+    ///
+    /// An evaluation of the check at the end counts as an iteration here.
+    /// Where they run out, the end is [`SearchEnd::Unfinished`].
     pub fn run<S: PointSurface>(
         &mut self,
         surface: &S,
         max_steps: usize,
     ) -> Result<SellaSaddleReport, SaddleError> {
-        let mut report = self.step(surface)?;
         let mut n = 1;
-        while !report.at_saddle && n < max_steps {
-            report = self.step(surface)?;
+        loop {
+            let report = self.advance(surface, max_steps.saturating_sub(n))?;
+            if self.end.has_ended() || n >= max_steps {
+                return Ok(report);
+            }
             n += 1;
         }
-        Ok(report)
     }
 }
 

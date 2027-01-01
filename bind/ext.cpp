@@ -2731,6 +2731,13 @@ NB_MODULE(_core, m) {
   m.def("version", []() { return std::string(RGSADDLE_PY_VERSION); }, "Package version string.");
   m.attr("RGSADDLE_FORCE_L2") = static_cast<int>(RGSADDLE_FORCE_L2);
   m.attr("RGSADDLE_FORCE_LINF") = static_cast<int>(RGSADDLE_FORCE_LINF);
+  m.attr("RGSADDLE_STATUS_NO_SADDLE") = static_cast<int>(RGSADDLE_STATUS_NO_SADDLE);
+  m.attr("RGSADDLE_SEARCH_END_SEARCHING") = static_cast<int>(RGSADDLE_SEARCH_END_SEARCHING);
+  m.attr("RGSADDLE_SEARCH_END_SADDLE") = static_cast<int>(RGSADDLE_SEARCH_END_SADDLE);
+  m.attr("RGSADDLE_SEARCH_END_NO_SADDLE") = static_cast<int>(RGSADDLE_SEARCH_END_NO_SADDLE);
+  m.attr("RGSADDLE_SEARCH_END_UNSETTLED") = static_cast<int>(RGSADDLE_SEARCH_END_UNSETTLED);
+  m.attr("RGSADDLE_SEARCH_END_UNFINISHED") = static_cast<int>(RGSADDLE_SEARCH_END_UNFINISHED);
+  m.attr("RGSADDLE_SEARCH_END_UNCHECKED") = static_cast<int>(RGSADDLE_SEARCH_END_UNCHECKED);
   m.attr("RGSADDLE_FORCE_MAX_ATOM") = static_cast<int>(RGSADDLE_FORCE_MAX_ATOM);
   m.attr("RGSADDLE_FORCE_MW_L2") = static_cast<int>(RGSADDLE_FORCE_MW_L2);
   m.attr("RGSADDLE_MINMODE_DIMER") = static_cast<int>(RGSADDLE_MINMODE_DIMER);
@@ -2779,7 +2786,7 @@ NB_MODULE(_core, m) {
       "RGFLUX_LIBRARY names, and RuntimeError says why when none can be loaded.");
   nb::class_<rgsaddle::StencilReport>(m, "StencilReport")
       .def_prop_ro("status", [](const rgsaddle::StencilReport &report) { return report.status; },
-                   "0 while running, 1 when converged.")
+                   "0 while running, 1 when converged, 2 when a saddle search has ended at a minimum.")
       .def_prop_ro("max_force", [](const rgsaddle::StencilReport &report) { return report.max_force; },
                    "Maximum absolute force component at the step.")
       .def_prop_ro("curvature", [](const rgsaddle::StencilReport &report) { return report.curvature; },
@@ -3488,7 +3495,30 @@ NB_MODULE(_core, m) {
           nb::sig("def step(self, surface: collections.abc.Callable[..., "
                   "tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]]) "
                   "-> SessionReport"),
-          "One partitioned-RFO trust step. surface(x) is one image shaped (1, 3N).")
+          "One partitioned-RFO trust step. surface(x) is one image shaped (1, 3N). Once the force is "
+          "gone the step looks for a negative curvature, and later steps neither move nor call surface.")
+      .def(
+          "end",
+          [](const PySella &self) {
+            std::int32_t end = RGSADDLE_SEARCH_END_SEARCHING;
+            const auto status = rgsaddle_sella_saddle_end(self.handle, &end);
+            if (status != RGSADDLE_OK) {
+              status_error(status);
+            }
+            return static_cast<int>(end);
+          },
+          "What is known of the point where the search stands, as a rgsaddle.SearchEnd value.")
+      .def(
+          "set_end_check",
+          [](PySella &self, std::int64_t max_calls, double dr) {
+            const auto status = rgsaddle_sella_saddle_set_end_check(self.handle, max_calls, dr);
+            if (status != RGSADDLE_OK) {
+              status_error(status);
+            }
+          },
+          nb::arg("max_calls") = 100, nb::arg("dr") = 1e-3,
+          "Bound the surface calls of the check at the end, and set the displacement of its force "
+          "differences. max_calls=0 turns the check off.")
       .def(
           "position",
           [](const PySella &self) {

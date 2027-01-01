@@ -37,7 +37,7 @@ extern "C" {
 #endif
 
 #define RGSADDLE_ABI_MAJOR 2u
-#define RGSADDLE_ABI_MINOR 88u
+#define RGSADDLE_ABI_MINOR 89u
 
 /**
  * Band config flags bit 0. When set, each evaluation calls the surface
@@ -268,8 +268,45 @@ typedef enum {
 
 typedef enum {
   RGSADDLE_STATUS_RUNNING = 0,
-  RGSADDLE_STATUS_CONVERGED = 1
+  RGSADDLE_STATUS_CONVERGED = 1,
+  /**
+   * The force of an index-1 or a Sella saddle search is gone, and the point
+   * is a minimum. Further steps do not move it, so a loop that waits for
+   * RGSADDLE_STATUS_CONVERGED alone needs a limit. ABI minor 89.
+   */
+  RGSADDLE_STATUS_NO_SADDLE = 2
 } rgsaddle_run_status_t;
+
+/**
+ * What is known of the point where an index-1 or a Sella saddle search
+ * stands. Later minors can add values. ABI minor 89.
+ */
+typedef enum {
+  /** The force is not gone yet. */
+  RGSADDLE_SEARCH_END_SEARCHING = 0,
+  /**
+   * The curvature along at least one direction is negative by more than its
+   * error. There may be more than one: rgsaddle_saddle_index counts them.
+   */
+  RGSADDLE_SEARCH_END_SADDLE = 1,
+  /** No curvature is negative. The run status is RGSADDLE_STATUS_NO_SADDLE. */
+  RGSADDLE_SEARCH_END_NO_SADDLE = 2,
+  /**
+   * The lowest curvature is no larger than the error of the force
+   * differences. The run status is RGSADDLE_STATUS_CONVERGED.
+   */
+  RGSADDLE_SEARCH_END_UNSETTLED = 3,
+  /**
+   * The allowed force calls were used up before the curvature was known. The
+   * run status is RGSADDLE_STATUS_CONVERGED.
+   */
+  RGSADDLE_SEARCH_END_UNFINISHED = 4,
+  /**
+   * The check is off, or the search is for a minimum. The run status is
+   * RGSADDLE_STATUS_CONVERGED.
+   */
+  RGSADDLE_SEARCH_END_UNCHECKED = 5
+} rgsaddle_search_end_t;
 
 typedef struct RgsaddleBand RgsaddleBand;
 typedef struct RgsaddleMinMode RgsaddleMinMode;
@@ -451,7 +488,9 @@ typedef struct {
   /**
    * Geometries the surface evaluated during the step: band image rows
    * (band - 2 on a warm band step, band + band - 2 on the first), or
-   * single points for the min-mode session. Zero for index-1.
+   * single points for the min-mode session. Single points for index-1 too
+   * from minor 89, and zero before. The calls of the check at the end of a
+   * saddle search count.
    */
   int32_t evaluations;
   double max_force;
@@ -1210,7 +1249,13 @@ RgsaddleIndex1 *rgsaddle_index1_create(const rgsaddle_index1_config_t *config,
                                        int64_t n_atoms, const double *position,
                                        const double *hessian, const double *masses);
 
-/** One Nichols step, trust cap, and Hessian update. */
+/**
+ * One Nichols step, trust cap, and Hessian update. Once the force is gone the
+ * session looks for a direction of negative curvature, which takes one or two
+ * surface calls at a saddle as a rule: see rgsaddle_index1_end. After that
+ * further steps neither move it nor call the surface until
+ * rgsaddle_index1_reset or rgsaddle_index1_set_end_check.
+ */
 rgsaddle_status_t rgsaddle_index1_step(RgsaddleIndex1 *session,
                                        rgsaddle_surface_fn surface, void *user,
                                        rgsaddle_report_t *out);
@@ -1218,6 +1263,18 @@ rgsaddle_status_t rgsaddle_index1_step(RgsaddleIndex1 *session,
 rgsaddle_status_t rgsaddle_index1_position(const RgsaddleIndex1 *session, double *out);
 /** Copies the Cartesian Hessian. `RGSADDLE_SHAPE` if it is not built. */
 rgsaddle_status_t rgsaddle_index1_hessian(const RgsaddleIndex1 *session, double *out);
+/** Writes the rgsaddle_search_end_t of the session to `out`. ABI minor 89. */
+rgsaddle_status_t rgsaddle_index1_end(const RgsaddleIndex1 *session, int32_t *out);
+/**
+ * ABI minor 89. Sets the check at the end of the search, which is on by
+ * default with 100 calls and 1e-3. `max_calls` bounds its surface calls, and 0
+ * turns it off. `dr` is the displacement of its force differences in the
+ * caller's length unit, and 0 keeps the default. What is known of an end is
+ * forgotten. A negative `max_calls` or a `dr` that is negative or not finite
+ * returns RGSADDLE_INVALID_PARAMETER and changes nothing.
+ */
+rgsaddle_status_t rgsaddle_index1_set_end_check(RgsaddleIndex1 *session, int64_t max_calls,
+                                                double dr);
 /** Drop the Hessian and the gradient cache at a surface boundary. */
 rgsaddle_status_t rgsaddle_index1_reset(RgsaddleIndex1 *session);
 void rgsaddle_index1_free(RgsaddleIndex1 *session);
@@ -1666,11 +1723,23 @@ RgsaddleSellaSaddle *rgsaddle_sella_saddle_create_cell_internal(
     const double *position, const double *masses,
     const RgsaddleConstraints *cons, const double *cell,
     const int32_t *mask);
+/**
+ * One P-RFO trust step. Once the force is gone the session looks for a
+ * direction of negative curvature, which takes one or two surface calls at a
+ * saddle as a rule: see rgsaddle_sella_saddle_end. After that further steps
+ * neither move it nor call the surface until rgsaddle_sella_saddle_reset,
+ * rgsaddle_sella_saddle_seed_mode or rgsaddle_sella_saddle_set_end_check.
+ */
 rgsaddle_status_t rgsaddle_sella_saddle_step(RgsaddleSellaSaddle *session,
                                rgsaddle_surface_fn surface, void *user,
                                rgsaddle_report_t *out);
 rgsaddle_status_t rgsaddle_sella_saddle_position(const RgsaddleSellaSaddle *session,
                                    double *out);
+/** Writes the rgsaddle_search_end_t of the session to `out`. ABI minor 89. */
+rgsaddle_status_t rgsaddle_sella_saddle_end(const RgsaddleSellaSaddle *session, int32_t *out);
+/** As rgsaddle_index1_set_end_check, for a Sella saddle session. ABI minor 89. */
+rgsaddle_status_t rgsaddle_sella_saddle_set_end_check(RgsaddleSellaSaddle *session,
+                                                      int64_t max_calls, double dr);
 rgsaddle_status_t rgsaddle_sella_saddle_reset(RgsaddleSellaSaddle *session);
 /** Seed a Cartesian or internals session's Hessian with a 3N Cartesian mode
  * and its curvature. Cartesian sessions project onto the live tangent space;

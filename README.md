@@ -121,7 +121,8 @@ along one mode, minimize along the rest, and solve the scaling so the
 Cartesian step lies inside the trust sphere. The climbed mode is the
 lowest one at first and stays the same from step to step. It is never
 a turn or a shift of a free cluster. Powell and Bofill
-update the Hessian. `nichols_step` remains the i-PI level shift.
+update the Hessian. Once the force is gone the session looks for a
+negative curvature, and `end` tells a saddle from a minimum. `nichols_step` remains the i-PI level shift.
 `rgsaddle_prfo_step` is the C entry for the partition.
 
 Force assembly ports eOn's NEB mechanics with identical branch

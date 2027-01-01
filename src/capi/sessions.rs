@@ -2598,7 +2598,7 @@ pub unsafe extern "C" fn rgsaddle_sella_saddle_step(
         Ok(report) => {
             let out = unsafe { &mut *out };
             stamp_report(out);
-            out.status = if report.at_saddle { 1 } else { 0 };
+            out.status = super::saddle_status(session.session.end(), report.at_saddle);
             out.evaluations = cs.evaluation_rows();
             out.max_force = report.max_force;
             out.ci_index = -1;
@@ -2705,6 +2705,49 @@ pub unsafe extern "C" fn rgsaddle_sella_saddle_set_expand(
     };
     unsafe { (*session).session.set_expand(kind) };
     RGSADDLE_OK
+}
+
+/// What is known of the point where the session stands (ABI minor 89).
+///
+/// # Safety
+/// `session` is a live session or null. `out` holds one `int32_t` or is null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_sella_saddle_end(
+    session: *const RgsaddleSellaSaddle,
+    out: *mut i32,
+) -> i32 {
+    if session.is_null() {
+        return RGSADDLE_NULL_SESSION;
+    }
+    if out.is_null() {
+        return RGSADDLE_INVALID_PARAMETER;
+    }
+    unsafe { *out = super::end_code((*session).session.end()) };
+    RGSADDLE_OK
+}
+
+/// Change or turn off the check at the end of a Sella saddle search (ABI
+/// minor 89).
+///
+/// # Safety
+/// `session` is a live session or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_sella_saddle_set_end_check(
+    session: *mut RgsaddleSellaSaddle,
+    max_calls: i64,
+    dr: f64,
+) -> i32 {
+    if session.is_null() {
+        return RGSADDLE_NULL_SESSION;
+    }
+    let check = match super::end_check(max_calls, dr) {
+        Ok(check) => check,
+        Err(code) => return code,
+    };
+    match unsafe { (*session).session.set_end_check(check) } {
+        Ok(()) => RGSADDLE_OK,
+        Err(_) => RGSADDLE_INVALID_PARAMETER,
+    }
 }
 
 /// # Safety

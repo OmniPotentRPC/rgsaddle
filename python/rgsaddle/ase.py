@@ -21,6 +21,7 @@ from typing import Any, Literal, cast
 import numpy as np
 from numpy.typing import NDArray
 
+from rgsaddle import SearchEnd
 from rgsaddle._core import (
     ClaimSlot,
     DescriptorBand as CoreDescriptorBand,
@@ -2445,15 +2446,24 @@ class Sella:
     One ``step`` is a partitioned rational-function trust step on the
     calculator's gradient. The trust radius starts at ``delta`` per
     free coordinate. Masses come from ``atoms.get_masses``.
+
+    Where the force is gone the search looks for a negative curvature,
+    which takes one or two force calls at a saddle as a rule. ``run`` stops
+    at a minimum and returns ``False`` there, and ``end`` says what was
+    found. ``end_check=False`` stops at the force alone.
     """
 
-    def __init__(self, atoms: Any, order: int = 1, delta: float = 0.1) -> None:
+    def __init__(
+        self, atoms: Any, order: int = 1, delta: float = 0.1, end_check: bool = True
+    ) -> None:
         if getattr(atoms, "calc", None) is None:
             raise ValueError("atoms has no calculator")
         self.atoms = atoms
         self.order = int(order)
         self.delta = float(delta)
+        self.end_check = bool(end_check)
         self._search: Any = None
+        self._force_tol = 0.0
         self._observers: list[tuple[Any, int, tuple[Any, ...], dict[str, Any]]] = []
 
     def __ase_optimizable__(self) -> _SellaView:
@@ -2461,6 +2471,11 @@ class Sella:
 
     def attach(self, function: Any, interval: int = 1, *args: Any, **kwargs: Any) -> None:
         self._observers.append((function, interval, args, kwargs))
+
+    @property
+    def end(self) -> SearchEnd:
+        """What is known of the point where the search stands."""
+        return SearchEnd.SEARCHING if self._search is None else SearchEnd(self._search.end())
 
     def _surface(self, positions: Float64) -> tuple[Float64, Float64]:
         count = len(self.atoms)
@@ -2473,14 +2488,20 @@ class Sella:
         return np.array([energy], dtype=np.float64), gradient
 
     def _ensure(self, force_tol: float) -> Any:
-        if self._search is None:
+        coordinates = np.ascontiguousarray(self.atoms.get_positions(), dtype=np.float64).reshape(-1)
+        stale = self._search is not None and (
+            force_tol != self._force_tol or not np.array_equal(self._search.position(), coordinates)
+        )
+        if self._search is None or stale:
             from rgsaddle._core import SellaSaddle
 
-            coordinates = np.ascontiguousarray(self.atoms.get_positions(), dtype=np.float64).reshape(-1)
             masses = np.ascontiguousarray(self.atoms.get_masses(), dtype=np.float64)
             self._search = SellaSaddle(
                 coordinates, masses, order=self.order, delta=self.delta, force_tol=force_tol
             )
+            self._force_tol = force_tol
+            if not self.end_check:
+                self._search.set_end_check(max_calls=0)
         return self._search
 
     def run(
@@ -2515,7 +2536,15 @@ class Sella:
         host: Any = driver
         for function, interval, args, kwargs in self._observers:
             host.attach(function, interval, *args, **kwargs)
-        return bool(host.run(fmax=fmax, steps=steps))
+        self._ensure(fmax)
+        done = False
+        for done in host.irun(fmax=fmax, steps=steps):
+            if self.end == SearchEnd.NO_SADDLE:
+                return False
+        if done and steps > 0 and self.end == SearchEnd.SEARCHING:
+            # The start has no force, so ASE took no step.
+            driver.step()
+        return bool(done) and self.end != SearchEnd.NO_SADDLE
 
 
 # A non-periodic axis gets a vector this many times the reach of the images.

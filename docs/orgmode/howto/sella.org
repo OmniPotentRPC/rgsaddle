@@ -273,9 +273,18 @@ let mut session = SellaSaddleSession::on_auto_internal(
     config, x, masses, &elements, None, &topology,
 )?;
 session.set_update(HessUpdate::TsBfgs);
-while !session.step(&surface)?.at_saddle {}
+for _ in 0..500 {
+    session.step(&surface)?;
+    if session.end().has_ended() {
+        break;
+    }
+}
+println!("{:?}", session.end());
 println!("rebuilt {} times", session.topology_restarts());
 #+end_src
+
+~end~ is ~SearchEnd::Saddle~ at a saddle and ~SearchEnd::NoSaddle~ at a minimum, where ~at_saddle~ stays false and no further step moves the atoms.
+It is still ~SearchEnd::Searching~ when the 500 steps were not enough.
 
 ~InternalTopology::from_geometry~ does the construction alone and returns the ~Constraints~, the real and dummy atom map, the dummy pins and a ~TopologyCheck~.
 It follows section 2.1 of Hermes, Sargsyan, Najm and Zador, J. Chem. Theory Comput. 18, 6974 (2022), doi:10.1021/acs.jctc.2c00395, and the Sella 2.6.0 source:
