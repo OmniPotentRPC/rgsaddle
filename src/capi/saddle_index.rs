@@ -549,6 +549,10 @@ impl PointSurface for BatchedPointCSurface {
         crate::minmode::PointSurface::eval(&self.0, x)
     }
 
+    fn batches_eval(&self) -> bool {
+        true
+    }
+
     fn eval_batch(&self, points: ArrayView2<f64>) -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
         self.0.eval_point_batch(points)
     }
@@ -605,6 +609,10 @@ unsafe impl<S: ?Sized + Sync> Send for PointHvpBatch<'_, S> {}
 impl<S: PointSurface + ?Sized> PointSurface for PointHvpBatch<'_, S> {
     fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
         self.inner.eval(x)
+    }
+
+    fn batches_eval(&self) -> bool {
+        self.inner.batches_eval()
     }
 
     fn eval_batch(&self, points: ArrayView2<f64>) -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {

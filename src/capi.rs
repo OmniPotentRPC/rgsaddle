@@ -723,6 +723,10 @@ impl<S: PointSurface + ?Sized> PointSurface for PointHvp<'_, S> {
         self.inner.eval(x)
     }
 
+    fn batches_eval(&self) -> bool {
+        self.inner.batches_eval()
+    }
+
     fn eval_batch(&self, points: ArrayView2<f64>) -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
         self.inner.eval_batch(points)
     }

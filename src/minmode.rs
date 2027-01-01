@@ -55,6 +55,16 @@ pub trait PointSurface: Sync {
     /// Energy and Cartesian gradient at `x`, in the host's units.
     fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError>;
 
+    /// Whether [`Self::eval_batch`] executes multiple rows in one provider
+    /// batch rather than looping sequentially over [`Self::eval`].
+    ///
+    /// Metering wrappers use this to preserve exact evaluation counts when a
+    /// sequential surface fails mid-batch while still forwarding native batches
+    /// intact.
+    fn batches_eval(&self) -> bool {
+        false
+    }
+
     /// Independent geometries, one per row, with results in the same order.
     /// Providers may execute the geometries together or concurrently.
     fn eval_batch(&self, points: ArrayView2<f64>) -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
