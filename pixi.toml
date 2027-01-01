@@ -76,7 +76,7 @@ python = ">=3.12"
 emacs = ">=30.2,<31"
 
 [feature.docs.pypi-dependencies]
-meerkat-stats = { git = "https://github.com/TurtleTech-ehf/meerkat.git", rev = "0f1be1664e3b6f36cd05393b53803056286a07d9", extras = ["site"] }
+meerkat-stats = { git = "https://github.com/TurtleTech-ehf/meerkat.git", rev = "03ee850bd60188c44d011b44fc063f2b90c39ed4", extras = ["site"] }
 sphinxcontrib-bibtex = ">=2.6, <3"
 
 [feature.docs.tasks]
