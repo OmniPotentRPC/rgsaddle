@@ -122,7 +122,7 @@ struct Report {
     }
 
     // A saddle search has ended at a minimum, and no further step moves it.
-    // ABI minor 89.
+    // ABI minor 90.
     [[nodiscard]] bool no_saddle() const noexcept {
         return status == RGSADDLE_STATUS_NO_SADDLE;
     }
@@ -588,6 +588,15 @@ public:
     void trace(rgsaddle_surface_fn surface, void* user, std::int64_t max_steps,
                rgsaddle_irc_sample_fn visit, void* visit_user) {
         check(rgsaddle_irc_trace(handle_, surface, user, max_steps, visit, visit_user));
+    }
+
+    void set_hessian(double const* hessian) { check(rgsaddle_irc_set_hessian(handle_, hessian)); }
+
+    void trace_proposed(rgsaddle_surface_fn surface, void* user, std::int64_t max_steps,
+                        rgsaddle_irc_sample_fn visit, void* visit_user,
+                        rgsaddle_irc_propose_fn propose, void* propose_user) {
+        check(rgsaddle_irc_trace_proposed(handle_, surface, user, max_steps, visit, visit_user,
+                                          propose, propose_user));
     }
 
     void reset() { check(rgsaddle_irc_reset(handle_)); }

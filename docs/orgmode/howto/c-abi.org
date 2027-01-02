@@ -22,7 +22,7 @@ From ABI minor 42, ~RGSADDLE_NOT_EQUILIBRATED~ and ~RGSADDLE_INSUFFICIENT_EFFECT
 
 Create an opaque session, call its ~step~ entry, inspect ~rgsaddle_report_t~, and free it. Check each function status before reading outputs. The host owns search limits and the surface lifetime. A reset signals a surface change. The report's ~evaluations~ field counts the surface rows consumed by the step.
 
-An index-1 or a Sella saddle session that ends at a minimum reports ~RGSADDLE_STATUS_NO_SADDLE~ (ABI minor 89). A loop that only waits for ~RGSADDLE_STATUS_CONVERGED~ must stop there too: further steps neither move the atoms nor call the surface. ~rgsaddle_index1_end~ and ~rgsaddle_sella_saddle_end~ say what is known of the point.
+An index-1 or a Sella saddle session that ends at a minimum reports ~RGSADDLE_STATUS_NO_SADDLE~ (ABI minor 90). A loop that only waits for ~RGSADDLE_STATUS_CONVERGED~ must stop there too: further steps neither move the atoms nor call the surface. ~rgsaddle_index1_end~ and ~rgsaddle_sella_saddle_end~ say what is known of the point.
 
 Band and minimum-mode force norms are selected by ~rgsaddle_band_set_force_gate~ and ~rgsaddle_minmode_set_force_gate~. Their configuration layouts have no member for that norm. The optional feasible-step controls are ~rgsaddle_band_set_highs~ and ~rgsaddle_minmode_set_highs~, with 0 or 1 as the flag.
 

@@ -37,7 +37,7 @@ extern "C" {
 #endif
 
 #define RGSADDLE_ABI_MAJOR 2u
-#define RGSADDLE_ABI_MINOR 89u
+#define RGSADDLE_ABI_MINOR 90u
 
 /**
  * Band config flags bit 0. When set, each evaluation calls the surface
@@ -272,14 +272,14 @@ typedef enum {
   /**
    * The force of an index-1 or a Sella saddle search is gone, and the point
    * is a minimum. Further steps do not move it, so a loop that waits for
-   * RGSADDLE_STATUS_CONVERGED alone needs a limit. ABI minor 89.
+   * RGSADDLE_STATUS_CONVERGED alone needs a limit. ABI minor 90.
    */
   RGSADDLE_STATUS_NO_SADDLE = 2
 } rgsaddle_run_status_t;
 
 /**
  * What is known of the point where an index-1 or a Sella saddle search
- * stands. Later minors can add values. ABI minor 89.
+ * stands. Later minors can add values. ABI minor 90.
  */
 typedef enum {
   /** The force is not gone yet. */
@@ -489,7 +489,7 @@ typedef struct {
    * Geometries the surface evaluated during the step: band image rows
    * (band - 2 on a warm band step, band + band - 2 on the first), or
    * single points for the min-mode session. Single points for index-1 too
-   * from minor 89, and zero before. The calls of the check at the end of a
+   * from minor 90, and zero before. The calls of the check at the end of a
    * saddle search count.
    */
   int32_t evaluations;
@@ -1263,10 +1263,10 @@ rgsaddle_status_t rgsaddle_index1_step(RgsaddleIndex1 *session,
 rgsaddle_status_t rgsaddle_index1_position(const RgsaddleIndex1 *session, double *out);
 /** Copies the Cartesian Hessian. `RGSADDLE_SHAPE` if it is not built. */
 rgsaddle_status_t rgsaddle_index1_hessian(const RgsaddleIndex1 *session, double *out);
-/** Writes the rgsaddle_search_end_t of the session to `out`. ABI minor 89. */
+/** Writes the rgsaddle_search_end_t of the session to `out`. ABI minor 90. */
 rgsaddle_status_t rgsaddle_index1_end(const RgsaddleIndex1 *session, int32_t *out);
 /**
- * ABI minor 89. Sets the check at the end of the search, which is on by
+ * ABI minor 90. Sets the check at the end of the search, which is on by
  * default with 100 calls and 1e-3. `max_calls` bounds its surface calls, and 0
  * turns it off. `dr` is the displacement of its force differences in the
  * caller's length unit, and 0 keeps the default. What is known of an end is
@@ -1474,6 +1474,58 @@ rgsaddle_status_t rgsaddle_irc_trace(
     RgsaddleIrc *session, rgsaddle_surface_fn surface, void *user,
     int64_t max_steps, rgsaddle_irc_sample_fn visit, void *visit_user);
 
+/** Start the quasi-Newton model of every branch from a Cartesian Hessian
+ * at the saddle (ABI 2.89). hessian holds 3*n_atoms rows of 3*n_atoms
+ * values. Later steps update it by the Bofill rule. set_direction and
+ * reset return to this Hessian. */
+rgsaddle_status_t rgsaddle_irc_set_hessian(RgsaddleIrc *session, const double *hessian);
+
+/** Flag of rgsaddle_irc_proposal_t: the trial may end inside the sphere. */
+#define RGSADDLE_IRC_PROPOSAL_INTERIOR (1ull << 0)
+/** Keep the increment of the session. */
+#define RGSADDLE_IRC_PROPOSE_KEEP 0
+/** Solve the sphere problem on model_gradient and model_hessian. */
+#define RGSADDLE_IRC_PROPOSE_MODEL 1
+/** Try the increment written to step. */
+#define RGSADDLE_IRC_PROPOSE_STEP 2
+
+/** State before one inner trial of a sphere step (ABI 2.89). Vectors hold
+ * 3*n_atoms values and live for the callback only. position, gradient,
+ * offset and step are Cartesian. model_gradient and the 3*n_atoms square
+ * model_hessian are mass-weighted and anchored at position. On entry they
+ * hold the model of the session and step holds its increment. */
+typedef struct {
+  rgsaddle_version_t version;
+  uint64_t flags;
+  int64_t n_atoms;
+  int64_t inner;  /**< Index of the trial in the outer step, from 0. */
+  double energy;  /**< Measured energy at position. */
+  double radius;  /**< Mass-weighted sphere radius. */
+  const double *position;
+  const double *gradient;
+  const double *offset; /**< position less the sphere centre. */
+  const double *sqrt_masses;
+  double *step;
+  double *model_gradient;
+  double *model_hessian;
+  int32_t choice;   /**< One of RGSADDLE_IRC_PROPOSE_*, KEEP on entry. */
+  int32_t reserved; /**< Zero. */
+} rgsaddle_irc_proposal_t;
+
+typedef rgsaddle_status_t (*rgsaddle_irc_propose_fn)(void *user,
+                                                     rgsaddle_irc_proposal_t *proposal);
+
+/** rgsaddle_irc_trace with a proposal before each inner trial of a sphere
+ * step (ABI 2.89). The session holds every proposal to its sphere and
+ * measures it on surface. Acceptance and stopping read measured values
+ * only. A proposal that is not finite is dropped, and one whose measured
+ * energy rises gives way to the increment of the session. A NULL propose
+ * is rgsaddle_irc_trace. RGSADDLE_IRC_MOROKUMA makes no proposal call. */
+rgsaddle_status_t rgsaddle_irc_trace_proposed(
+    RgsaddleIrc *session, rgsaddle_surface_fn surface, void *user,
+    int64_t max_steps, rgsaddle_irc_sample_fn visit, void *visit_user,
+    rgsaddle_irc_propose_fn propose, void *propose_user);
+
 rgsaddle_status_t rgsaddle_irc_position(const RgsaddleIrc *session, double *out);
 rgsaddle_status_t rgsaddle_irc_set_direction(RgsaddleIrc *session, int32_t direction);
 /**
@@ -1486,6 +1538,11 @@ rgsaddle_status_t rgsaddle_irc_set_lengths(RgsaddleIrc *session, double kick,
                                            int32_t adaptive);
 rgsaddle_status_t rgsaddle_irc_reset(RgsaddleIrc *session);
 void rgsaddle_irc_free(RgsaddleIrc *session);
+
+/** Write point `index` of the Halton sequence of eindir in the unit
+ * hypercube (ABI 2.89). Axis k uses the k-th prime as its base. `out`
+ * holds `dim` doubles. A nonpositive `dim` returns RGSADDLE_SHAPE. */
+rgsaddle_status_t rgsaddle_halton_point(uint64_t index, int64_t dim, double *out);
 
 /** Single bond covalent radius in angstrom for 1 <= z <= 96. */
 rgsaddle_status_t rgsaddle_covalent_radius(int32_t z, double *out);
@@ -1735,9 +1792,9 @@ rgsaddle_status_t rgsaddle_sella_saddle_step(RgsaddleSellaSaddle *session,
                                rgsaddle_report_t *out);
 rgsaddle_status_t rgsaddle_sella_saddle_position(const RgsaddleSellaSaddle *session,
                                    double *out);
-/** Writes the rgsaddle_search_end_t of the session to `out`. ABI minor 89. */
+/** Writes the rgsaddle_search_end_t of the session to `out`. ABI minor 90. */
 rgsaddle_status_t rgsaddle_sella_saddle_end(const RgsaddleSellaSaddle *session, int32_t *out);
-/** As rgsaddle_index1_set_end_check, for a Sella saddle session. ABI minor 89. */
+/** As rgsaddle_index1_set_end_check, for a Sella saddle session. ABI minor 90. */
 rgsaddle_status_t rgsaddle_sella_saddle_set_end_check(RgsaddleSellaSaddle *session,
                                                       int64_t max_calls, double dr);
 rgsaddle_status_t rgsaddle_sella_saddle_reset(RgsaddleSellaSaddle *session);

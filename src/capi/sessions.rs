@@ -596,6 +596,189 @@ pub unsafe extern "C" fn rgsaddle_irc_trace(
     }
 }
 
+/// Start the quasi-Newton model of every branch from a Cartesian Hessian
+/// (ABI minor 89).
+///
+/// # Safety
+/// Live session or NULL. `hessian` holds `3N * 3N` doubles.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_irc_set_hessian(
+    session: *mut RgsaddleIrc,
+    hessian: *const f64,
+) -> i32 {
+    if session.is_null() {
+        return RGSADDLE_NULL_SESSION;
+    }
+    if hessian.is_null() {
+        return RGSADDLE_INVALID_PARAMETER;
+    }
+    let session = unsafe { &mut *session };
+    let (Some(n), Some(_)) = (
+        f64_len(&[3, session.n_atoms]),
+        f64_len(&[9, session.n_atoms, session.n_atoms]),
+    ) else {
+        return RGSADDLE_SHAPE;
+    };
+    let view = unsafe { ArrayView2::from_shape_ptr((n, n), hessian) };
+    match session.session.set_hessian(view) {
+        Ok(()) => RGSADDLE_OK,
+        Err(e) => status_of(&e),
+    }
+}
+
+/// State before one inner IRC trial and the host's answer (ABI minor 89).
+#[repr(C)]
+pub struct RgsaddleIrcProposal {
+    /// ABI version this value was built against.
+    pub version: RgsaddleVersion,
+    /// Bit 0: the trial may end inside the sphere.
+    pub flags: u64,
+    /// Number of atoms.
+    pub n_atoms: i64,
+    /// Index of the trial within the outer step.
+    pub inner: i64,
+    /// Measured energy.
+    pub energy: f64,
+    /// Sphere radius in the mass-weighted metric.
+    pub radius: f64,
+    /// Current Cartesian point.
+    pub position: *const f64,
+    /// Measured Cartesian gradient.
+    pub gradient: *const f64,
+    /// Cartesian offset from the sphere centre.
+    pub offset: *const f64,
+    /// Square-root masses per coordinate.
+    pub sqrt_masses: *const f64,
+    /// Cartesian increment, in and out.
+    pub step: *mut f64,
+    /// Mass-weighted model gradient, in and out.
+    pub model_gradient: *mut f64,
+    /// Mass-weighted model Hessian, in and out.
+    pub model_hessian: *mut f64,
+    /// 0 keeps the step, 1 uses the model, 2 uses `step`.
+    pub choice: i32,
+    /// Zero.
+    pub reserved: i32,
+}
+
+/// Host proposal for one inner IRC trial (ABI minor 89).
+pub type RgsaddleIrcProposeFn = extern "C" fn(*mut c_void, *mut RgsaddleIrcProposal) -> i32;
+
+struct CProposer {
+    f: RgsaddleIrcProposeFn,
+    user: *mut c_void,
+    n_atoms: i64,
+}
+
+impl crate::irc::IrcProposer for CProposer {
+    fn propose(
+        &mut self,
+        trial: &crate::irc::IrcTrial<'_>,
+    ) -> Result<crate::irc::IrcProposal, SaddleError> {
+        use crate::irc::IrcProposal;
+        let n = trial.position.len();
+        let position = trial.position.to_vec();
+        let gradient = trial.gradient.to_vec();
+        let offset = trial.offset.to_vec();
+        let sqrtm = trial.sqrt_masses.to_vec();
+        let mut step = trial.step.to_vec();
+        let mut model_gradient: Vec<f64> =
+            gradient.iter().zip(&sqrtm).map(|(g, m)| g / m).collect();
+        let mut model_hessian: Vec<f64> = trial.model.iter().copied().collect();
+        let mut request = RgsaddleIrcProposal {
+            version: RgsaddleVersion {
+                major: RGSADDLE_ABI_MAJOR,
+                minor: RGSADDLE_ABI_MINOR,
+            },
+            flags: u64::from(trial.interior),
+            n_atoms: self.n_atoms,
+            inner: trial.inner as i64,
+            energy: trial.energy,
+            radius: trial.radius,
+            position: position.as_ptr(),
+            gradient: gradient.as_ptr(),
+            offset: offset.as_ptr(),
+            sqrt_masses: sqrtm.as_ptr(),
+            step: step.as_mut_ptr(),
+            model_gradient: model_gradient.as_mut_ptr(),
+            model_hessian: model_hessian.as_mut_ptr(),
+            choice: 0,
+            reserved: 0,
+        };
+        callback_status((self.f)(self.user, &mut request), "IRC proposal")?;
+        match request.choice {
+            0 => Ok(IrcProposal::Keep),
+            1 => Ok(IrcProposal::Model {
+                gradient: Array1::from(model_gradient),
+                hessian: Array2::from_shape_vec((n, n), model_hessian)
+                    .map_err(|e| SaddleError::Shape(e.to_string()))?,
+            }),
+            2 => Ok(IrcProposal::Step(Array1::from(step))),
+            _ => Err(SaddleError::Invalid("unknown IRC proposal choice".into())),
+        }
+    }
+}
+
+/// [`rgsaddle_irc_trace`] with a host proposal before each inner trial of
+/// a sphere step (ABI minor 89).
+///
+/// # Safety
+/// The session must be live and exclusively borrowed. The callbacks may only
+/// borrow their buffers during the call and must not reenter the session.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_irc_trace_proposed(
+    session: *mut RgsaddleIrc,
+    surface: Option<RgsaddleSurfaceFn>,
+    user: *mut c_void,
+    max_steps: i64,
+    visit: Option<RgsaddleIrcSampleFn>,
+    visit_user: *mut c_void,
+    propose: Option<RgsaddleIrcProposeFn>,
+    propose_user: *mut c_void,
+) -> i32 {
+    let Some(propose) = propose else {
+        return unsafe { rgsaddle_irc_trace(session, surface, user, max_steps, visit, visit_user) };
+    };
+    if session.is_null() {
+        return RGSADDLE_NULL_SESSION;
+    }
+    let Some(f) = surface else {
+        return RGSADDLE_NULL_SURFACE;
+    };
+    let (Some(sample), Ok(limit)) = (visit, usize::try_from(max_steps)) else {
+        return RGSADDLE_INVALID_PARAMETER;
+    };
+    if limit == 0 {
+        return RGSADDLE_INVALID_PARAMETER;
+    }
+    let session = unsafe { &mut *session };
+    let n_atoms = session.n_atoms;
+    let cs = CSurface::point(f, user, n_atoms);
+    let mut proposer = CProposer {
+        f: propose,
+        user: propose_user,
+        n_atoms,
+    };
+    let mut previous = 0;
+    match session
+        .session
+        .trace_with(&cs, limit, &mut proposer, |x, report| {
+            let total = cs.evaluation_rows_checked().ok_or_else(|| {
+                SaddleError::Shape("IRC surface count exceeds the report range".into())
+            })?;
+            let out = irc_report(report, total - previous);
+            previous = total;
+            let row = x.as_standard_layout();
+            callback_status(
+                sample(visit_user, n_atoms, row.as_ptr(), report.energy, &out),
+                "IRC sample",
+            )
+        }) {
+        Ok(_) => RGSADDLE_OK,
+        Err(e) => status_of(&e),
+    }
+}
+
 /// # Safety
 /// `session` and `out` must be valid.
 #[unsafe(no_mangle)]
@@ -2707,7 +2890,7 @@ pub unsafe extern "C" fn rgsaddle_sella_saddle_set_expand(
     RGSADDLE_OK
 }
 
-/// What is known of the point where the session stands (ABI minor 89).
+/// What is known of the point where the session stands (ABI minor 90).
 ///
 /// # Safety
 /// `session` is a live session or null. `out` holds one `int32_t` or is null.
@@ -2727,7 +2910,7 @@ pub unsafe extern "C" fn rgsaddle_sella_saddle_end(
 }
 
 /// Change or turn off the check at the end of a Sella saddle search (ABI
-/// minor 89).
+/// minor 90).
 ///
 /// # Safety
 /// `session` is a live session or null.

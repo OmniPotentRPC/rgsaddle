@@ -4,7 +4,7 @@ module rgsaddle
   private
 
   integer(c_int), parameter, public :: RGSADDLE_ABI_MAJOR = 2_c_int
-  integer(c_int), parameter, public :: RGSADDLE_ABI_MINOR = 89_c_int
+  integer(c_int), parameter, public :: RGSADDLE_ABI_MINOR = 90_c_int
   integer(c_int), parameter, public :: RGSADDLE_OK = 0_c_int
   integer(c_int), parameter, public :: RGSADDLE_NULL_SESSION = -1_c_int
   integer(c_int), parameter, public :: RGSADDLE_NULL_BAND = -2_c_int
@@ -286,9 +286,17 @@ module rgsaddle
   public :: init_band_config, init_minmode_config, init_pafi_config, init_ohtst_config, &
     abi_stamp, status_name, surface_proc, point_surface_proc, uint64_bits
 
-  public :: covalent_radius, irc_match_endpoints, irc_relax, irc_trace, irc_launch_shift
+  public :: covalent_radius, irc_match_endpoints, irc_relax, irc_trace, irc_launch_shift, &
+    irc_set_hessian, irc_trace_proposed, halton_point
 
   interface
+    function halton_point(index, dim, out) bind(C, name="rgsaddle_halton_point") result(status)
+      import :: c_int64_t, c_double, c_int
+      integer(c_int64_t), value :: index, dim
+      real(c_double), intent(out) :: out(*)
+      integer(c_int) :: status
+    end function halton_point
+
     function covalent_radius(z, radius) bind(C, name="rgsaddle_covalent_radius") result(status)
       import :: c_int32_t, c_double, c_int
       integer(c_int32_t), value :: z
@@ -329,6 +337,22 @@ module rgsaddle
       real(c_double), intent(inout) :: shift(*)
       integer(c_int) :: status
     end function irc_launch_shift
+
+    function irc_set_hessian(session, hessian) bind(C, name="rgsaddle_irc_set_hessian") result(status)
+      import :: c_ptr, c_double, c_int
+      type(c_ptr), value :: session
+      real(c_double), intent(in) :: hessian(*)
+      integer(c_int) :: status
+    end function irc_set_hessian
+
+    function irc_trace_proposed(session, surface, user, max_steps, visit, visit_user, propose, propose_user) &
+        bind(C, name="rgsaddle_irc_trace_proposed") result(status)
+      import :: c_int64_t, c_int, c_ptr, c_funptr
+      type(c_ptr), value :: session, user, visit_user, propose_user
+      type(c_funptr), value :: surface, visit, propose
+      integer(c_int64_t), value :: max_steps
+      integer(c_int) :: status
+    end function irc_trace_proposed
 
     function irc_trace(session, surface, user, max_steps, visit, visit_user) &
         bind(C, name="rgsaddle_irc_trace") result(status)

@@ -39,7 +39,7 @@ use crate::tangent::TangentKind;
 /// The RGSADDLE ABI MAJOR.
 pub const RGSADDLE_ABI_MAJOR: u32 = 2;
 /// The RGSADDLE ABI MINOR.
-pub const RGSADDLE_ABI_MINOR: u32 = 89;
+pub const RGSADDLE_ABI_MINOR: u32 = 90;
 
 /// A band, min-mode or OCI-NEB config of this minor or newer certifies
 /// the saddle index at convergence by default.
@@ -2588,7 +2588,7 @@ fn end_check(max_calls: i64, dr: f64) -> Result<Option<EndCheck>, i32> {
     Ok(Some(if dr == 0.0 { check } else { check.with_dr(dr) }))
 }
 
-/// What is known of the point where the session stands (ABI minor 89).
+/// What is known of the point where the session stands (ABI minor 90).
 ///
 /// # Safety
 /// `session` is a live pointer or NULL. `out` holds one `int32_t` or is NULL.
@@ -2604,7 +2604,7 @@ pub unsafe extern "C" fn rgsaddle_index1_end(session: *const RgsaddleIndex1, out
     RGSADDLE_OK
 }
 
-/// Change or turn off the check at the end of an index-1 search (ABI minor 89).
+/// Change or turn off the check at the end of an index-1 search (ABI minor 90).
 ///
 /// # Safety
 /// `session` is a live pointer or NULL.
@@ -4026,6 +4026,8 @@ pub use pafi_ohtst::*;
 pub(crate) mod rgflux;
 mod sessions;
 pub use sessions::*;
+mod design;
+pub use design::*;
 mod irc_endpoints;
 pub use irc_endpoints::*;
 mod irc_launch;
