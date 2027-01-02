@@ -64,7 +64,10 @@ rgmin = "2.3.4"
 # Asking for the same line keeps one copy of the eindir C symbols.
 eindir-core = "0.8.1"
 ndarray = "0.17"
-rgsafemath-core = { version = "0.25", features = ["ndarray"] }
+rgsafemath-core = { version = "0.29.0", features = ["ndarray"] }
+rgweave-ir = { path = "../rgweave/crates/rgweave-ir" }
+rgweave-plan = { path = "../rgweave/crates/rgweave-plan" }
+rgweave-rt = { path = "../rgweave/crates/rgweave-rt" }
 faer = { version = "0.24.4", optional = true, default-features = false, features = ["std", "linalg"] }
 rayon = "1.12"
 thiserror = "2"
@@ -193,3 +196,6 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [lints.clippy]
 disallowed_methods = "allow"
+
+[patch.crates-io]
+rgsafemath-core = { git = "https://github.com/OmniPotentRPC/rgsafemath", tag = "v0.29.0" }

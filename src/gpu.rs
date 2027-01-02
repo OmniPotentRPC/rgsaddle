@@ -495,13 +495,8 @@ fn host_project(h: ArrayView2<f64>, u: ArrayView2<f64>) -> Array2<f64> {
 /// Discrete device tags such as `kDLCUDA` and `kDLROCM` return false so callers
 /// never dereference device pointers on the host.
 pub fn device_is_host_accessible(device: DLDevice) -> bool {
-    matches!(
-        device.device_type,
-        DLDeviceType::kDLCPU
-            | DLDeviceType::kDLCUDAHost
-            | DLDeviceType::kDLCUDAManaged
-            | DLDeviceType::kDLROCMHost
-    )
+    rgweave_ir::DlDeviceType::from_raw(device.device_type as i32)
+        .is_some_and(rgweave_ir::DlDeviceType::is_host_accessible)
 }
 
 /// Validate that `tensor` describes a contiguous `f64` buffer of exactly
@@ -564,45 +559,17 @@ pub unsafe fn validate_f64_dlpack_tensor(
         .map_err(|_| SaddleError::Shape("DLPack tensor ndim is invalid".into()))?;
     // SAFETY: Caller guarantees shape has `ndim` readable `i64` entries.
     let shape = unsafe { std::slice::from_raw_parts(tensor.shape, ndim) };
-    let mut total: usize = 1;
-    for &dim in shape {
-        if dim <= 0 {
-            return Err(SaddleError::Shape(
-                "DLPack tensor shape dimensions must be positive".into(),
-            ));
-        }
-        let dim_u = usize::try_from(dim)
-            .map_err(|_| SaddleError::Shape("DLPack tensor shape dimension overflows".into()))?;
-        total = total
-            .checked_mul(dim_u)
-            .ok_or_else(|| SaddleError::Shape("DLPack tensor element count overflows".into()))?;
+    if shape.iter().any(|&dim| dim <= 0) {
+        return Err(SaddleError::Shape(
+            "DLPack tensor shape dimensions must be positive".into(),
+        ));
     }
-    if total != expected_len {
-        return Err(SaddleError::Shape(format!(
-            "DLPack tensor has {total} elements, expected {expected_len}"
-        )));
-    }
-    if !tensor.strides.is_null() {
+    let strides = if tensor.strides.is_null() {
+        None
+    } else {
         // SAFETY: Caller guarantees non-null strides has `ndim` readable `i64` entries.
-        let strides = unsafe { std::slice::from_raw_parts(tensor.strides, ndim) };
-        let mut expected_stride: i64 = 1;
-        for d in (0..ndim).rev() {
-            let stride = strides[d];
-            if stride < 0 {
-                return Err(SaddleError::Shape(
-                    "DLPack tensor strides must be non-negative".into(),
-                ));
-            }
-            if shape[d] > 1 && stride != expected_stride {
-                return Err(SaddleError::Shape(
-                    "DLPack tensor must be C-contiguous".into(),
-                ));
-            }
-            expected_stride = expected_stride
-                .checked_mul(shape[d])
-                .ok_or_else(|| SaddleError::Shape("DLPack tensor stride overflows".into()))?;
-        }
-    }
+        Some(unsafe { std::slice::from_raw_parts(tensor.strides, ndim) })
+    };
     let align = align_of::<f64>();
     if !tensor.byte_offset.is_multiple_of(align as u64) {
         return Err(SaddleError::Shape(
@@ -614,6 +581,37 @@ pub unsafe fn validate_f64_dlpack_tensor(
     if byte_offset > isize::MAX as usize {
         return Err(SaddleError::Shape(
             "DLPack tensor byte_offset exceeds isize::MAX".into(),
+        ));
+    }
+
+    let dl_device_type = rgweave_ir::DlDeviceType::from_raw(tensor.device.device_type as i32)
+        .unwrap_or(rgweave_ir::DlDeviceType::Cuda);
+    let view = rgweave_ir::DlTensorView::from_raw_parts(
+        tensor.data,
+        rgweave_ir::DlDevice {
+            device_type: dl_device_type,
+            device_id: tensor.device.device_id,
+        },
+        rgweave_ir::DlDataType::F64,
+        shape,
+        strides,
+        tensor.byte_offset,
+        None,
+        false,
+    );
+    view.validate()
+        .map_err(|e| SaddleError::Shape(format!("DLPack tensor view invalid: {e}")))?;
+    let total = view
+        .element_count()
+        .map_err(|e| SaddleError::Shape(format!("DLPack tensor element count invalid: {e}")))?;
+    if total != expected_len {
+        return Err(SaddleError::Shape(format!(
+            "DLPack tensor has {total} elements, expected {expected_len}"
+        )));
+    }
+    if !matches!(view.layout, rgweave_ir::LayoutKind::Contiguous) {
+        return Err(SaddleError::Shape(
+            "DLPack tensor must be C-contiguous".into(),
         ));
     }
     if device_is_host_accessible(tensor.device) {

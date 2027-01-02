@@ -417,6 +417,11 @@ pub use gpu::{
 };
 
 pub mod trust;
+pub mod weave;
+pub use weave::{
+    ProjectBatchReceipt, WeaveBandBatcher, default_projection_budget, extract_lpt_bins,
+    pack_band_images, schedule_band_images_lpt, shared_executor,
+};
 
 /// Erased objective callback for [`solver_step_dyn`] and [`solver_run_dyn`].
 pub(crate) type DynOracleFn<'a> =
