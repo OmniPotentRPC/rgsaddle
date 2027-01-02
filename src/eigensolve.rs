@@ -1404,7 +1404,33 @@ pub fn solve_dense_matrix(
     Ok(out)
 }
 
+/// Sign and log-modulus of a determinant, from [`dense_signed_logdet`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct SignedLogDet {
+    /// Sign of the determinant, `-1` or `1`.
+    pub sign: i8,
+    /// Natural logarithm `ln|det(A)|` of its modulus.
+    pub log_abs: f64,
+}
+
 /// Log-absolute-determinant `ln|det(A)|` of a dense square matrix via partial-pivoting LU.
+///
+/// This is [`SignedLogDet::log_abs`] of [`dense_signed_logdet`], which also has the sign.
+///
+/// # Errors
+///
+/// The errors of [`dense_signed_logdet`].
+pub fn dense_logabsdet(a: ArrayView2<f64>) -> Result<f64, SaddleError> {
+    dense_signed_logdet(a).map(|det| det.log_abs)
+}
+
+/// Sign and logarithm `ln|det(A)|` of the determinant of a dense square matrix
+/// via partial-pivoting LU.
+///
+/// The determinant is `sign * exp(log_abs)`. The sign is that of the row
+/// permutation times those of the pivots, so it holds where `exp(log_abs)`
+/// overflows or underflows. An empty matrix has determinant 1.
 ///
 /// # Errors
 ///
@@ -1412,17 +1438,29 @@ pub fn solve_dense_matrix(
 /// when any entry or the resulting log-determinant is non-finite;
 /// [`SaddleError::Singular`] when a pivot magnitude is at or below
 /// [`relative_zero_tolerance`].
-pub fn dense_logabsdet(a: ArrayView2<f64>) -> Result<f64, SaddleError> {
+///
+/// # Examples
+///
+/// ```
+/// use ndarray::array;
+/// use rgsaddle::dense_signed_logdet;
+///
+/// let det = dense_signed_logdet(array![[1.0, 2.0], [3.0, 4.0]].view())?;
+/// assert_eq!(det.sign, -1);
+/// assert!((det.log_abs - 2.0_f64.ln()).abs() < 1e-14);
+/// # Ok::<(), rgsaddle::SaddleError>(())
+/// ```
+pub fn dense_signed_logdet(a: ArrayView2<f64>) -> Result<SignedLogDet, SaddleError> {
     let n = a.nrows();
     if a.ncols() != n {
         return Err(SaddleError::Shape(
-            "dense_logabsdet needs a square matrix".into(),
+            "a determinant needs a square matrix".into(),
         ));
     }
     let mut max_abs = 0.0_f64;
     for &v in a.iter() {
         if !v.is_finite() {
-            return Err(SaddleError::NonFinite("dense_logabsdet"));
+            return Err(SaddleError::NonFinite("determinant matrix"));
         }
         let av = v.abs();
         if av > max_abs {
@@ -1430,7 +1468,10 @@ pub fn dense_logabsdet(a: ArrayView2<f64>) -> Result<f64, SaddleError> {
         }
     }
     if n == 0 {
-        return Ok(0.0);
+        return Ok(SignedLogDet {
+            sign: 1,
+            log_abs: 0.0,
+        });
     }
     if max_abs == 0.0 {
         return Err(SaddleError::Singular(0));
@@ -1451,10 +1492,16 @@ pub fn dense_logabsdet(a: ArrayView2<f64>) -> Result<f64, SaddleError> {
         }
         let log_abs = log_abs.value();
         if !log_abs.is_finite() {
-            return Err(SaddleError::NonFinite("dense_logabsdet result"));
+            return Err(SaddleError::NonFinite("log-determinant"));
         }
-        return Ok(log_abs);
+        let negative_pivots = (0..n).filter(|&k| u[(k, k)] < 0.0).count();
+        let odd = is_odd_permutation(lu.P().arrays().0) ^ (negative_pivots % 2 == 1);
+        return Ok(SignedLogDet {
+            sign: if odd { -1 } else { 1 },
+            log_abs,
+        });
     }
+    let mut odd = false;
     let mut m = a.to_owned();
     let mut log_abs = rgsafemath_core::Sum2::new();
     for col in 0..n {
@@ -1471,12 +1518,14 @@ pub fn dense_logabsdet(a: ArrayView2<f64>) -> Result<f64, SaddleError> {
             return Err(SaddleError::Singular(col));
         }
         if piv != col {
+            odd = !odd;
             for j in 0..n {
                 let tmp = m[(col, j)];
                 m[(col, j)] = m[(piv, j)];
                 m[(piv, j)] = tmp;
             }
         }
+        odd ^= m[(col, col)] < 0.0;
         let diag = m[(col, col)];
         log_abs.add(rgsafemath_core::ln_certified(diag.abs()));
         for r in (col + 1)..n {
@@ -1488,9 +1537,28 @@ pub fn dense_logabsdet(a: ArrayView2<f64>) -> Result<f64, SaddleError> {
     }
     let log_abs = log_abs.value();
     if !log_abs.is_finite() {
-        return Err(SaddleError::NonFinite("dense_logabsdet result"));
+        return Err(SaddleError::NonFinite("log-determinant"));
     }
-    Ok(log_abs)
+    Ok(SignedLogDet {
+        sign: if odd { -1 } else { 1 },
+        log_abs,
+    })
+}
+
+/// A permutation of `n` rows with `c` cycles is a product of `n - c` swaps.
+#[cfg(feature = "faer")]
+fn is_odd_permutation(image: &[usize]) -> bool {
+    let mut seen = vec![false; image.len()];
+    let mut odd = false;
+    for start in 0..image.len() {
+        let mut row = start;
+        while !seen[row] {
+            seen[row] = true;
+            row = image[row];
+            odd ^= row != start;
+        }
+    }
+    odd
 }
 
 /// Log-determinant `ln det(A)` of a symmetric positive-definite matrix via Cholesky (`LL^T`).
@@ -2684,6 +2752,64 @@ mod tests {
         assert!((nrm2(y.view()) - 1.0).abs() < 1e-12);
         let w = man.transport(&v, &y, &s);
         assert!(dot(y.view(), w.view()).abs() < 1e-12);
+    }
+
+    /// `I - 2 v v^T / v^T v` has determinant -1, and a cyclic shift of the
+    /// rows multiplies a determinant by `(-1)^(n - 1)`. Order 31 uses the host
+    /// elimination and orders from 32 the one of faer.
+    #[test]
+    fn signed_logdet_has_the_sign_of_reflections_and_row_shifts() {
+        for n in [1usize, 2, 3, 7, 31, 32, 33, 40] {
+            let v = Array1::from_iter((0..n).map(|i| 1.0 + (i as f64 * 0.7).sin()));
+            let scale = 2.0 / v.dot(&v);
+            let reflection =
+                Array2::from_shape_fn((n, n), |(i, j)| f64::from(i == j) - scale * v[i] * v[j]);
+            let stretch = |i: usize| 0.5 + i as f64;
+            let log_abs = (0..n).map(|i| stretch(i).ln()).sum::<f64>();
+            for shift in 0..n {
+                let a = Array2::from_shape_fn((n, n), |(i, j)| {
+                    let row = (i + shift) % n;
+                    stretch(row) * reflection[(row, j)]
+                });
+                let swaps = shift * (n - 1);
+                let expected = if swaps % 2 == 0 { -1 } else { 1 };
+                let det = dense_signed_logdet(a.view()).unwrap();
+                assert_eq!(det.sign, expected, "n={n} shift={shift}");
+                assert!(
+                    (det.log_abs - log_abs).abs() <= 1e-12 * (1.0 + log_abs.abs()),
+                    "n={n} shift={shift} {} for {log_abs}",
+                    det.log_abs
+                );
+                let modulus = dense_logabsdet(a.view()).unwrap();
+                assert_eq!(modulus.to_bits(), det.log_abs.to_bits());
+                assert_eq!(dense_signed_logdet(a.t()).unwrap().sign, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn signed_logdet_counts_negative_pivots_past_the_range_of_the_determinant() {
+        for n in [2usize, 5, 40] {
+            for scale in [1e-300, 1.0, 1e300] {
+                for negative in 0..=n {
+                    let a = Array2::from_diag(&Array1::from_iter(
+                        (0..n).map(|i| if i < negative { -scale } else { scale }),
+                    ));
+                    let det = dense_signed_logdet(a.view()).unwrap();
+                    assert_eq!(det.sign, if negative % 2 == 0 { 1 } else { -1 });
+                }
+            }
+        }
+        let empty = dense_signed_logdet(Array2::<f64>::zeros((0, 0)).view()).unwrap();
+        assert_eq!((empty.sign, empty.log_abs), (1, 0.0));
+        assert!(matches!(
+            dense_signed_logdet(Array2::<f64>::zeros((2, 3)).view()),
+            Err(SaddleError::Shape(_))
+        ));
+        assert!(matches!(
+            dense_signed_logdet(Array2::<f64>::zeros((3, 3)).view()),
+            Err(SaddleError::Singular(0))
+        ));
     }
 
     #[test]
