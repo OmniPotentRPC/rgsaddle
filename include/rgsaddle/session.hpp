@@ -584,6 +584,15 @@ public:
         check(rgsaddle_irc_trace(handle_, surface, user, max_steps, visit, visit_user));
     }
 
+    void set_hessian(double const* hessian) { check(rgsaddle_irc_set_hessian(handle_, hessian)); }
+
+    void trace_proposed(rgsaddle_surface_fn surface, void* user, std::int64_t max_steps,
+                        rgsaddle_irc_sample_fn visit, void* visit_user,
+                        rgsaddle_irc_propose_fn propose, void* propose_user) {
+        check(rgsaddle_irc_trace_proposed(handle_, surface, user, max_steps, visit, visit_user,
+                                          propose, propose_user));
+    }
+
     void reset() { check(rgsaddle_irc_reset(handle_)); }
 
     void set_direction(int32_t direction) {
