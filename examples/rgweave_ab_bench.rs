@@ -118,11 +118,11 @@ fn main() {
         }
         if iter == 8 {
             escalated = receipt.escalated_image_count();
-            for b in 0..n_images {
+            for (got_mat, ref_mat) in proj.iter().zip(&oracle_proj) {
                 for r in 0..k {
                     for c in 0..k {
-                        let got = proj[b][(r, c)];
-                        let ref_v = oracle_proj[b][(r, c)];
+                        let got = got_mat[(r, c)];
+                        let ref_v = ref_mat[(r, c)];
                         let rel = (got - ref_v).abs() / ref_v.abs().max(1.0);
                         if rel > max_rel_err {
                             max_rel_err = rel;
