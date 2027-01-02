@@ -16,7 +16,7 @@
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, s};
 use rgmin::vecops::{axpy, dot, nrm2};
-use rgmin::{ApplyHessian, EigenParams, EigensolverKind, lowest_mode};
+use rgmin::{ApplyHessian, EigenParams, EigensolverKind, LowestMode, lowest_mode};
 use rgsafemath_core::{SpdFactor, StorageOrder};
 
 use crate::error::SaddleError;
@@ -694,13 +694,15 @@ pub fn eigh_on(
 ///
 /// `a` is a symmetric `n x n` matrix and `seed` the length-`n` starting vector.
 /// [`EigenDevice::Host`] runs Lanczos and [`EigenDevice::Dlpk`] Rayleigh-Ritz,
-/// both with a Krylov dimension of `n` limited to the range 2 to 8. Returns the
-/// lowest eigenvalue and its unit eigenvector.
+/// both with a Krylov dimension of `n` limited to the range 2 to 8. A search that
+/// has not converged goes on with Lanczos in larger spaces, at most of dimension
+/// `n`. Returns the lowest eigenvalue and its unit eigenvector.
 ///
 /// # Errors
 ///
 /// [`SaddleError::Shape`] when `a` is not square or `seed` has the wrong length;
-/// [`SaddleError::Solver`] when rgmin fails.
+/// [`SaddleError::Solver`] when `seed` is zero, when the search does not converge
+/// and when rgmin fails.
 pub fn lowest_on(
     device: EigenDevice,
     a: ArrayView2<f64>,
@@ -719,9 +721,59 @@ pub fn lowest_on(
     let params = EigenParams::default()
         .with_kind(kind)
         .with_krylov(seed.len().clamp(2, 8));
-    let mode = lowest_mode(&DenseApply(&a.to_owned()), x.view(), seed, &params)
-        .map_err(|e| SaddleError::Solver(e.to_string()))?;
+    let mode = converged_lowest_mode(
+        &DenseApply(&a.to_owned()),
+        x.view(),
+        seed,
+        params,
+        "lowest_on",
+        |found| found.converged,
+    )?;
     Ok((mode.value, mode.vector))
+}
+
+/// The lowest mode that `accept` takes.
+///
+/// The first search follows `params`. Each later one is a Lanczos run from the
+/// last vector in twice as many dimensions, up to the whole space. `who` opens the
+/// message of an error.
+pub(crate) fn converged_lowest_mode<H: ApplyHessian + ?Sized>(
+    h: &H,
+    x: ArrayView1<f64>,
+    seed: ArrayView1<f64>,
+    params: EigenParams,
+    who: &str,
+    accept: impl Fn(&LowestMode) -> bool,
+) -> Result<LowestMode, SaddleError> {
+    let n = seed.len();
+    let search = |seed: ArrayView1<f64>, params: &EigenParams| {
+        lowest_mode(h, x, seed, params).map_err(|e| SaddleError::Solver(format!("{who}: {e}")))
+    };
+    let first = if params.krylov == 0 {
+        12
+    } else {
+        params.krylov
+    };
+    let mut searched = match params.kind {
+        EigensolverKind::Lanczos => first.min(n),
+        _ => 0,
+    };
+    let mut found = search(seed, &params)?;
+    while !accept(&found) {
+        if searched == n {
+            return Err(SaddleError::Solver(format!(
+                "{who}: the search for the lowest mode has not converged in all {n} dimensions"
+            )));
+        }
+        searched = searched.saturating_mul(2).max(first).min(n);
+        let wider = params
+            .with_kind(EigensolverKind::Lanczos)
+            .with_krylov(searched);
+        let before = found.actions;
+        found = search(found.vector.view(), &wider)?;
+        found.actions += before;
+    }
+    Ok(found)
 }
 
 /// Sella `expand`: one Davidson / Jacobi-Davidson / Lanczos direction.
@@ -2684,6 +2736,27 @@ mod tests {
         assert!((nrm2(y.view()) - 1.0).abs() < 1e-12);
         let w = man.transport(&v, &y, &s);
         assert!(dot(y.view(), w.view()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn lowest_on_searches_until_it_has_converged() {
+        let n = 60;
+        let chain = Array2::from_shape_fn((n, n), |(i, j)| match i.abs_diff(j) {
+            0 => 2.0,
+            1 => -1.0,
+            _ => 0.0,
+        });
+        let seed = Array1::from_shape_fn(n, |i| 1.0 + ((i * 31) % 17) as f64);
+        let want =
+            2.0 - 2.0 * rgsafemath_core::cos_certified(std::f64::consts::PI / (n + 1) as f64);
+        for device in [EigenDevice::Host, EigenDevice::Dlpk] {
+            let (value, vector) = lowest_on(device, chain.view(), seed.view()).unwrap();
+            assert!((value - want).abs() < 1e-12, "{device:?}: {value}");
+            let defect = chain.dot(&vector) - value * &vector;
+            assert!(nrm2(defect.view()) < 2e-8, "{device:?}");
+        }
+        let outcome = lowest_on(EigenDevice::Host, chain.view(), Array1::zeros(n).view());
+        assert!(matches!(outcome, Err(SaddleError::Solver(_))));
     }
 
     #[test]

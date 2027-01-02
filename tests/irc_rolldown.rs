@@ -9,6 +9,7 @@
 use ndarray::{Array1, ArrayView1};
 use rgmin::IrcTrust;
 use rgsaddle::{IrcConfig, IrcDirection, IrcKind, IrcSession, PointSurface, SaddleError};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 struct DoubleWell;
 
@@ -478,5 +479,72 @@ fn gs2_points_sit_on_the_mw_sphere_about_the_pivot() {
     assert!(
         (r2 - 0.5 * dx).abs() <= 1e-8,
         "second point {x2:?} is {r2} from the pivot {pivot:?}"
+    );
+}
+
+/// `E = x^T H x / 2` with `H` a chain of equal springs, shifted so that only
+/// its lowest eigenvalue `2 - 2 cos(pi / 61) - 0.006` is negative.
+struct LongChain {
+    calls: AtomicUsize,
+    last: usize,
+}
+
+const LONG: usize = 60;
+
+impl PointSurface for LongChain {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        if self.calls.fetch_add(1, Relaxed) >= self.last {
+            return Err(SaddleError::Surface("stopped".into()));
+        }
+        let at = |i: usize| x.get(i).copied().unwrap_or(0.0);
+        let g = Array1::from_shape_fn(x.len(), |i| {
+            (2.0 - 0.006) * x[i] - at(i.wrapping_sub(1)) - at(i + 1)
+        });
+        Ok((0.5 * x.dot(&g), g))
+    }
+}
+
+fn launch_on_the_long_chain(surface: &LongChain) -> Result<IrcSession, SaddleError> {
+    IrcSession::from_surface(
+        IrcConfig::default().with_dx(0.1).with_max_inner(0),
+        Array1::zeros(LONG),
+        Array1::ones(LONG / 3),
+        Array1::from_shape_fn(LONG, |i| 1.0 + ((i * 31) % 17) as f64),
+        IrcDirection::Forward,
+        surface,
+    )
+}
+
+#[test]
+fn a_kick_mode_that_needs_more_vectors_gets_them() {
+    let surface = LongChain {
+        calls: AtomicUsize::new(0),
+        last: usize::MAX,
+    };
+    let mut session = launch_on_the_long_chain(&surface).unwrap();
+    session.step(&surface).unwrap();
+    let kick = session.position().to_owned();
+    let mode = Array1::from_shape_fn(LONG, |i| {
+        rgsafemath_core::sin_certified(std::f64::consts::PI * (i + 1) as f64 / (LONG + 1) as f64)
+    });
+    let along = kick.dot(&mode).abs() / (kick.dot(&kick) * mode.dot(&mode)).sqrt();
+    assert!(along > 0.9999, "the kick has overlap {along} with the mode");
+}
+
+#[test]
+fn a_surface_that_fails_ends_the_search_for_the_kick_mode() {
+    let surface = LongChain {
+        calls: AtomicUsize::new(0),
+        last: 5,
+    };
+    let outcome = launch_on_the_long_chain(&surface).map(|_| ());
+    assert!(
+        matches!(outcome, Err(SaddleError::Surface(_))),
+        "{outcome:?}"
+    );
+    assert!(
+        surface.calls.load(Relaxed) <= 13,
+        "{} calls",
+        surface.calls.load(Relaxed)
     );
 }

@@ -126,6 +126,7 @@ pub struct IrcConfig {
     /// [`IrcSession::from_surface`], in Angstrom. Default `1e-3`.
     pub dr: f64,
     /// Krylov dimension for the lowest-mode kick of [`IrcSession::from_surface`].
+    /// It doubles while the residual of the mode is above 1 % of its curvature.
     /// Default 12.
     pub krylov_dim: usize,
     /// Closed lowest-mode backend for [`IrcSession::from_surface`]. Unlinked kinds
@@ -457,7 +458,7 @@ impl IrcSession {
     /// [`SaddleError::Shape`] when the lengths disagree, when the excluded modes of
     /// `surface` are malformed or leave no free direction; [`SaddleError::NonFinite`]
     /// for a non-finite eigenpair; [`SaddleError::Solver`] when the eigensolver
-    /// fails; and the errors of `surface`.
+    /// fails or does not converge; and the errors of `surface`.
     pub fn from_surface<S: crate::minmode::PointSurface>(
         config: IrcConfig,
         saddle: Array1<f64>,
@@ -1408,6 +1409,12 @@ impl<S: PointSurface> ApplyHessian for FdHvp<'_, S> {
     }
 }
 
+/// Residual, relative to the curvature, at which the mode is a direction to
+/// leave the saddle along. The finite-difference actions carry an error of
+/// their own, so [`rgmin::LowestMode::converged`] would ask for more than
+/// they hold.
+const KICK_MODE_RTOL: f64 = 1e-2;
+
 /// Lowest eigenpair of the mass-weighted Hessian at `x`, with the mode
 /// returned as a Cartesian displacement `M^{-1/2} u`. A Cartesian excluded
 /// direction `e` is the mass-weighted direction `M^{1/2} e`.
@@ -1448,18 +1455,24 @@ fn lowest_via_fd<S: PointSurface>(
         fail: RefCell::new(None),
         space,
     };
-    let out = match rgmin::lowest_mode(&h, x, reduced_seed.view(), &params) {
-        Ok(o) => o,
-        Err(e) => {
-            if let Some(surf) = h.fail.into_inner() {
-                return Err(surf);
-            }
-            return Err(SaddleError::Solver(format!("IRC lowest mode: {e}")));
-        }
-    };
-    if let Some(surf) = h.fail.into_inner() {
+    let found = crate::eigensolve::converged_lowest_mode(
+        &h,
+        x,
+        reduced_seed.view(),
+        params,
+        "IRC lowest mode",
+        |found| {
+            h.fail.borrow().is_some()
+                || found.converged
+                || found
+                    .residual
+                    .is_some_and(|r| r <= KICK_MODE_RTOL * found.value.abs())
+        },
+    );
+    if let Some(surf) = h.fail.take() {
         return Err(surf);
     }
+    let out = found?;
     if !out.vector.iter().all(|v| v.is_finite()) || !out.value.is_finite() {
         return Err(SaddleError::NonFinite("lowest-mode eigenpair"));
     }
