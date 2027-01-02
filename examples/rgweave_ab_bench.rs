@@ -42,15 +42,20 @@ fn main() {
         let mut h = Array2::<f64>::zeros((n, n));
         let mut u = Array2::<f64>::zeros((n, k));
         if bad.contains(&b) {
-            for r in 0..n {
+            for r in 0..(n - 2) {
                 h[(r, r)] = if r % 2 == 0 { 1.0e8 } else { -1.0e8 };
+            }
+            for r in (n - 2)..n {
+                h[(r, r)] = 2.0;
                 if r + 1 < n {
-                    let off = 0.15 * ((r + 1) as f64);
-                    h[(r, r + 1)] = off;
-                    h[(r + 1, r)] = off;
+                    h[(r, r + 1)] = 0.25;
+                    h[(r + 1, r)] = 0.25;
                 }
+            }
+            for r in 0..n {
+                let pair = r / 2;
                 for c in 0..k {
-                    u[(r, c)] = 1.0 + 1.0e-3 * (((r + 1) * (c + 1)) as f64);
+                    u[(r, c)] = 1.0 + 0.0625 * (((pair + 1) * (c + 1)) as f64);
                 }
             }
         } else {
