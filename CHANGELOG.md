@@ -7,6 +7,14 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 <!-- towncrier release notes start -->
 
+## [4.3.0] - 2027-01-02
+
+### Added
+
+- `rgsaddle_halton_point` (ABI 2.89) writes one point of the Halton sequence of `eindir-core` for C hosts.
+- `IrcSession::trace_with` and `rgsaddle_irc_trace_proposed` (ABI 2.89) let a host model propose inner IRC trials inside the sphere of the session. `IrcSession::set_hessian` starts the IRC model from a supplied Hessian.
+- `stencil::unit_tangent_scale_free` computes the improved tangent with no absolute floor on the norm. A single segment is scaled on its own, and a blend divides the energy weights by the larger gap. `unit_tangent_scale_free_with` takes a `TangentFallback`. Only `TangentFallback::Secant` takes the secant when the three energies are equal, and reports a vanished direction. `stencil::unit_tangent` and `tangent::compute_tangent` are unchanged.
+
 ## [4.2.0] - 2026-12-31
 
 ### Added

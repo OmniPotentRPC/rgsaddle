@@ -1,1 +1,0 @@
-`IrcSession::trace_with` and `rgsaddle_irc_trace_proposed` (ABI 2.89) let a host model propose inner IRC trials inside the sphere of the session. `IrcSession::set_hessian` starts the IRC model from a supplied Hessian.
