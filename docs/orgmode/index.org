@@ -84,6 +84,7 @@ while report.status != BandStatus::Converged {
    howto/sparse-hessian
    howto/sella
    howto/irc
+   howto/irc-python
    howto/geodesic
    howto/descriptor-band
    howto/io

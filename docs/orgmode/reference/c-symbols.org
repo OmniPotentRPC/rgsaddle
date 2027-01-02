@@ -86,7 +86,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_kappa_dimer_force=. Purpose: Inputs and outputs do not overlap. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_create=. Purpose: Create an IRC session. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_create_from_surface=. Purpose: Same, but the launch mode is the lowest eigenvector of the mass-weighted Hessian, from Lanczos on the host surface. Parameters: the declaration. Units: the caller's.
-- =rgsaddle_irc_step=. Purpose: On error the session retains the last accepted outer point and its curvature model. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_irc_step=. Purpose: On error the session retains the last accepted outer point and its curvature model, and rgsaddle_last_error has the reason. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_launch_shift=. Purpose: Suggest a Cartesian shift for both branches (ABI 2.85). Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_trace=. Purpose: Trace a branch on one fixed surface, visiting each accepted outer step. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_set_hessian=. Purpose: Start the quasi-Newton model of every branch from a Cartesian Hessian at the saddle (ABI 2.89). Parameters: the declaration. Units: the caller's.
@@ -191,7 +191,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_band_set_string=. Purpose: Select the simplified string method on the band, ABI minor 44. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_band_set_dynamic=. Purpose: Select dynamic NEB on the band, ABI minor 65. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_dyneb_mask=. Purpose: ASE 3.29 DyNEB mask, ABI minor 65. Parameters: the declaration. Units: the caller's.
-- =rgsaddle_last_error=. Purpose: Diagnostic for the calling thread, from the stencil calls and from the calls that rgflux supplies. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_last_error=. Purpose: Diagnostic for the calling thread, from the stencil calls, from rgsaddle_irc_create, rgsaddle_irc_create_from_surface, rgsaddle_irc_step and rgsaddle_irc_trace, and from the calls that rgflux supplies. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_stencil_config_new=. Purpose: Allocate a point-stencil configuration with the Stencil::point defaults; RGSADDLE_STENCIL_KEY_ART_PUSH is 3 (rgsaddle_artn_config_default). Parameters: the declaration. Units: the caller's.
 - =rgsaddle_stencil_config_set_f64=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_stencil_config_set_i64=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
