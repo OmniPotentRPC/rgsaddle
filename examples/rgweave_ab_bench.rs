@@ -70,8 +70,8 @@ fn main() {
         us.push(u);
     }
 
-    let h_views: Vec<ArrayView2<'_, f64>> = hs.iter().map(Array2::view).collect();
-    let u_views: Vec<ArrayView2<'_, f64>> = us.iter().map(Array2::view).collect();
+    let h_views: Vec<ArrayView2<'_, f64>> = hs.iter().map(|h| h.view()).collect();
+    let u_views: Vec<ArrayView2<'_, f64>> = us.iter().map(|u| u.view()).collect();
 
     let batcher = WeaveBandBatcher::default();
     let budget_always_ozaki = ErrorBudget {
