@@ -11,7 +11,7 @@ By default the band also refines its climbing image along the lowest curvature m
 That is the off-path climbing image NEB (OCI-NEB) of [Goswami, Gunde, and Jónsson (2026)](https://doi.org/10.3389/fchem.2026.1807063).
 Each session takes one step of an [rgmin](https://github.com/OmniPotentRPC/rgmin) optimizer and reports.
 The optimizer is the fast inertial relaxation engine (FIRE) by default, or limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS).
-The host program owns the loop.
+The host program drives the loop.
 
 Docs: <https://rgsaddle.rgoswami.me/>
 
@@ -112,7 +112,7 @@ climbing image 4 at (0.0000, -0.0001, 0.0000), energy 1.000000
 The band and the minimum-mode search take one `rgmin` `Solver` step
 on a force this crate assembled. `BandSession::step` assembles the
 NEB force and reports. No run-to-completion contract exists; hosts
-own the loop and interleave their policy between steps. `run` is a
+drive the loop and interleave their policy between steps. `run` is a
 convenience loop over `step`.
 
 `Index1Session` is the index-1 search on a dense Hessian. The

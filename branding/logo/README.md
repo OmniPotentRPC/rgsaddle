@@ -9,12 +9,12 @@ interfaces use eindir.
 
 ## Concept
 
-- **Ridge** -- the NEB band sitting on the surface.
-- **Amber path** -- both downhill branches of the IRC, meeting
-  at the col.
-- **Gold disk** -- the first-order saddle / climbing image.
-- **Palette** -- indigo / violet (`#1E1B4B`, `#312E81`, `#4F46E5`)
-  + amber (`#FBBF24`, `#F59E0B`).
+| Element | Meaning |
+| --- | --- |
+| Ridge | The NEB band sitting on the surface. |
+| Amber path | Both downhill branches of the IRC, meeting at the col. |
+| Gold disk | The first-order saddle and climbing image. |
+| Palette | Indigo / violet (`#1E1B4B`, `#312E81`, `#4F46E5`) with amber (`#FBBF24`, `#F59E0B`). |
 
 The wordmark does not name eindir.
 

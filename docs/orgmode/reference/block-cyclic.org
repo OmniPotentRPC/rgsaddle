@@ -20,7 +20,7 @@ The log absolute determinant and the negative count add across those complements
 | Type | Role |
 |------+------|
 | =BlockInertia= | =log_abs_det= is the sum of \(\ln\lvert\lambda\rvert\) over eigenvalues outside the relative zero tolerance. =n_negative= counts eigenvalues below the negative side of that tolerance. A successful call has already refused every eigenvalue inside the tolerance, so both fields cover the spectrum that was kept |
-| =CyclicFactor= | Factor returned by =factor_cyclic=. It holds the open-chain inverses and the closing Schur inverse, or the dense inverse of the assembled matrix when no rotation factors. =CyclicFactor::solve= returns the solution of \(M x = b\). =CyclicFactor::solve_report= returns that solution together with a =SolveReport= |
+| =CyclicFactor= | Factor returned by =factor_cyclic=. It stores the open-chain inverses and the closing Schur inverse, or the dense inverse of the assembled matrix when no rotation factors. =CyclicFactor::solve= returns the solution of \(M x = b\). =CyclicFactor::solve_report= returns that solution together with a =SolveReport= |
 | =SolveReport= | =solution= is in the caller's bead order. =residual= is the Euclidean norm of =M x - b= after the optional correction. =corrections= is 1 when that correction ran and 0 otherwise |
 
 * Functions

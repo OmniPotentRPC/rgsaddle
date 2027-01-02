@@ -22,10 +22,11 @@ That rotation is the preferred one.
 
 A complement with an eigenvalue inside the relative zero tolerance fails that rotation.
 The failure does not, by itself, make the ring singular.
-The next rotation, starting one bead later, is tried, and so on around the ring.
+Each subsequent rotation, shifted one bead further, is tried around the ring.
 A rotation without such a complement is not yet a factor.
 Every rotation is checked against the whole ring before it counts, as the next section describes.
-The first rotation that passes stores the open-chain inverses and the inverse of the closing Schur complement.
+The first rotation that passes is the factor.
+It stores the open-chain inverses and the inverse of the closing Schur complement.
 
 The spring-squared term in each complement is applied as two scalings by =spring=.
 Forming =spring * spring= overflows for a large finite spring, and scaling twice keeps a well-conditioned complement finite.
@@ -65,7 +66,7 @@ A shift =tau= that has to lift a zero eigenvalue must be larger than this tolera
 The index on the error is the caller bead of the first complement that failed on the preferred rotation.
 When no complement failed there, it is the closing bead of the rotation that showed the singular ring.
 It is not an index into the assembled spectrum.
-A pivot inside the tolerance is not replaced by a finite value, because that substitution would change every later Schur complement.
+A pivot inside the tolerance is refused rather than replaced by a finite value: substituting one would change every later Schur complement.
 
 =logdet_cyclic_blocks= and =logdet_cyclic_strict= share this test.
 Both refuse the pivot.
@@ -98,6 +99,6 @@ One correction is applied when the residual exceeds =SOLVE_REFINE_TOLERANCE= tim
 A zero right-hand side is corrected when the residual is positive.
 The correction solves =M= against the residual vector and subtracts that step from the solution.
 The residual is then measured again.
-There is no second correction.
+At most one correction runs.
 =corrections= is 1 when the step ran and 0 otherwise.
 A right-hand side whose length is not =beads * n= is =SaddleError::Shape=.

@@ -138,7 +138,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_sella_saddle_set_small_system_atom_ceiling=. Purpose: ABI minor 25. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_sella_saddle_free=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_constraints_create=. Purpose: Create an empty Constraints chart on n_atoms. Parameters: the declaration. Units: the caller's.
-- =rgsaddle_constraints_fix_com=. Purpose: Fix the fragment COM on every axis. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_constraints_fix_com=. Purpose: Fix the fragment COM along all three Cartesian coordinates. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_constraints_fix_bond=. Purpose: Fix a bond between atoms `i` and `j`. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_constraints_residual_norm=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_constraints_project=. Purpose: Project `v` onto ker(J) at `x`. Parameters: the declaration. Units: the caller's.
@@ -157,7 +157,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_internal_pes_create_from_find=. Purpose: InternalPES from a vocn auto-find primitive set. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_place_perp_dummy=. Purpose: Dummy 1 Å off the i-j bond. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_internal_pes_n_int=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
-- =rgsaddle_internal_pes_internals=. Purpose: `out` holds n_int doubles. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_internal_pes_internals=. Purpose: `out` receives n_int doubles. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_internal_pes_position=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_internal_pes_kick=. Purpose: `dq` is n_int. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_internal_pes_set_hess_update=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
@@ -245,7 +245,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_landscape_free=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_band_set_refine=. Purpose: Per-step refine stepper, ABI minor 60. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_band_is_refining=. Purpose: 1 when the last first-order step used the refine stepper, else 0. Parameters: the declaration. Units: the caller's.
-- =rgsaddle_geodesic_config_default=. Purpose: Fill `out` with the default geodesic controls (step and gradient tolerances 1e-6, max_move 0.5, lower_ratio 0.95, upper_ratio 1.1, 40 sweeps, 40 iterations, memory 8, 10 bound samples, 32 images, seed 0). Parameters: the declaration. Units: the caller's.
+- =rgsaddle_geodesic_config_default=. Purpose: Fill `out` with the default geodesic controls (step and gradient tolerances 1e-6, max_move 0.5, lower_ratio 0.95, upper_ratio 1.1, 40 sweeps, 40 steps, memory 8, 10 bound samples, 32 images, seed 0). Parameters: the declaration. Units: the caller's.
 - =rgsaddle_geodesic_path=. Purpose: Relax an existing path to a shortest path with evenly spaced images. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_geodesic_morse=. Purpose: Morse pair geodesic between two geometries. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_dimer_rotational_force=. Purpose: Rotational force from the midpoint and image gradients, ABI minor 75. Parameters: the declaration. Units: the caller's.

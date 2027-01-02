@@ -1,7 +1,7 @@
 #+TITLE: Optimize a saddle with Sella's step
 #+OPTIONS: toc:nil num:nil
 
-Sella's order-1 step is a partitioned rational-function optimization inside a trust radius: uphill along the lowest mode, downhill along the rest. It is not a dimer translation. The Rust type is ~SellaSaddleSession~. The Python call matches Sella's optimizer loop.
+Sella's order-1 step applies partitioned rational-function optimization inside a trust radius: uphill along the lowest mode and downhill along the rest. The Rust type is ~SellaSaddleSession~. The Python call matches Sella's optimizer loop.
 
 #+begin_src python
 from rgsaddle.ase import Sella

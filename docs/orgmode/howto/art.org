@@ -18,20 +18,19 @@ The phase is stored on the session. =step= runs one phase and leaves the next on
 
 During =Lanczos= on the climb, negative curvature and =mode_overlap_tol= keep the search on the accepted index-1 direction. A rejected estimate first gets a direct curvature check along the carried mode. If that direction is no longer negative, ART restarts from the last accepted point with a halved translation cap, up to =index_one_recovery_attempts= times. After that, a finite non-negative rejected curvature finishes the event as =ArtStatus::LostCurvature=, and a negative one (the mode switched) or a non-finite one returns =SaddleError::ArtIndexOneLost=.
 
-=ArtStatus::Connected= requires a converged index-1 certificate, both quench energies below the saddle, one quenched image on the reactant, and the other image a different minimum. Either sign of the push-over may be the return: the mode at the saddle is not required to point back along the path that arrived. =ArtStatus::Reverted= is the other case of one basin, and it is not a completed exit. The structural distance is Euclidean for one atom. For several atoms it is the Kabsch RMSD, or the RMSD of the sorted pair distances when =permute_identical= is set, which is the identical-atom comparison used for the LJ clusters in the paper.
+=ArtStatus::Connected= requires a converged index-1 certificate, both quench energies below the saddle, one quenched image on the reactant, and the other image a different minimum. Either sign of the push-over may be the return: the mode at the saddle is not required to point back along the path that arrived. =ArtStatus::Reverted= covers the return-to-reactant single-basin outcome. The structural distance is Euclidean for one atom. For multi-atom systems it is the Kabsch RMSD, or the RMSD of the sorted pair distances when =permute_identical= is set, which is the identical-atom comparison used for the LJ clusters in the paper.
 
 =ArtConfig::mode= is the Lanczos block. Its =artn= shortcut and its =saddle_check= are cleared: those steps are the phases above. =MinModeConfig::with_artn= remains the shorter opt-in inside one minimum-mode iteration. The point stencil's =Preset::Art= is still the push followed by a minimum-mode climb.
 
 =ArtConfig::default= is the host unit configuration: one host length for
-the pushes and the published defaults of the nested blocks. It is not a
-Lennard-Jones preset. The named =ArtConfig::lj_art()= preset is only for
+the pushes and the published defaults of the nested blocks. The named =ArtConfig::lj_art()= preset is only for
 Lennard-Jones reduced units, where \(\epsilon = 1\) and
 \(\sigma = 1\). For a potential
 whose characteristic energy and length are not one in the host units, use
 =ArtConfig::for_units(energy_scale, length_scale)=. It scales lengths,
 forces, and curvatures separately. A FIRE or quick-min time step, including
 the climb's =MinModeConfig::time_step=, scales as length over the square root
-of energy, because the opening move is the force times the square of that
+of energy; the opening move is the force times the square of that
 step. The opening step of steepest descent, L-BFGS, nonlinear CG, DIIS and
 Barzilai-Borwein multiplies the force, so it scales as length squared over
 energy, and Adam's scales as a length. The angle stop =rotation_angle_tol=
@@ -45,8 +44,8 @@ error from =for_units=. =mode_overlap_tol= is a cosine, and
 =for_units= keeps their values. =ArtConfig::validate()=
 returns an invalid parameter error when the perpendicular relaxation force
 tolerance is looser than the mode force tolerance, and when the mode force
-tolerance is not finite and positive. It also holds =ArtConfig::mode= to the
-checks of =MinModeSession::new=, so a zero Krylov or rotation budget, a step
+tolerance is not finite and positive. It also applies the checks of
+=MinModeSession::new= to =ArtConfig::mode=, so a zero Krylov or rotation budget, a step
 or time step that is not finite and positive, or a stepper that tests the
 oracle value is an =ART mode:= error rather than a value adjusted during the
 search. Sessions and batches call it before consuming a configuration.

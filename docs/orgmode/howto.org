@@ -1,7 +1,7 @@
 #+title: How-to
 #+options: toc:nil num:nil
 
-* Run the CI gate locally
+* Run the local CI checks
 =howto/ci-gate= generates the committed workflow and plan, runs the pixi and EESSI legs, and writes the same report as GitHub Actions.
 
 * Step a band from C
@@ -15,7 +15,7 @@ Enable =capi=. The header is =rgsaddle.h=. ABI major 2. Every wire struct opens 
 
 =rgsaddle_band_set_positions= with the band the host read back (even wrapped into its cell) costs no evaluation; only moved rows retire the cached values. =rgsaddle_report_t.evaluations= counts the image evaluations of each step.
 
-There is no run-to-completion C entry point. Units are the caller's. Positions are unwrapped Cartesian, image-major, stride =3 * n_atoms=.
+No run-to-completion C entry point exists. Units are the caller's. Positions are unwrapped Cartesian, image-major, stride =3 * n_atoms=.
 
 * Use the headers from meson
 The top-level =meson.build= provides the headers as the dependency =rgsaddle-headers= (also =rgsaddle=), from a wrap or from an installed =rgsaddle-headers.pc=. It does not build the library. =howto/meson= has the wrap, the migration from a packagefiles overlay, and the run-time loading.
@@ -24,7 +24,7 @@ The top-level =meson.build= provides the headers as the dependency =rgsaddle-hea
 Enable meson's optional =fortran= feature (~-Dfortran=enabled~) to build the Fortran 2008 modules =rgsaddle= and =rgsaddle_descriptor=, =librgsaddle_fortran=, =rgsaddle-fortran.pc=, and the =rgsaddleFortran= CMake package over ABI 2.79. See @@rst::doc:`the Fortran how-to <howto/fortran>`@@ for the move-only handle lifecycle, column-major coordinate layout, thread-safe and re-entrant callbacks, and runnable band, min-mode, PAFI, OH-TST, and descriptor band programs.
 
 * Grow the band with AutoNEB
-=howto/autoneb= is the AutoNEB loop: insert where the resolution is worst, relax a local window, and climb. The tuning sits on =BandConfig::autoneb=. A uniform spring is rescaled inside the search. An energy-weighted spring is resolved again on each window. A host-supplied weighted list is refused, because an inserted image has no constant of its own.
+=howto/autoneb= is the AutoNEB loop: insert where the resolution is worst, relax a local window, and climb. The tuning sits on =BandConfig::autoneb=. A uniform spring is rescaled inside the search. An energy-weighted spring is resolved again on each window. A host-supplied weighted list is refused: an inserted image has no constant of its own.
 
 * Choose linear, IDPP, or TRICS initialization
 =howto/path-initialization= compares the generic =PathInitializer= choices,
@@ -33,8 +33,8 @@ shows how TRICS refines a linear or IDPP seed, and gives the C entry point.
 * Pick tangents, springs, projections
 | Kind             | Variants                                                             |
 |------------------+----------------------------------------------------------------------|
-| =TangentKind=    | =Simple= (Mills–Jónsson–Schenter), =Improved= (Henkelman–Jónsson) |
-| =SpringKind=     | =Uniform { k }=, energy-weighted, Onsager–Machlup                   |
+| =TangentKind=    | =Simple= (Mills-Jónsson-Schenter), =Improved= (Henkelman-Jónsson) |
+| =SpringKind=     | =Uniform { k }=, energy-weighted, Onsager-Machlup                   |
 | =ProjectionKind= | plain elastic band, =Neb=, =Dneb=                                    |
 
 Defaults: improved tangent, uniform spring =k = 5=, NEB projection, and
@@ -45,7 +45,7 @@ trigger factor is 0.
 =BandConfig::with_string(StringConfig::default())= opts out of springs and tangent projection for the simplified string method of E, Ren, and Vanden-Eijnden (2007), evolving interior images under the full potential force and reparametrizing to equal arc length on the not-a-knot cubic spline or the polyline; see @@rst::doc:`the band how-to <howto/band>`@@.
 
 * Interpolate a geodesic initial path
-=howto/geodesic= minimizes the redundant coordinate length of Zhu, Thompson, and Martinez, J. Chem. Phys. 150, 164103 (2019), doi:10.1063/1.5090303. The chart is caller supplied. =MorsePairChart= is their Eq. (7). The endpoints stay fixed and the images end evenly spaced. This is an initial path, not a band step: it does not evaluate a potential.
+=howto/geodesic= minimizes the redundant coordinate length of Zhu, Thompson, and Martinez, J. Chem. Phys. 150, 164103 (2019), doi:10.1063/1.5090303. The chart is caller supplied. =MorsePairChart= is their Eq. (7). The endpoints stay fixed and the images end evenly spaced. Geodesic interpolation builds an initial path without evaluating a potential.
 
 * Descriptor-space NEB
 Enable the optional =descriptor= feature for =DescriptorChart= and =DescriptorSpaceOptimizer=, backed by =rgdesc= and configured over the C ABI (minor 76) from single-source =rgconf= Cap'n Proto =RgDescConfig= bytes via =rgsaddle_descriptor_band_create_from_capnp=. See @@rst::doc:`the descriptor-space NEB how-to <howto/descriptor-band>`@@.
@@ -66,7 +66,7 @@ Enable the optional =descriptor= feature for =DescriptorChart= and =DescriptorSp
 =howto/ssneb= is the climbing-image band on that same chart. A frozen cell is the ordinary band. A free cell uses =E + V0 σ_ext : ε=.
 
 * NPT lattice parameter
-=howto/npt-lattice= is =npt_lattice=: Langevin dynamics with a Berendsen barostat that samples the zero-pressure lattice of a crystal. The report carries the mean lattice parameter and pressure with blocking standard errors, and =pressure_converged= is an indicative screen, not a proof of equilibrium. =NptConfig= is non-exhaustive and the seed expands through SplitMix64.
+=howto/npt-lattice= is =npt_lattice=: Langevin dynamics with a Berendsen barostat that samples the zero-pressure lattice of a crystal. The report carries the mean lattice parameter and pressure with blocking standard errors, and =pressure_converged= is an indicative screen rather than an equilibrium guarantee. =NptConfig= is non-exhaustive and the seed expands through SplitMix64.
 
 * Rates and free energies
 Fixed-energy tunneling paths and harmonic quantum rates from 0.8 live in [[https://rginstanton.rgoswami.me/guide.html][rginstanton]]. @@rst::doc:`Move a search from ASE or eOn <howto/migrate>`@@ maps the retired ~lineb~ APIs.
@@ -94,7 +94,7 @@ The guides that moved there from this documentation:
 * Minimum-mode instead of a band
 =MinModeSession= refreshes the lowest curvature mode (dimer rotation or Lanczos on finite-difference Hessian actions), inverts the force along it, and takes one solver step. Same host loop. =PointSurface= evals a single geometry.
 
-A host that climbs with its own optimizer keeps one session for the whole search: =set_position= (=rgsaddle_minmode_set_position=) with the gradient it already has, then =estimate_mode= (=rgsaddle_minmode_estimate=). The previous mode seeds the next rotation, so a mode that still holds costs one evaluation. The dimer's Polak-Ribiere force and direction survive that move; =set_mode= and =reset= clear them, and a failed callback leaves them unchanged. Lanczos through the C estimate advances one Hessian action and keeps the Krylov basis until =set_position=, =set_mode=, or =reset=. The basis grows to the free dimension. After k actions the mode also takes its component on the residual direction, from the Lanczos polynomials at an extrapolated lowest eigenvalue, at no extra surface call; the reported curvature is the Ritz value of the k vectors. =MinModeSession::estimate_mode= and =step= still finish their own stop, the residual test or the torque window, before a translation. A dimer estimate is the full rotation.
+A host that climbs with its own optimizer keeps one session for the whole search: =set_position= (=rgsaddle_minmode_set_position=) with the gradient it already has, then =estimate_mode= (=rgsaddle_minmode_estimate=). The previous mode seeds the next rotation, so a mode that still matches costs one evaluation. The dimer's Polak-Ribiere force and direction survive that move; =set_mode= and =reset= clear them, and a failed callback leaves them unchanged. Lanczos through the C estimate advances one Hessian action and keeps the Krylov basis until =set_position=, =set_mode=, or =reset=. The basis grows to the free dimension. After k actions the mode also takes its component on the residual direction, from the Lanczos polynomials at an extrapolated lowest eigenvalue, at no extra surface call; the reported curvature is the Ritz value of the k vectors. =MinModeSession::estimate_mode= and =step= still finish their own stop, the residual test or the torque window, before a translation. A dimer estimate is the full rotation.
 
 * Index-k minimum mode
 =indexk_step= and =IndexKSession= reflect the force in the k lowest modes and take one translator step. =k = 1= is the dimer or Lanczos step, bit for bit. The block solver is LOBPCG or block Lanczos. See =howto/indexk=. From C, ABI minor 37, the names are =rgsaddle_indexk_*= and =rgsaddle_reflect_force=.
@@ -125,7 +125,7 @@ match session.end() {
 
 =with_end_check= takes an =EndCheck= with the displacement =dr= and the most force calls =max_calls=, or =None= to stop at the force alone. =set_end_check= changes it on a live session. =SellaSaddleSession= has the same three.
 
-From C, =rgsaddle_index1_create= / =rgsaddle_index1_step= follow the same loop. The report's status is =RGSADDLE_STATUS_NO_SADDLE= at a minimum, so loop while it is =RGSADDLE_STATUS_RUNNING=. =rgsaddle_index1_end= writes the =rgsaddle_search_end_t=, and =rgsaddle_index1_set_end_check= sets the check, where 0 calls turn it off. The vector length is =3 * n_atoms=; a bead polymer passes =n_atoms * n_beads=. A host that owns the Hessian calls =rgsaddle_prfo_step=. =rgsaddle_nichols_step= is the i-PI shift on a spectrum (=nmode= may be smaller than =n= when external modes were dropped). =rgsaddle_hessian_bofill= or =rgsaddle_hessian_powell= updates the Hessian. The gradient on the wire is dE/dx.
+From C, =rgsaddle_index1_create= / =rgsaddle_index1_step= follow the same loop. The report's status is =RGSADDLE_STATUS_NO_SADDLE= at a minimum, so loop while it is =RGSADDLE_STATUS_RUNNING=. =rgsaddle_index1_end= writes the =rgsaddle_search_end_t=, and =rgsaddle_index1_set_end_check= sets the check, where 0 calls turn it off. The vector length is =3 * n_atoms=; a bead polymer passes =n_atoms * n_beads=. A host that supplies the Hessian calls =rgsaddle_prfo_step=. =rgsaddle_nichols_step= is the i-PI shift on a spectrum (=nmode= may be smaller than =n= when external modes were dropped). =rgsaddle_hessian_bofill= or =rgsaddle_hessian_powell= updates the Hessian. The gradient on the wire is dE/dx.
 
 * Find the eigenpairs in an interval with FEAST
 =feast_symmetric(a, b, interval)= returns the eigenpairs of =A x = lambda B x=
@@ -141,7 +141,7 @@ Otherwise the factor is a dense LU of the full shift. The published residual
 is the full pencil. Off-band entries are not dropped.
 The subspace starts at 16 columns and doubles while the interval fills it, so
 the caller does not size it.
-=FeastSpectrum= holds the values, the =B=-orthonormal vectors, the residual of
+=FeastSpectrum= stores the values, the =B=-orthonormal vectors, the residual of
 each pair rounded once, a Weyl radius, and an outward-rounded enclosure of each
 eigenvalue from =rgsafemath-core=.
 An iteration that ends at the loop limit still returns its pairs, with
@@ -155,7 +155,7 @@ A pivot enclosure that contains zero is refused.
 distance from =shift= to every eigenvalue.
 The bound is zero when only the enclosed elimination ran, which still certifies
 the signs.
-=pencil_window_limit= finds a half width that holds every negative eigenvalue
+=pencil_window_limit= finds a half width that encloses every negative eigenvalue
 and more than =n_remove= eigenvalues of =A=.
 
 * Drive an ASE band with NEBOptimizer

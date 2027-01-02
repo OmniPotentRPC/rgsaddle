@@ -29,9 +29,9 @@ The coefficient $\rho \in (0, 1]$ comes in closed form from the trace and
 Frobenius norm of $J(x)^\top J(x)$. The sample count is
 =rgdesc_core::oas_sample_count=: $\min(n_{\mathrm{active}}, N(N-1)/2 - F(F-1)/2)$
 in a free cell, where $F$ is the number of atoms whose three coordinates are
-frozen, and the active-row count when any axis is periodic. There is no
-hand-tuned damping constant when =DescriptorMetricConfig::damping= is left at
-its default =0.0=. At the clip $\rho = 1$ the divided ridge
+frozen, and the active-row count when any cell direction is periodic. Leaving
+=DescriptorMetricConfig::damping= at its default =0.0= needs no hand-tuned
+damping constant. At the clip $\rho = 1$ the divided ridge
 $\rho/(1-\rho)$ diverges, and the band takes that limit: the descriptor
 spring and the descriptor-tangent weight vanish, and the fold guard keeps
 the rigid-mode-free chord. Substituting
@@ -163,7 +163,7 @@ The counter must exceed =stability_count=.
 The climbing index must name an interior image.
 The band force must be strictly under the threshold.
 With the default 5, the counter first exceeds 5 on the seventh
-consecutive report that names the same index.
+consecutive report with the same index.
 The step that arms the climb still reports =OcinebPhase::Band=.
 The climb starts on the next step.
 
@@ -188,12 +188,12 @@ The tangent uses the metric inner product of the basis with one chord.
 That chord runs from the previous image to the next image.
 The product is then divided by the scale.
 The whitened climb excludes no mode.
-A frozen coordinate keeps the free Cartesian axes in the basis.
+A frozen coordinate keeps the free Cartesian directions in the basis.
 With no frozen coordinate, that basis removes translations.
-A cell with a periodic axis does not remove rotations.
-With no periodic axis and at least two atoms, it also removes the rigid
+A cell with a periodic lattice vector does not remove rotations.
+With no periodic lattice vector and at least two atoms, it also removes the rigid
 rotations about the centroid.
-A rotation that vanishes, as about the axis of a linear molecule, is
+A rotation that vanishes, as about the molecular line of a linear molecule, is
 dropped.
 
 Each climb step reads the force at the centre, before that step moves.
@@ -233,7 +233,7 @@ An unhelpful exit can still have negative curvature.
 A curvature that is not negative keeps the entry image either way.
 Every hand-back sets the counter to 0 and clears the stored index.
 It also replaces the threshold.
-The next report that names an index starts a new streak at 0.
+The next report with an index starts a new streak at 0.
 
 =positions= is the band array, with shape =[n_images, 3 * n_atoms]=.
 =energies= come from the last band step.
@@ -374,7 +374,7 @@ barrier.
 Its climbing image lies at 0.184 eV, where every eigenvalue is positive, and the
 dimer search climbs from there to the same saddle.
 With 15 images it does not meet the tolerance in 500 steps, and the search from
-its climbing image ends at a point that is not a saddle of index one.
+its climbing image ends at a point other than an index-one saddle.
 On HNC + H2 the descriptor band with 15 images ends at another saddle of index
 one, 0.343 eV higher.
 

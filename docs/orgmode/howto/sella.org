@@ -301,7 +301,7 @@ A bond network that wraps the cell leaves only translations free, and the check 
 ~CellInternalPes~ keeps the primitives you give it. A periodic chart's lattice follows the living cell, and a Niggli reduction retargets that chart's images onto the reduced basis.
 
 ~TopologyCheck~ compares the rank of the Wilson matrix with what the rigid quotient leaves, ~3N - 6~ (~3N - 5~ on a line, ~3N - 3~ on a wrapped network), and measures how far the internals are from invariant under rigid motion.
-~TopologyConfig::require_complete~, on by default, refuses a chart that falls short.
+~TopologyConfig::require_complete~, on by default, refuses an incomplete chart.
 A dummy atom adds its pins: at an exactly linear geometry the two right-angle pins are not both first-order handles, so CO2 has a pinned rank of 3 against 4 real degrees of freedom, and the check knows it.
 
 Two things are this crate's own.
@@ -334,5 +334,5 @@ A TS search in internals needs ~HessUpdate::TsBfgs~; a plain BFGS update cannot 
 Periodic slabs and surface reactions often hold deep substrate layers fixed while relaxing the top layers and adsorbate.
 Use ~SellaSaddleSession::on_auto_internal_frozen~ or ~SellaMinSession::on_auto_internal_frozen~ (and ~SellaSaddleSession::on_internal_frozen~ / ~SellaMinSession::on_internal_frozen~ for a hand-specified chart, or ~InternalTopology::from_geometry_frozen~, ~InternalPes::auto_frozen~, and ~InternalPes::with_frozen~ directly) with one boolean per real atom.
 Frozen-frozen bonds are skipped, fragment welding stops as soon as every mobile atom connects to at least one frozen atom, frozen real-atom columns are masked out of every Wilson Jacobian and back-transformation, and any remaining rank deficit in the active ~3 * n_mobile~ subspace is completed by greedy single-atom Cartesian ~Translation~ anchors.
-The stopping force gate reads only the mobile gradient entries so nonzero constraint forces on frozen atoms never stall convergence, and frozen coordinates remain bitwise unchanged on every step.
+The stopping force criterion reads only the mobile gradient entries so nonzero constraint forces on frozen atoms never stall convergence, and frozen coordinates remain bitwise unchanged on every step.
 From C (ABI minor 88), pass a ~const uint8_t *fixed~ mask (NULL or ~n_atoms~ bytes in ~{0, 1}~) to ~rgsaddle_sella_min_create_internal_frozen~, ~rgsaddle_sella_min_create_auto_internal_frozen~, ~rgsaddle_sella_saddle_create_internal_frozen~, or ~rgsaddle_sella_saddle_create_auto_internal_frozen~.

@@ -37,7 +37,7 @@ rows of the 109-atom embedded Mishin-Cu validation passed:
   the free cell away.
 
 Variable-cell potential energies are compared after mapping the climbing image
-to the dimer cell; enthalpies remain compared in each state’s own cell. The CSV
+to the dimer cell; enthalpies remain compared in each state's own cell. The CSV
 retains both values explicitly.
 
 The benchmark uses its existing embedded Mishin EAM implementation. It does not
@@ -52,7 +52,7 @@ external-stress-coupled strain force. `joint_hessian` takes the coordinate
 step, the stress step, and the stationarity tolerance on
 `JointHessianConfig`. `joint_vineyard_prefactor` takes
 `JointVineyardConfig`, which has the atomic mass and the mode tolerance.
-Mode counts are exact checks, not a tolerance: the minimum has no unstable
+Mode counts are exact integer checks: the minimum has no unstable
 mode, the saddle has exactly one, and the two zero-mode counts match.
 Both spectra use that same atomic mass for the atomic coordinates and the
 scaled strain coordinates.

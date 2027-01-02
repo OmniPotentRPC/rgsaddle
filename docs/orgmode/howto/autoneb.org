@@ -7,7 +7,7 @@ AutoNEB starts from the endpoints, inserts an image where the band is coarsest, 
 :cite:`goswamiEnhancedClimbingImage2026,chillEonSoftware2014,eon2901,kolsbjergAutomatedNudgedElastic2016`
 #+end_export
 
-On the double well, AutoNEB used more force calls than one fixed CI-NEB: 1.42 times as many, median 71 against 52, with a 95% BCa interval of 1.33 to 1.52 over 32 paired seeds. Prefer CI-NEB for that single barrier. Müller-Brown from B to C has mean ratio 0.46 (median 268 against 762, interval 0.35 to 0.79) over 31 paired seeds. The two-barrier path from A to B through the intermediate minimum has mean ratio 0.95, interval 0.81 to 1.23, medians 643 and 740, over 32 paired seeds. A pair with a censored side is dropped. Zoom-NEB (=BandConfig::zoom=, =ZoomConfig=) is an opt-in adaptive windowing refinement on =BandSession=, not a growth method.
+On the double well, AutoNEB used more force calls than one fixed CI-NEB: 1.42 times as many, median 71 against 52, with a 95% BCa interval of 1.33 to 1.52 over 32 paired seeds. Prefer CI-NEB for that single barrier. Müller-Brown from B to C has mean ratio 0.46 (median 268 against 762, interval 0.35 to 0.79) over 31 paired seeds. The two-barrier path from A to B through the intermediate minimum has mean ratio 0.95, interval 0.81 to 1.23, medians 643 and 740, over 32 paired seeds. A pair with a censored side is dropped. Zoom-NEB (=BandConfig::zoom=, =ZoomConfig=) provides opt-in adaptive windowing refinement on =BandSession=.
 
 * Minimal example
 ~BandConfig::autoneb~ carries the tuning. ~None~ is a fixed band. ~AutoNeb::new~ reads that tuning, or the defaults when it is ~None~.
@@ -49,22 +49,22 @@ Climbing uses ~BandConfig::climbing~: ~BandConfig::default()~ sets ~CiConfig::af
 * How it differs from ASE
 The inserted image is the minimum-image midpoint. The fill from two endpoints cuts one midpoint at a time, while ASE places ~n_simul~ images in one interpolate. The Müller-Brown comparison uses FIRE 1.0, ASE's original FIRE, with this crate's step cap of 2.5 times the starting step. Both codes then insert at index 2 and then at index 1.
 
-~AutoNebInterpolant::Linear~, the default, places that midpoint. ASE's AutoNEB defaults to ~interpolate_method='idpp'~ and interpolates the three images ~[left, copy, right]~ of the cut segment. ~AutoNebInterpolant::Idpp~ does the same for every new image, the fill included: the target pair distances are the mean of the two segment ends, as in Smidstrup, Pedersen, Stokbro, and Jonsson, J. Chem. Phys. 140, 214106 (2014), doi:10.1063/1.4878664. The relaxation is this crate's L-BFGS with ~IdppConfig~, not ASE's MDMin, and pair distances use the minimum image when ~BandConfig::cell~ is set. A zero row is an open axis, so a slab or a wire is accepted. Three nonzero rows must be linearly independent. An all-zero cell is refused. With two endpoints and one free image the fill is the interior row of ~idpp_path~ with three images (or ~idpp_path_fixed_image~ on a slab or a wire). A single atom has no pairs, so both interpolants place the same image.
+~AutoNebInterpolant::Linear~, the default, places that midpoint. ASE's AutoNEB defaults to ~interpolate_method='idpp'~ and interpolates the three images ~[left, copy, right]~ of the cut segment. ~AutoNebInterpolant::Idpp~ does the same for every new image, the fill included: the target pair distances are the mean of the two segment ends, as in Smidstrup, Pedersen, Stokbro, and Jonsson, J. Chem. Phys. 140, 214106 (2014), doi:10.1063/1.4878664. The relaxation is this crate's L-BFGS with ~IdppConfig~, rather than ASE's MDMin, and pair distances use the minimum image when ~BandConfig::cell~ is set. A zero row disables periodicity along that coordinate, so a slab or a wire is accepted. Three nonzero rows must be linearly independent. An all-zero cell is refused. With two endpoints and one free image the fill is the interior row of ~idpp_path~ with three images (or ~idpp_path_fixed_image~ on a slab or a wire). A single atom has no pairs, so both interpolants place the same image.
 
 ~AutoNebTuning::with_trics~ constructs a seven-image TRICS path on the cut
-segment and inserts its middle image.  It is an option of the tuning, not a
-variant of ~AutoNebInterpolant~, so ~interpolant~ must stay ~Linear~ while it
+segment and inserts its middle image.  It belongs on ~AutoNebTuning~ rather
+than ~AutoNebInterpolant~, so ~interpolant~ must stay ~Linear~ while it
 is set.  A local iterative-inversion failure or degenerate midpoint returns a
 solver error.  It requires unwrapped nonperiodic coordinates.  See
 =howto/path-initialization= for choosing the seed.
 
 * One session per unchanged window
-An unchanged window keeps its ~BandSession~, so the L-BFGS pairs survive the moment climbing is armed on those same images. A new index set starts with empty memory. The optional full band is a new session when it is not the same index set as the local window.
+An unchanged window keeps its ~BandSession~, so the L-BFGS pairs survive the moment climbing is armed on those same images. A new index set starts with empty memory. The optional full band opens a new session whenever its index set differs from the local window.
 
 * Force calls and threads
 ~AutoNebReport::surface_rows~ counts force calls. One row of ~BandSurface::eval~ is one call. Known endpoint energies are seeded into a new window, so those two images are not evaluated again. A window that stops on its step cap clears only the free images.
 
-~threads~ changes speed only for a surface whose rows do not depend on the batch they arrive in. There is no SIMD path. Above 1, one thread pool lasts for the whole search. Each evaluation is split into contiguous blocks, one per rank, and the block is stored at its image index after every rank has finished. The inserted image does not depend on which block finished first. A warm step evaluates the free images of the window, so that step is capped by ~n_simul~. A release timing runs AutoNEB to convergence with L-BFGS at the default step caps, on the double well and on Müller-Brown from B to C, with at least 1 ms of spin per row and the median of five interleaved repetitions. FIRE does not bring the ~n_simul~ 8 double well under the force tolerance inside the climb cap, so the timed runs use L-BFGS. The double well at ~n_simul~ 3 is 11 force calls and goes from 12.1 ms to 4.55 ms at 8 threads. At ~n_simul~ 8 it is 378 calls, with 46 batches of 8 free images, and goes from 416 ms to 56.7 ms (7.35 times, efficiency 0.92). Müller-Brown from B to C at ~n_simul~ 3 is 263 calls and goes from 291 ms to 108 ms. At ~n_simul~ 8 it is 1602 calls, with 199 batches of 8, and goes from 1765 ms to 231 ms (7.63 times, efficiency 0.95). A pool microbenchmark of 16 images is separate. Its spawn-and-join cost is 0.015 ms per call at 8 threads.
+~threads~ changes speed only for a surface whose rows do not depend on the batch they arrive in. No SIMD path exists. Above 1, one thread pool lasts for the whole search. Each evaluation is split into contiguous blocks, one per rank, and the block is stored at its image index after every rank has finished. The inserted image does not depend on which block finished first. A warm step evaluates the free images of the window, so that step is capped by ~n_simul~. A release timing runs AutoNEB to convergence with L-BFGS at the default step caps, on the double well and on Müller-Brown from B to C, with at least 1 ms of spin per row and the median of five interleaved repetitions. FIRE does not bring the ~n_simul~ 8 double well under the force tolerance inside the climb cap, so the timed runs use L-BFGS. The double well at ~n_simul~ 3 is 11 force calls and goes from 12.1 ms to 4.55 ms at 8 threads. At ~n_simul~ 8 it is 378 calls, with 46 batches of 8 free images, and goes from 416 ms to 56.7 ms (7.35 times, efficiency 0.92). Müller-Brown from B to C at ~n_simul~ 3 is 263 calls and goes from 291 ms to 108 ms. At ~n_simul~ 8 it is 1602 calls, with 199 batches of 8, and goes from 1765 ms to 231 ms (7.63 times, efficiency 0.95). A pool microbenchmark of 16 images is separate. Its spawn-and-join cost is 0.015 ms per call at 8 threads.
 
 One thread evaluates the batch in a single call. The surface then sees one block per call when ~threads~ is above 1. A host that tells a whole-band evaluation from an interior evaluation by the row count should leave ~threads~ at 1.
 
@@ -73,7 +73,7 @@ A uniform spring keeps a private per-segment list.
 A fill from two endpoints sets every segment to ~k * (n_simul + 1)~.
 Each later insertion replaces the cut segment with two segments of
 twice that constant.
-A start that already holds more than two images doubles on every
+A start that already has more than two images doubles on every
 fill insert.
 An energy-weighted spring is not written into that list.
 Each window receives the same energy-weighted kind, and the band
@@ -87,8 +87,7 @@ copies those two energies onto the window before the window is built.
 =EnergyReference= still chooses the higher or the lower of that pair.
 The highest image and each segment's higher image stay images of the
 window, its end images included.
-An insertion therefore gets constants from the new images, not a
-copy of the cut segment.
+An insertion therefore derives constants from the new images.
 The energy-weighted rule is that of Henkelman, Uberuaga and Jonsson,
 J. Chem. Phys. 113, 9901 (2000), doi:10.1063/1.1329672, with =E_ref=
 the higher-energy endpoint, max(E_0, E_n).
