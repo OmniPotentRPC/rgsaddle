@@ -51,8 +51,10 @@ pub enum TangentKind {
 /// # Errors
 ///
 /// [`SaddleError::Invalid`] when the weighted tangent, the forward segment
-/// and the backward segment all have a norm under `1e-10` Angstrom or are not
-/// finite, which is an image sitting on both neighbours.
+/// and the backward segment all have a norm of `1e-10` or less, or are not
+/// finite. The image then sits on both neighbours.
+/// [`crate::stencil::unit_tangent_scale_free`] is that improved rule with
+/// no absolute cutoff.
 ///
 /// The arithmetic lives on [`crate::stencil::unit_tangent`].
 ///

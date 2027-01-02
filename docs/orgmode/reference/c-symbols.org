@@ -89,11 +89,14 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_irc_step=. Purpose: On error the session retains the last accepted outer point and its curvature model. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_launch_shift=. Purpose: Suggest a Cartesian shift for both branches (ABI 2.85). Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_trace=. Purpose: Trace a branch on one fixed surface, visiting each accepted outer step. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_irc_set_hessian=. Purpose: Start the quasi-Newton model of every branch from a Cartesian Hessian at the saddle (ABI 2.89). Parameters: the declaration. Units: the caller's.
+- =rgsaddle_irc_trace_proposed=. Purpose: rgsaddle_irc_trace with a proposal before each inner trial of a sphere step (ABI 2.89). Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_position=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_set_direction=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_set_lengths=. Purpose: Set the kick and the adaptive Morokuma bounds. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_reset=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_free=. Purpose: Declared in include/rgsaddle.h. Parameters: the declaration. Units: the caller's.
+- =rgsaddle_halton_point=. Purpose: Write point `index` of the Halton sequence of eindir in the unit hypercube (ABI 2.89). Parameters: the declaration. Units: the caller's.
 - =rgsaddle_covalent_radius=. Purpose: Single bond covalent radius in angstrom for 1 <= z <= 96. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_match_endpoints=. Purpose: Compare four relaxed structures without surface calls. Parameters: the declaration. Units: the caller's.
 - =rgsaddle_irc_relax=. Purpose: Polish the 3 * n_atoms coordinates in place by capped L-BFGS. Parameters: the declaration. Units: the caller's.
@@ -331,6 +334,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_irc_kind_t=. Purpose: RGSADDLE_IRC_GS2 is the Gonzalez and Schlegel step: the energy minimum on the mass-weighted sphere of radius dx/2 about a pivot dx/2 down the gradient.
 - =rgsaddle_irc_dir_t=. Purpose: C enum typedef in include/rgsaddle.h.
 - =rgsaddle_irc_config_t=. Purpose: C struct typedef in include/rgsaddle.h.
+- =rgsaddle_irc_proposal_t=. Purpose: State before one inner trial of a sphere step (ABI 2.89).
 - =rgsaddle_irc_match_t=. Purpose: Labelled IRC endpoint comparison, ABI minor 82.
 - =rgsaddle_irc_relax_config_t=. Purpose: Controls for one Cartesian IRC endpoint, ABI 2.83.
 - =rgsaddle_topology_config_t=. Purpose: Configuration for automatic redundant internal coordinates, ABI minor 86.
@@ -370,6 +374,7 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =rgsaddle_hessian_fn=. Purpose: Callback typedef in include/rgsaddle.h.
 - =rgsaddle_hessian_at_fn=. Purpose: Geometry-aware Hessian action, ABI minor 69.
 - =rgsaddle_irc_sample_fn=. Purpose: One accepted IRC point (ABI 2.84).
+- =rgsaddle_irc_propose_fn=. Purpose: Callback typedef in include/rgsaddle.h.
 - =rgsaddle_stencil_eval_fn=. Purpose: Callback typedef in include/rgsaddle.h.
 - =rgsaddle_geodesic_chart_fn=. Purpose: Redundant coordinate chart for geodesic interpolation.
 - =rgsaddle_dimer_image_fn=. Purpose: Energy and gradient at one dimer image.
@@ -396,6 +401,10 @@ The narrative for a session is the C and C++ how-to, not this list.
 - =RGSADDLE_REQ_CLIMBING_IMAGE=. Purpose: Request flags bit 1, ABI minor 23.
 - =RGSADDLE_VERSION_INIT=. Purpose: Macro constant in include/rgsaddle.h.
 - =RGSADDLE_IRC_ADAPTIVE=. Purpose: IRC flags bit 0, ABI minor 74.
+- =RGSADDLE_IRC_PROPOSAL_INTERIOR=. Purpose: Flag of rgsaddle_irc_proposal_t: the trial may end inside the sphere.
+- =RGSADDLE_IRC_PROPOSE_KEEP=. Purpose: Keep the increment of the session.
+- =RGSADDLE_IRC_PROPOSE_MODEL=. Purpose: Solve the sphere problem on model_gradient and model_hessian.
+- =RGSADDLE_IRC_PROPOSE_STEP=. Purpose: Try the increment written to step.
 - =RGSADDLE_AUTONEB_CLIMB=. Purpose: AutoNEB flag bit 0, ABI minor 68.
 - =RGSADDLE_AUTONEB_IDPP=. Purpose: AutoNEB flag bit 1, ABI minor 68.
 - =RGSADDLE_AUTONEB_KEEP_TRANSLATION=. Purpose: AutoNEB flag bit 2, ABI minor 68.

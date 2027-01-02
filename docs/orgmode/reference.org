@@ -180,7 +180,7 @@ Every public module exported by =src/lib.rs=, with its public types, free functi
 | =spring= | Types: =EnergyEnds=, =EnergyReference=, =SpringForces=, =SpringKind=. Functions: =energy_weighted_constants=, =energy_weighted_constants_from=, =energy_weighted_constants_from_ends=, =onsager_machlup_displacements=. Constants: =OM_RECIP_EPS= |
 | =ssneb= | Types: =SolidImage=, =SolidNeb=. Functions: =joint_coordinate= |
 | =stats= | Types: =EquilibrationReport=, =Rng=. Functions: =autocorr_time=, =batch_blocks=, =block_mean=, =equilibrate= |
-| =stencil= | Types: =Action=, =ArtControl=, =BandBuilder=, =Chain=, =Climb=, =Controller=, =Coupling=, =CouplingForces=, =Delta=, =Euclidean=, =EvalPool=, =Fixed=, =FromBand=, =FromPoint=, =ImageId=, =Mesh=, =MeshEvent=, =Metric=, =Point=, =PointBuilder=, =Preset=, =Report=, =Role=, =Sides=, =Stencil=, =StencilReport=, =StencilStatus=, =StencilView=, =Surface=, =TangentRule=, =Triad=. Functions: =ascend=, =coupling_forces=, =coupling_forces_into=, =curvature_along=, =perp=, =perp_into=, =reflect=, =reflect_into=, =unit_tangent=, =unit_tangent_into=. Constants: =BAND_PRESET_SEAM=, =EVAL_BLOCK= |
+| =stencil= | Types: =Action=, =ArtControl=, =BandBuilder=, =Chain=, =Climb=, =Controller=, =Coupling=, =CouplingForces=, =Delta=, =Euclidean=, =EvalPool=, =Fixed=, =FromBand=, =FromPoint=, =ImageId=, =Mesh=, =MeshEvent=, =Metric=, =Point=, =PointBuilder=, =Preset=, =Report=, =Role=, =Sides=, =Stencil=, =StencilReport=, =StencilStatus=, =StencilView=, =Surface=, =TangentFallback=, =TangentRule=, =Triad=. Functions: =ascend=, =coupling_forces=, =coupling_forces_into=, =curvature_along=, =perp=, =perp_into=, =reflect=, =reflect_into=, =unit_tangent=, =unit_tangent_into=, =unit_tangent_scale_free=, =unit_tangent_scale_free_with=. Constants: =BAND_PRESET_SEAM=, =EVAL_BLOCK= |
 | =strain_rate= | Types: =CurvatureBound=, =ElasticDipole=, =Estimate=, =HopVariant=, =SaddleSeed=, =SearchReason=, =Strain=, =StrainResponse=, =TranslationalSplit=, =Trust=, =TrustPolicy=, =VineyardConfig=, =VineyardReport=. Functions: =activation_volume=, =angular_scale_rad_s=, =arrhenius=, =compliance_from_stiffness=, =cubic_rotations=, =dense_hessian=, =double_dot=, =elastic_dipole=, =from_voigt=, =mass_weight_atom_hessian=, =mass_weight_hessian=, =rotation_x=, =split_translational_modes=, =symmetrize=, =transform_tensor=, =vineyard_prefactor=, =vineyard_prefactor_dense=, =vineyard_prefactor_dense_matrices=, =vineyard_prefactor_from_spectra=, =vineyard_prefactor_lanczos=, =vineyard_prefactor_slq=, =vineyard_prefactor_weighted=, =voigt=. Constants: =BOLTZMANN_EV_PER_K=, =LINEAR_FOLD_EV=, =NEGATIVE_CURVATURE=, =VOIGT= |
 | =tangent= | Types: =TangentKind=, =SplineTangents=. Functions: =compute_tangent=, =spline_tangents=, =spline_resample= |
 | =topology= | Types: =AtomMap=, =DummyHost=, =InternalTopology=, =LinearBend=, =PlanarWatch=, =TopologyCheck=, =TopologyConfig=. Functions: =check_chart=, =check_chart_frozen=. Constants: =PAPER_SV_TOL= |
@@ -314,7 +314,15 @@ For config minors 5 through 62 this field is read as given, so 0 disables the an
 From minor 63, 0 keeps the Rust default unless flag bit 0, =RGSADDLE_MINMODE_EXPLICIT_ROTATION_ANGLE_TOL=, is set; then 0 disables it.
 The Rust default is five degrees. With an explicit 0 (legacy minors, or minor 63 with the explicit flag) the stop is off.
 Both fields are read only from a config whose version minor is 5 or newer.
-=RGSADDLE_ABI_MINOR= is 88.
+=RGSADDLE_ABI_MINOR= is 89.
+From minor 89, =rgsaddle_irc_set_hessian= starts the quasi-Newton model of
+each IRC branch from a Cartesian Hessian at the saddle.
+=rgsaddle_irc_trace_proposed= asks a host callback for each inner trial of a
+sphere step. The host keeps the step, supplies another quadratic model, or
+supplies an increment. The session holds that trial to its sphere and
+measures it. Acceptance and stopping use measured values only, and a trial
+whose energy rises gives way to the step of the session.
+From minor 89, =rgsaddle_halton_point= writes one point of the Halton sequence of =eindir-core= in the unit hypercube.
 From minor 86, =rgsaddle_topology_config_default= fills
 =rgsaddle_topology_config_t= with the published automatic topology defaults,
 and =rgsaddle_sella_min_create_auto_internal= and

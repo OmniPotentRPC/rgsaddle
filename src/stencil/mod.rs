@@ -21,7 +21,8 @@ pub use chain::{Chain, EVAL_BLOCK, EvalPool, Mesh, MeshEvent};
 pub use control::{Action, ArtControl, Controller, Fixed, Report, Role, StencilView};
 pub use surface::{FromBand, FromPoint, ImageId, Surface};
 pub use triad::{
-    Coupling, CouplingForces, Delta, Euclidean, Metric, Point, Sides, TangentRule, Triad, ascend,
-    coupling_forces, coupling_forces_into, curvature_along, perp, perp_into, reflect, reflect_into,
-    unit_tangent, unit_tangent_into,
+    Coupling, CouplingForces, Delta, Euclidean, Metric, Point, Sides, TangentFallback, TangentRule,
+    Triad, ascend, coupling_forces, coupling_forces_into, curvature_along, perp, perp_into,
+    reflect, reflect_into, unit_tangent, unit_tangent_into, unit_tangent_scale_free,
+    unit_tangent_scale_free_with,
 };
