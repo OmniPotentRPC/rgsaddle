@@ -586,19 +586,22 @@ pub unsafe fn validate_f64_dlpack_tensor(
 
     let dl_device_type = rgweave_ir::DlDeviceType::from_raw(tensor.device.device_type as i32)
         .unwrap_or(rgweave_ir::DlDeviceType::Cuda);
-    let view = rgweave_ir::DlTensorView::from_raw_parts(
-        tensor.data,
-        rgweave_ir::DlDevice {
-            device_type: dl_device_type,
-            device_id: tensor.device.device_id,
-        },
-        rgweave_ir::DlDataType::F64,
-        shape,
-        strides,
-        tensor.byte_offset,
-        None,
-        false,
-    );
+    // SAFETY: Caller upholds DLPack tensor pointer validity across this validation scope.
+    let view = unsafe {
+        rgweave_ir::DlTensorView::from_raw_parts(
+            tensor.data,
+            rgweave_ir::DlDevice {
+                device_type: dl_device_type,
+                device_id: tensor.device.device_id,
+            },
+            rgweave_ir::DlDataType::F64,
+            shape,
+            strides,
+            tensor.byte_offset,
+            None,
+            false,
+        )
+    };
     view.validate()
         .map_err(|e| SaddleError::Shape(format!("DLPack tensor view invalid: {e}")))?;
     let total = view
@@ -609,7 +612,7 @@ pub unsafe fn validate_f64_dlpack_tensor(
             "DLPack tensor has {total} elements, expected {expected_len}"
         )));
     }
-    if !matches!(view.layout, rgweave_ir::LayoutKind::Contiguous) {
+    if !matches!(view.layout(), rgweave_ir::LayoutKind::Contiguous) {
         return Err(SaddleError::Shape(
             "DLPack tensor must be C-contiguous".into(),
         ));

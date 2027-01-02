@@ -196,6 +196,3 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [lints.clippy]
 disallowed_methods = "allow"
-
-[patch.crates-io]
-rgsafemath-core = { git = "https://github.com/OmniPotentRPC/rgsafemath", tag = "v0.29.0" }
