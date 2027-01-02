@@ -52,6 +52,18 @@ and parameters throughout the call so the next sphere step can reuse
 the force. Calling ~step~ separately allows the surface to change
 between steps.
 
+* Propose trials from a host model
+
+~IrcSession::set_hessian~ starts the model of each branch from a Cartesian
+Hessian at the saddle.
+~IrcSession::trace_with~ asks an ~IrcProposer~ before each inner trial of a
+sphere step. The proposer reads an ~IrcTrial~ and answers with an
+~IrcProposal~: keep the step, solve the sphere problem on another quadratic
+model, or try a given increment.
+The session holds every proposal to its sphere and measures it on the
+surface. Acceptance and stopping use measured values only. A proposal whose
+measured energy rises gives way to the step of the session.
+
 * Runnable example: forward and reverse IRC branches
 
 #+begin_src rust

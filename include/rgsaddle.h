@@ -37,7 +37,7 @@ extern "C" {
 #endif
 
 #define RGSADDLE_ABI_MAJOR 2u
-#define RGSADDLE_ABI_MINOR 88u
+#define RGSADDLE_ABI_MINOR 89u
 
 /**
  * Band config flags bit 0. When set, each evaluation calls the surface
@@ -1414,6 +1414,58 @@ rgsaddle_status_t rgsaddle_irc_trace(
     RgsaddleIrc *session, rgsaddle_surface_fn surface, void *user,
     int64_t max_steps, rgsaddle_irc_sample_fn visit, void *visit_user);
 
+/** Start the quasi-Newton model of every branch from a Cartesian Hessian
+ * at the saddle (ABI 2.89). hessian holds 3*n_atoms rows of 3*n_atoms
+ * values. Later steps update it by the Bofill rule. set_direction and
+ * reset return to this Hessian. */
+rgsaddle_status_t rgsaddle_irc_set_hessian(RgsaddleIrc *session, const double *hessian);
+
+/** Flag of rgsaddle_irc_proposal_t: the trial may end inside the sphere. */
+#define RGSADDLE_IRC_PROPOSAL_INTERIOR (1ull << 0)
+/** Keep the increment of the session. */
+#define RGSADDLE_IRC_PROPOSE_KEEP 0
+/** Solve the sphere problem on model_gradient and model_hessian. */
+#define RGSADDLE_IRC_PROPOSE_MODEL 1
+/** Try the increment written to step. */
+#define RGSADDLE_IRC_PROPOSE_STEP 2
+
+/** State before one inner trial of a sphere step (ABI 2.89). Vectors hold
+ * 3*n_atoms values and live for the callback only. position, gradient,
+ * offset and step are Cartesian. model_gradient and the 3*n_atoms square
+ * model_hessian are mass-weighted and anchored at position. On entry they
+ * hold the model of the session and step holds its increment. */
+typedef struct {
+  rgsaddle_version_t version;
+  uint64_t flags;
+  int64_t n_atoms;
+  int64_t inner;  /**< Index of the trial in the outer step, from 0. */
+  double energy;  /**< Measured energy at position. */
+  double radius;  /**< Mass-weighted sphere radius. */
+  const double *position;
+  const double *gradient;
+  const double *offset; /**< position less the sphere centre. */
+  const double *sqrt_masses;
+  double *step;
+  double *model_gradient;
+  double *model_hessian;
+  int32_t choice;   /**< One of RGSADDLE_IRC_PROPOSE_*, KEEP on entry. */
+  int32_t reserved; /**< Zero. */
+} rgsaddle_irc_proposal_t;
+
+typedef rgsaddle_status_t (*rgsaddle_irc_propose_fn)(void *user,
+                                                     rgsaddle_irc_proposal_t *proposal);
+
+/** rgsaddle_irc_trace with a proposal before each inner trial of a sphere
+ * step (ABI 2.89). The session holds every proposal to its sphere and
+ * measures it on surface. Acceptance and stopping read measured values
+ * only. A proposal that is not finite is dropped, and one whose measured
+ * energy rises gives way to the increment of the session. A NULL propose
+ * is rgsaddle_irc_trace. RGSADDLE_IRC_MOROKUMA makes no proposal call. */
+rgsaddle_status_t rgsaddle_irc_trace_proposed(
+    RgsaddleIrc *session, rgsaddle_surface_fn surface, void *user,
+    int64_t max_steps, rgsaddle_irc_sample_fn visit, void *visit_user,
+    rgsaddle_irc_propose_fn propose, void *propose_user);
+
 rgsaddle_status_t rgsaddle_irc_position(const RgsaddleIrc *session, double *out);
 rgsaddle_status_t rgsaddle_irc_set_direction(RgsaddleIrc *session, int32_t direction);
 /**
@@ -1426,6 +1478,11 @@ rgsaddle_status_t rgsaddle_irc_set_lengths(RgsaddleIrc *session, double kick,
                                            int32_t adaptive);
 rgsaddle_status_t rgsaddle_irc_reset(RgsaddleIrc *session);
 void rgsaddle_irc_free(RgsaddleIrc *session);
+
+/** Write point `index` of the Halton sequence of eindir in the unit
+ * hypercube (ABI 2.89). Axis k uses the k-th prime as its base. `out`
+ * holds `dim` doubles. A nonpositive `dim` returns RGSADDLE_SHAPE. */
+rgsaddle_status_t rgsaddle_halton_point(uint64_t index, int64_t dim, double *out);
 
 /** Single bond covalent radius in angstrom for 1 <= z <= 96. */
 rgsaddle_status_t rgsaddle_covalent_radius(int32_t z, double *out);

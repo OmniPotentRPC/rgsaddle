@@ -30,7 +30,9 @@
 
 pub mod endpoints;
 mod launch;
+mod proposal;
 pub use launch::launch_shift;
+pub use proposal::{IrcProposal, IrcProposer, IrcTrial};
 
 use ndarray::{Array1, Array2, ArrayView1};
 use rgmin::vecops::{axpy, dot, nrm2, nrminf};
@@ -273,6 +275,10 @@ pub struct IrcSession {
     d1: Array1<f64>,
     mode: Array1<f64>,
     hess: BfgsModel,
+    /// Supplied saddle Hessian in the session metric.
+    seed: Option<Array2<f64>>,
+    /// The model grown from `seed`, in place of `hess`.
+    dense: Option<Array2<f64>>,
     /// Pairs that `hess` kept since its last reset.
     hess_pairs: usize,
     /// The requested sphere radius. A rejected trial halves
@@ -412,6 +418,8 @@ impl IrcSession {
             d1: Array1::zeros(dimension),
             mode,
             hess: BfgsModel::identity(dimension),
+            seed: None,
+            dense: None,
             hess_pairs: 0,
             kick,
             max_step,
@@ -428,6 +436,7 @@ impl IrcSession {
     }
 
     fn seed_ts_mode(&mut self) -> Result<(), SaddleError> {
+        self.dense.clone_from(&self.seed);
         let weighted = self.metric.multiply_sqrt(self.mode.view())?;
         self.hess.seed_mode(&weighted, -1.0);
         Ok(())
@@ -649,6 +658,9 @@ impl IrcSession {
     /// without the `faer` feature keeps rgmin's Jacobi at every size, so a
     /// large session runs slowly there instead of panicking.
     fn model_spectrum(&self) -> Result<ModelSpectrum, SaddleError> {
+        if let Some(b) = &self.dense {
+            return proposal::supplied_spectrum(b, self.hess_pairs);
+        }
         let b = self.hess.hessian();
         let (evals, evecs) = if cfg!(feature = "faer") && b.nrows() > DENSE_JACOBI_LIMIT {
             faer_eigh(b)?
@@ -679,6 +691,12 @@ impl IrcSession {
         if !s.iter().all(|v| v.is_finite()) || !y.iter().all(|v| v.is_finite()) {
             return;
         }
+        if let Some(b) = &mut self.dense {
+            if crate::nichols::bofill_update(b, s.view(), y.view()).is_ok() {
+                self.hess_pairs += 1;
+            }
+            return;
+        }
         if dot(y.view(), s.view()) > BFGS_CURVATURE {
             self.hess_pairs += 1;
         }
@@ -696,13 +714,7 @@ impl IrcSession {
         g: &Array1<f64>,
         spectrum: &ModelSpectrum,
     ) -> Result<Array1<f64>, SaddleError> {
-        let inside = if spectrum.posdef && self.arc > 8.0 * self.config.dx {
-            Inside::Keep
-        } else if self.config.kind == IrcKind::Gs2 {
-            Inside::Chord
-        } else {
-            Inside::Radial
-        };
+        let inside = self.inside_rule(spectrum);
         sphere_increment(&self.trust(), &self.metric, spectrum, g, inside)
     }
 
@@ -761,6 +773,15 @@ impl IrcSession {
         surface: &S,
         accepted: &mut Option<(f64, Array1<f64>)>,
     ) -> Result<IrcReport, SaddleError> {
+        self.advance_with(surface, accepted, None)
+    }
+
+    fn advance_with<S: PointSurface>(
+        &mut self,
+        surface: &S,
+        accepted: &mut Option<(f64, Array1<f64>)>,
+        proposer: Option<&mut dyn IrcProposer>,
+    ) -> Result<IrcReport, SaddleError> {
         if !self.x.iter().all(|v| v.is_finite()) {
             return Err(SaddleError::NonFinite("irc position"));
         }
@@ -780,10 +801,12 @@ impl IrcSession {
         // Morokuma and rejected sphere trials leave the model untouched.
         // Save the dense matrix only at the first accepted secant update.
         let mut model = None;
+        let dense = self.dense.clone();
+        let pairs = self.hess_pairs;
         let result = if self.config.kind == IrcKind::Morokuma {
             self.step_morokuma(surface)
         } else {
-            self.step_sphere(surface, &start, &mut model, accepted)
+            self.step_sphere(surface, &start, &mut model, accepted, proposer)
         };
         if result.is_err() {
             self.x = start;
@@ -793,6 +816,10 @@ impl IrcSession {
             self.config.dx = dx;
             if let Some((hess, pairs)) = model {
                 self.hess = hess;
+                self.hess_pairs = pairs;
+            }
+            if dense.is_some() {
+                self.dense = dense;
                 self.hess_pairs = pairs;
             }
         }
@@ -805,6 +832,7 @@ impl IrcSession {
         x_from: &Array1<f64>,
         model: &mut Option<(BfgsModel, usize)>,
         accepted: &mut Option<(f64, Array1<f64>)>,
+        mut proposer: Option<&mut dyn IrcProposer>,
     ) -> Result<IrcReport, SaddleError> {
         let kicked = self.first;
         let radius = self.config.dx;
@@ -836,11 +864,11 @@ impl IrcSession {
         for _ in 0..self.config.max_inner {
             inner_steps += 1;
             let spectrum = self.model_spectrum()?;
-            let s = self.restricted_increment(&g, &spectrum)?;
+            let mut s = self.restricted_increment(&g, &spectrum)?;
             if !s.iter().all(|v| v.is_finite()) {
                 return Err(SaddleError::NonFinite("irc step"));
             }
-            let interior = spectrum.posdef
+            let mut interior = spectrum.posdef
                 && self.arc > 8.0 * self.config.dx
                 && self.trust().cons(&s) + 1e-8 < self.radius();
             if inner_steps == 1
@@ -883,10 +911,41 @@ impl IrcSession {
             }
             // A rejected displacement must leave the accepted coordinates
             // bitwise intact. Subtracting the step can round differently.
-            let mut trial = self.x.clone();
-            axpy(1.0, s.view(), &mut trial);
-            let ev = surface.eval(trial.view())?;
-            require_finite(ev.0, &ev.1, self.metric.len())?;
+            let proposed = match proposer.as_deref_mut() {
+                Some(proposer) => self.proposed_increment(
+                    proposer,
+                    energy,
+                    &g,
+                    &s,
+                    inner_steps - 1,
+                    self.inside_rule(&spectrum),
+                )?,
+                None => None,
+            };
+            let mut measured = None;
+            if let Some(candidate) = proposed {
+                let mut trial = self.x.clone();
+                axpy(1.0, candidate.view(), &mut trial);
+                let ev = surface.eval(trial.view())?;
+                require_finite(ev.0, &ev.1, self.metric.len())?;
+                if ev.0 <= energy + 1.0e-8 {
+                    interior = spectrum.posdef
+                        && self.arc > 8.0 * self.config.dx
+                        && self.trust().cons(&candidate) + 1e-8 < self.radius();
+                    s = candidate;
+                    measured = Some((trial, ev));
+                }
+            }
+            let (trial, ev) = match measured {
+                Some(pair) => pair,
+                None => {
+                    let mut trial = self.x.clone();
+                    axpy(1.0, s.view(), &mut trial);
+                    let ev = surface.eval(trial.view())?;
+                    require_finite(ev.0, &ev.1, self.metric.len())?;
+                    (trial, ev)
+                }
+            };
             if ev.0 > energy + 1.0e-8 {
                 self.config.dx = (self.config.dx * 0.5).max(1.0e-4);
                 rejected = true;

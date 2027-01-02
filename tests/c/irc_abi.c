@@ -23,6 +23,28 @@ static rgsaddle_status_t surface(void *user, rgsaddle_surface_request_t *req) {
   return 0;
 }
 
+static rgsaddle_status_t visit(void *user, int64_t n, const double *x,
+                               double e, const rgsaddle_report_t *r) {
+  (void)n;
+  (void)x;
+  (void)e;
+  *(int32_t *)user = r->status;
+  return RGSADDLE_OK;
+}
+
+static rgsaddle_status_t propose(void *user, rgsaddle_irc_proposal_t *p) {
+  int *calls = (int *)user;
+  if (p->version.major != RGSADDLE_ABI_MAJOR || p->n_atoms != 1 ||
+      p->choice != RGSADDLE_IRC_PROPOSE_KEEP) {
+    return RGSADDLE_SURFACE_FAILED;
+  }
+  double x = p->position[0];
+  p->model_hessian[0] = 12.0 * x * x - 4.0;
+  p->choice = RGSADDLE_IRC_PROPOSE_MODEL;
+  *calls += 1;
+  return RGSADDLE_OK;
+}
+
 int main(void) {
   const long n_atoms = 1;
   double saddle[3] = {0.0, 0.0, 0.0};
@@ -92,6 +114,26 @@ int main(void) {
     rgsaddle_irc_free(irc);
   }
 
+  {
+    double h[9] = {-4.0, 0, 0, 0, 1.0, 0, 0, 0, 1.0};
+    int calls = 0;
+    int32_t status = -1;
+    cfg.kind = RGSADDLE_IRC_SELLA_SPHERE;
+    RgsaddleIrc *irc = rgsaddle_irc_create(&cfg, n_atoms, saddle, masses, mode);
+    if (!irc || rgsaddle_irc_set_hessian(irc, h) != RGSADDLE_OK ||
+        rgsaddle_irc_set_hessian(irc, NULL) != RGSADDLE_INVALID_PARAMETER) {
+      fprintf(stderr, "set_hessian failed\n");
+      return 1;
+    }
+    if (rgsaddle_irc_trace_proposed(irc, surface, NULL, 200, visit, &status,
+                                    propose, &calls) != RGSADDLE_OK ||
+        status != RGSADDLE_STATUS_CONVERGED || calls == 0) {
+      fprintf(stderr, "trace_proposed failed\n");
+      return 1;
+    }
+    rgsaddle_irc_free(irc);
+  }
+
   cfg.kind = RGSADDLE_IRC_MOROKUMA;
   cfg.direction = RGSADDLE_IRC_FORWARD;
   RgsaddleIrc *mor = rgsaddle_irc_create_from_surface(
@@ -114,6 +156,16 @@ int main(void) {
     return 1;
   }
   rgsaddle_irc_free(mor);
+  {
+    double u[2];
+    if (rgsaddle_halton_point(3, 2, u) != RGSADDLE_OK || u[0] != 0.75 ||
+        fabs(u[1] - 1.0 / 9.0) > 1e-15 ||
+        rgsaddle_halton_point(3, 0, u) != RGSADDLE_SHAPE ||
+        rgsaddle_halton_point(3, 2, NULL) != RGSADDLE_INVALID_PARAMETER) {
+      fprintf(stderr, "halton_point failed\n");
+      return 1;
+    }
+  }
   rgsaddle_irc_free(NULL);
   printf("RGSADDLE_IRC_ABI_OK xf=%g xr=%g xm=%g\n", xf[0], xr[0], xm[0]);
   return 0;
