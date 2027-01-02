@@ -122,7 +122,7 @@ The stored Euclidean radius stays where ~delta * n_free~ put it.
 The first finite-difference diagonalization may accept a negative root past the uphill mode once its residual is under ~gamma~ and its curvature is below one.
 A later diagonalization keeps the relative residual.
 A free block larger than 128 is diagonalized with faer's self-adjoint eigensolver.
-A block of 128 or fewer stays on cyclic Jacobi.
+A block of 128 or fewer takes a Householder reduction and an implicit QL iteration, with the same digits on every processor.
 
 ~update_h_ms~ applies a simultaneous multi-secant Hessian update. ~update_hessian_cols~ applies individual updates in column order. ~HessUpdate::TsBfgs~ supports an indefinite Hessian. The retained Sella trajectories are checked by ~tests/sella_gold.rs~.
 
@@ -171,6 +171,9 @@ That study is Goswami, Masterov, Kamath, Peña-Torres and Jónsson.
 Its paper is J. Chem. Theory Comput. 21, 7935 (2025), digital object identifier (DOI) 10.1021/acs.jctc.5c00866.
 This session takes the partitioned rational function optimization (P-RFO) step of Baker.
 That paper is J. Comput. Chem. 7, 385 (1986), doi:10.1002/jcc.540070402.
+The step differs from the one of Sella in two ways.
+Along the modes that it does not climb, it takes the size of each curvature, so a second negative one does not draw the step up to the trust radius.
+From step to step it keeps climbing the same modes while their curvatures are negative, where Sella always climbs the lowest.
 Hermes, Sargsyan, Najm and Zádor describe Sella's iterative diagonalization and its ~symm=2~ products.
 Their paper is J. Chem. Theory Comput. 18, 6974 (2022), doi:10.1021/acs.jctc.2c00395.
 
@@ -270,9 +273,18 @@ let mut session = SellaSaddleSession::on_auto_internal(
     config, x, masses, &elements, None, &topology,
 )?;
 session.set_update(HessUpdate::TsBfgs);
-while !session.step(&surface)?.at_saddle {}
+for _ in 0..500 {
+    session.step(&surface)?;
+    if session.end().has_ended() {
+        break;
+    }
+}
+println!("{:?}", session.end());
 println!("rebuilt {} times", session.topology_restarts());
 #+end_src
+
+~end~ is ~SearchEnd::Saddle~ at a saddle and ~SearchEnd::NoSaddle~ at a minimum, where ~at_saddle~ stays false and no further step moves the atoms.
+It is still ~SearchEnd::Searching~ when the 500 steps were not enough.
 
 ~InternalTopology::from_geometry~ does the construction alone and returns the ~Constraints~, the real and dummy atom map, the dummy pins and a ~TopologyCheck~.
 It follows section 2.1 of Hermes, Sargsyan, Najm and Zador, J. Chem. Theory Comput. 18, 6974 (2022), doi:10.1021/acs.jctc.2c00395, and the Sella 2.6.0 source:

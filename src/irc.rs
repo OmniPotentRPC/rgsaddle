@@ -42,7 +42,7 @@ use crate::mass_metric::MassMetric;
 
 use std::cell::RefCell;
 
-use crate::eigensolve::{DENSE_JACOBI_LIMIT, faer_eigh};
+use crate::eigensolve::{SAME_DIGITS_LIMIT, faer_eigh};
 use crate::error::SaddleError;
 use crate::kappa::Complement;
 use crate::minmode::PointSurface;
@@ -309,7 +309,7 @@ impl IrcSession {
     /// [`SaddleError::Shape`] when `saddle` is empty or not a multiple of 3, or when
     /// `masses` (`N`) or `mode` (`3N`) do not match it.
     /// [`SaddleError::NonFinite`] when a mass is not finite, and
-    /// [`SaddleError::Invalid`] when a mass is not positive.
+    /// [`SaddleError::Invalid`] when a mass is not positive or `mode` has no length.
     pub fn new(
         config: IrcConfig,
         saddle: Array1<f64>,
@@ -343,7 +343,8 @@ impl IrcSession {
     ///
     /// # Errors
     ///
-    /// [`SaddleError::Shape`] when `saddle` is empty or `mode` differs in length.
+    /// [`SaddleError::Shape`] when `saddle` is empty or `mode` differs in length, and
+    /// [`SaddleError::Invalid`] when `mode` has no length.
     pub fn new_euclidean(
         config: IrcConfig,
         saddle: Array1<f64>,
@@ -390,6 +391,9 @@ impl IrcSession {
             return Err(SaddleError::Shape(
                 "coordinate weights and mode must match the saddle".into(),
             ));
+        }
+        if nrm2(metric.multiply_sqrt(mode.view())?.view()) <= 1e-16 {
+            return Err(SaddleError::Invalid("irc mode has no length".into()));
         }
         let sqrtm = metric.sqrt_vector();
         let kick = if config.kick > 0.0 {
@@ -537,9 +541,6 @@ impl IrcSession {
     fn kick_vector(&self, direction: IrcDirection) -> Result<Array1<f64>, SaddleError> {
         let mw = self.metric.multiply_sqrt(self.mode.view())?;
         let n = nrm2(mw.view());
-        if n <= 1e-16 {
-            return Ok(Array1::zeros(self.mode.len()));
-        }
         let scaled = mw.mapv(|component| self.kick * (component / n));
         let mut v0ts = self.metric.divide_sqrt(scaled.view())?;
         // Sella: first nonzero of v0ts is positive, then reverse is -v0ts.
@@ -652,7 +653,7 @@ impl IrcSession {
     }
 
     /// One eigendecomposition of the mass-weighted quasi-Newton model,
-    /// shared by every test of an inner trial. Above `DENSE_JACOBI_LIMIT`
+    /// shared by every test of an inner trial. Above `SAME_DIGITS_LIMIT`
     /// it is faer's, as for [`crate::eigensolve::exact_eigh`], since
     /// cyclic Jacobi there costs far more than a surface call. A build
     /// without the `faer` feature keeps rgmin's Jacobi at every size, so a
@@ -662,7 +663,7 @@ impl IrcSession {
             return proposal::supplied_spectrum(b, self.hess_pairs);
         }
         let b = self.hess.hessian();
-        let (evals, evecs) = if cfg!(feature = "faer") && b.nrows() > DENSE_JACOBI_LIMIT {
+        let (evals, evecs) = if cfg!(feature = "faer") && b.nrows() > SAME_DIGITS_LIMIT {
             faer_eigh(b)?
         } else {
             self.hess.eigh()
@@ -1192,7 +1193,10 @@ fn require_finite(energy: f64, g: &Array1<f64>, n: usize) -> Result<(), SaddleEr
             "irc gradient length differs from the masses".into(),
         ));
     }
-    if !energy.is_finite() || !g.iter().all(|v| v.is_finite()) {
+    if !energy.is_finite() {
+        return Err(SaddleError::NonFinite("irc energy"));
+    }
+    if !g.iter().all(|v| v.is_finite()) {
         return Err(SaddleError::NonFinite("irc gradient"));
     }
     Ok(())
@@ -1684,6 +1688,18 @@ mod tests {
     }
 
     #[test]
+    fn a_mode_without_length_is_refused() {
+        let built = IrcSession::new(
+            IrcConfig::default(),
+            Array1::zeros(3),
+            Array1::ones(1),
+            Array1::zeros(3),
+            IrcDirection::Reverse,
+        );
+        assert!(matches!(built, Err(SaddleError::Invalid(_))));
+    }
+
+    #[test]
     fn default_kind_is_the_sella_sphere() {
         assert_eq!(IrcConfig::default().kind, IrcKind::SellaSphere);
     }
@@ -2165,7 +2181,7 @@ mod tests {
 
     #[test]
     fn model_spectrum_above_the_jacobi_limit_matches_rgmin() {
-        let n = DENSE_JACOBI_LIMIT + 22;
+        let n = SAME_DIGITS_LIMIT + 22;
         let mut mode = Array1::zeros(n);
         mode[0] = 1.0;
         let mut irc = IrcSession::new_euclidean(

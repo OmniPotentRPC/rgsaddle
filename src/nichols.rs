@@ -26,10 +26,15 @@
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
+pub use rgmin::RigidMode;
+
+use crate::climbed_mode::ClimbedMode;
+use crate::edge::Metered;
 use crate::eigensolve::faer_eigh;
 use crate::error::SaddleError;
 use crate::linalg::finite_difference_hessian;
 use crate::minmode::{FiniteDifference, PointSurface};
+use crate::search_end::{EndCheck, Ground, Motions, Place, Rigid, SearchEnd, settle_end};
 use crate::sparse_hessian::{SparseHessianOpts, SparsityPattern, prefactor_hessian};
 
 /// Which stationary point the Nichols shift is aimed at.
@@ -77,6 +82,24 @@ pub struct Index1Config {
     /// `None` keeps the dense central-difference seed. A pattern is
     /// used only when no Hessian was supplied. The width is `fd_dr`.
     pub sparse_pattern: Option<SparsityPattern>,
+    /// Motions of the whole system that an index-1 step does not climb.
+    ///
+    /// A turn of a free cluster has a curvature with the size of the force
+    /// and can be the lowest mode. A search that climbs it ends at a minimum
+    /// or not at all. `None` reads those motions from the forces: the turns
+    /// and shifts when the forces have no part along them, else the shifts
+    /// when they have none along those, else no motion. Set a mode when the
+    /// forces are too noisy for that. A mode other than [`RigidMode::Off`]
+    /// needs three coordinates and one mass per atom.
+    pub rigid: Option<RigidMode>,
+    /// One byte per coordinate, nonzero for one that stays where it is. The
+    /// session drops the force on it, and only the rigid motions that leave
+    /// it in place count as such. `None` moves every coordinate.
+    pub frozen: Option<Vec<u8>>,
+    /// Look at the surface where the force is gone, and do not call a minimum
+    /// converged. `None` stops at the force alone. A search with
+    /// [`NicholsMode::Minimize`] has no such check.
+    pub end_check: Option<EndCheck>,
 }
 
 with_setters!(Index1Config {
@@ -86,6 +109,9 @@ with_setters!(Index1Config {
     with_force_tol => force_tol: val f64,
     with_fd_dr => fd_dr: val f64,
     with_sparse_pattern => sparse_pattern: opt SparsityPattern,
+    with_rigid => rigid: opt RigidMode,
+    with_frozen => frozen: opt Vec<u8>,
+    with_end_check => end_check: opt EndCheck,
 });
 
 impl Default for Index1Config {
@@ -97,6 +123,9 @@ impl Default for Index1Config {
             force_tol: 1e-5,
             fd_dr: 1e-4,
             sparse_pattern: None,
+            rigid: None,
+            frozen: None,
+            end_check: Some(EndCheck::default()),
         }
     }
 }
@@ -104,16 +133,21 @@ impl Default for Index1Config {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// Outcome of one [`Index1Session`] step.
 pub enum Index1Status {
-    /// Largest absolute gradient component still exceeds `force_tol`.
+    /// Largest absolute gradient component still exceeds `force_tol`, or the
+    /// search has ended at a minimum. In the second case no further step
+    /// moves it: see [`Index1Session::end`], which tells the two apart.
     Running,
-    /// Every absolute gradient component is at or below `force_tol`.
+    /// Every absolute gradient component is at or below `force_tol`, and the
+    /// point is not known to be a minimum: see [`Index1Session::end`].
     Converged,
 }
 
 #[derive(Clone, Debug)]
 /// Diagnostics returned by [`Index1Session::step`] and [`Index1Session::run`].
 pub struct Index1Report {
-    /// Whether this step is still running or has converged.
+    /// Whether this step is still running or has converged. A loop on it
+    /// needs a limit or [`Index1Session::end`], since a search that ends at a
+    /// minimum does not converge.
     pub status: Index1Status,
     /// Largest absolute force component, in the host's force units.
     pub max_force: f64,
@@ -521,6 +555,9 @@ fn check_config(config: &Index1Config, n: usize) -> Result<(), SaddleError> {
             "finite-difference step must be positive and finite".into(),
         ));
     }
+    if let Some(check) = &config.end_check {
+        check.validate()?;
+    }
     if config.mode == NicholsMode::Index1 && n < 2 {
         return Err(SaddleError::Shape(
             "an index-1 search needs two or more coordinates".into(),
@@ -535,9 +572,19 @@ fn check_config(config: &Index1Config, n: usize) -> Result<(), SaddleError> {
 /// session. Each [`Index1Session::step`] diagonalizes the current
 /// Cartesian Hessian, takes a restricted-step partitioned RFO
 /// displacement, and updates the Hessian with Powell or Bofill.
-/// The trust radius shrinks when the rational-function model is a
-/// poor prediction and grows when the step sat on the sphere and
-/// the model agreed.
+/// The first step climbs the lowest mode. A later one stays on the mode
+/// that the last step climbed while its curvature is negative. A turn or a
+/// shift of the whole system is not climbed, see [`Index1Config::rigid`].
+/// The trust radius shrinks when the energy changes by less than a
+/// quarter of what the rational-function model predicts, and grows when
+/// the step sat on the sphere and it changes by at least three quarters
+/// of it. For an index-1 step more than four times the prediction shrinks
+/// it too, and it grows only up to four thirds of the prediction.
+///
+/// Where the force is gone an index-1 search looks at the surface once more,
+/// for a direction of negative curvature: see [`Index1Config::end_check`].
+/// [`Index1Session::end`] has what it found. That takes one or two forces at
+/// a saddle as a rule. A search that has ended stays where it is.
 ///
 /// # Examples
 ///
@@ -547,7 +594,8 @@ fn check_config(config: &Index1Config, n: usize) -> Result<(), SaddleError> {
 ///
 /// ```
 /// use ndarray::{Array1, ArrayView1, array};
-/// use rgsaddle::{HessianUpdate, Index1Config, Index1Session, Index1Status, PointSurface, SaddleError};
+/// use rgsaddle::{HessianUpdate, Index1Config, Index1Session, Index1Status, PointSurface};
+/// use rgsaddle::{SaddleError, SearchEnd};
 ///
 /// # const A: [f64; 4] = [-200.0, -100.0, -170.0, 15.0];
 /// # const XX: [f64; 4] = [-1.0, -1.0, -6.5, 0.7];
@@ -583,6 +631,7 @@ fn check_config(config: &Index1Config, n: usize) -> Result<(), SaddleError> {
 /// let report = session.run(&MullerBrown, 100)?;
 ///
 /// assert_eq!(report.status, Index1Status::Converged);
+/// assert_eq!(session.end(), SearchEnd::Saddle);
 /// let saddle = session.position();
 /// assert!((saddle[0] - 0.21249).abs() < 1e-4 && (saddle[1] - 0.29299).abs() < 1e-4);
 /// # Ok::<(), SaddleError>(())
@@ -596,9 +645,58 @@ pub struct Index1Session {
     hessian: Array2<f64>,
     have_hessian: bool,
     masses: Array1<f64>,
+    climbed: ClimbedMode,
     trust: f64,
     trust_max: f64,
     iteration: usize,
+    /// The last place that still had a force.
+    before: Option<Place>,
+    end: SearchEnd,
+    evaluations: usize,
+}
+
+/// The coordinates of an [`Index1Session`] on `surface`.
+struct Index1Ground<'a, S> {
+    session: &'a Index1Session,
+    surface: &'a Metered<'a, S>,
+}
+
+impl<S: PointSurface> Ground for Index1Ground<'_, S> {
+    fn open(&self, place: &Place) -> Result<Array2<f64>, SaddleError> {
+        let n = place.x.len();
+        let moves: Vec<usize> = match &self.session.config.frozen {
+            Some(frozen) => (0..n).filter(|&k| frozen[k] == 0).collect(),
+            None => (0..n).collect(),
+        };
+        let mut open = Array2::zeros((n, moves.len()));
+        for (column, &row) in moves.iter().enumerate() {
+            open[(row, column)] = 1.0;
+        }
+        Ok(open)
+    }
+
+    fn go(&self, displacement: Array1<f64>) -> Result<Place, SaddleError> {
+        let x = &self.session.x + &displacement;
+        let (energy, mut gradient) = self.surface.eval(x.view())?;
+        if gradient.len() == x.len() {
+            self.session.hold(&mut gradient);
+        }
+        Ok(Place {
+            energy,
+            x,
+            cell: None,
+            gradient,
+        })
+    }
+
+    fn action(&self, direction: ArrayView1<f64>) -> Result<Option<Array1<f64>>, SaddleError> {
+        self.surface
+            .hessian_vector(self.session.x.view(), direction)
+    }
+
+    fn spent(&self) -> usize {
+        self.surface.calls()
+    }
 }
 
 impl Index1Session {
@@ -619,6 +717,7 @@ impl Index1Session {
         }
         check_config(&config, x.len())?;
         let masses = masses_or_ones(x.len(), masses.as_ref().map(|m| m.view()))?;
+        ClimbedMode::check(&config, masses.view())?;
         let (hessian, have_hessian) = match hessian {
             None => (Array2::<f64>::zeros((x.len(), x.len())), false),
             Some(h) => {
@@ -640,9 +739,13 @@ impl Index1Session {
             hessian,
             have_hessian,
             masses,
+            climbed: ClimbedMode::default(),
             trust,
             trust_max: (trust * 4.0).max(trust),
             iteration: 0,
+            before: None,
+            end: SearchEnd::default(),
+            evaluations: 0,
             x,
         })
     }
@@ -671,6 +774,7 @@ impl Index1Session {
         }
         self.hessian = hessian;
         self.have_hessian = true;
+        self.end = SearchEnd::Searching;
         Ok(())
     }
 
@@ -684,24 +788,137 @@ impl Index1Session {
         }
         self.x = x;
         self.gradient_valid = false;
+        self.end = SearchEnd::Searching;
         Ok(())
     }
 
-    /// Drop the Hessian, the gradient cache, and the grown trust
-    /// radius at a surface-epoch boundary.
+    /// Drop the Hessian, the gradient cache, the climbed mode, and the
+    /// grown trust radius at a surface-epoch boundary.
     pub fn reset(&mut self) {
         self.have_hessian = false;
         self.gradient_valid = false;
         self.hessian.fill(0.0);
         self.gradient.fill(0.0);
         self.trust = self.config.trust_radius;
+        self.climbed.forget();
+        self.before = None;
+        self.end = SearchEnd::Searching;
+    }
+
+    /// Change or turn off the check at the end: see
+    /// [`Index1Config::end_check`]. What is known of an end is forgotten, so the
+    /// next step without a force looks again.
+    pub fn set_end_check(&mut self, check: impl Into<Option<EndCheck>>) -> Result<(), SaddleError> {
+        let check = check.into();
+        if let Some(check) = &check {
+            check.validate()?;
+        }
+        self.config.end_check = check;
+        self.end = SearchEnd::Searching;
+        Ok(())
+    }
+
+    /// What is known of the point where the search stands.
+    ///
+    /// The answer stays until [`Self::reset`], [`Self::set_position`],
+    /// [`Self::set_hessian`] or [`Self::set_end_check`]. Until then a further
+    /// step neither moves the search nor evaluates the surface.
+    #[must_use]
+    pub fn end(&self) -> SearchEnd {
+        self.end
+    }
+
+    /// Evaluations of the surface so far, with those for the Hessian and for
+    /// the check at the end.
+    #[must_use]
+    pub fn evaluations(&self) -> usize {
+        self.evaluations
+    }
+
+    /// Status of a step that has left the force `max_force`, with at most
+    /// `limit` evaluations to look at the end.
+    fn status<S: PointSurface>(
+        &mut self,
+        surface: &Metered<'_, S>,
+        max_force: f64,
+        limit: usize,
+    ) -> Result<Index1Status, SaddleError> {
+        let over = max_force <= self.config.force_tol;
+        if over && !self.end.has_ended() {
+            self.end = match &self.config.end_check {
+                Some(check) if self.config.mode == NicholsMode::Index1 => {
+                    self.look_around(surface, check, limit)?
+                }
+                _ => SearchEnd::Unchecked,
+            };
+        }
+        Ok(if over && self.end != SearchEnd::NoSaddle {
+            Index1Status::Converged
+        } else {
+            Index1Status::Running
+        })
+    }
+
+    fn look_around<S: PointSurface>(
+        &self,
+        surface: &Metered<'_, S>,
+        check: &EndCheck,
+        limit: usize,
+    ) -> Result<SearchEnd, SaddleError> {
+        let here = Place {
+            energy: self.energy,
+            x: self.x.clone(),
+            cell: None,
+            gradient: self.gradient.clone(),
+        };
+        let rigid = match self.config.rigid {
+            None => Rigid::Seen,
+            Some(RigidMode::Off) => Rigid::Told(None),
+            Some(RigidMode::Translation) => Rigid::Told(Some(Motions::Shifts)),
+            Some(_) => Rigid::Told(Some(Motions::ShiftsAndTurns)),
+        };
+        settle_end(
+            check,
+            limit,
+            (surface.calls(), 1),
+            &Index1Ground {
+                session: self,
+                surface,
+            },
+            rigid,
+            &here,
+            self.before.as_ref(),
+            self.have_hessian.then_some(&self.hessian),
+        )
+    }
+
+    /// Take the coordinates that stay where they are out of `gradient`.
+    fn hold(&self, gradient: &mut Array1<f64>) {
+        if let Some(frozen) = &self.config.frozen {
+            for (value, &flag) in gradient.iter_mut().zip(frozen) {
+                if flag != 0 {
+                    *value = 0.0;
+                }
+            }
+        }
+    }
+
+    /// Uncouple the coordinates that stay where they are in the Hessian.
+    fn hold_hessian(&mut self) {
+        if let Some(frozen) = &self.config.frozen {
+            for ((i, j), value) in self.hessian.indexed_iter_mut() {
+                if frozen[i] != 0 || frozen[j] != 0 {
+                    *value = 0.0;
+                }
+            }
+        }
     }
 
     fn ensure_gradient<S: PointSurface>(&mut self, surface: &S) -> Result<(), SaddleError> {
         if self.gradient_valid {
             return Ok(());
         }
-        let (energy, g) = surface.eval(self.x.view())?;
+        let (energy, mut g) = surface.eval(self.x.view())?;
         self.energy = energy;
         if g.len() != self.x.len() {
             return Err(SaddleError::Shape("surface gradient length changed".into()));
@@ -709,6 +926,7 @@ impl Index1Session {
         if g.iter().any(|v| !v.is_finite()) {
             return Err(SaddleError::NonFinite("gradient"));
         }
+        self.hold(&mut g);
         self.gradient = g;
         self.gradient_valid = true;
         Ok(())
@@ -751,25 +969,54 @@ impl Index1Session {
         if !(rho.is_finite()) {
             return;
         }
-        if rho < 0.25 {
+        // A minimization may fall further than the model predicts. A saddle
+        // step goes up and down at once, so more is a poor model too.
+        let (poor, good) = match self.config.mode {
+            NicholsMode::Index1 => (4.0, 4.0 / 3.0),
+            NicholsMode::Minimize => (f64::INFINITY, f64::INFINITY),
+        };
+        if !(0.25..=poor).contains(&rho) {
             let shrunk = self.trust * 0.5;
             self.trust = if shrunk >= 1e-4 || self.trust < 1e-4 {
                 shrunk
             } else {
                 1e-4
             };
-        } else if rho > 0.75 && step_norm >= 0.9 * self.trust {
+        } else if (0.75..=good).contains(&rho) && step_norm >= 0.9 * self.trust {
             self.trust = (self.trust * 2.0).min(self.trust_max);
         }
     }
 
     /// One restricted-step partitioned RFO displacement and one Hessian update.
+    ///
+    /// Where the force is gone it is the check of the end instead, and after
+    /// that nothing: see [`Self::end`].
     pub fn step<S: PointSurface>(&mut self, surface: &S) -> Result<Index1Report, SaddleError> {
+        self.advance(surface, usize::MAX)
+    }
+
+    /// One step, with at most `limit` evaluations to look at the end.
+    fn advance<S: PointSurface>(
+        &mut self,
+        surface: &S,
+        limit: usize,
+    ) -> Result<Index1Report, SaddleError> {
+        let metered = Metered::new(surface, Vec::new());
+        let report = self.metered_step(&metered, limit);
+        self.evaluations += metered.calls();
+        report
+    }
+
+    fn metered_step<S: PointSurface>(
+        &mut self,
+        surface: &Metered<'_, S>,
+        limit: usize,
+    ) -> Result<Index1Report, SaddleError> {
         self.ensure_gradient(surface)?;
         let max_force = self.gradient.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
         if max_force <= self.config.force_tol {
             return Ok(Index1Report {
-                status: Index1Status::Converged,
+                status: self.status(surface, max_force, limit)?,
                 max_force,
                 curvature: self.curvature()?,
                 iteration: self.iteration,
@@ -780,6 +1027,7 @@ impl Index1Session {
             self.hessian = self.seed_hessian(surface)?;
             self.have_hessian = true;
         }
+        self.hold_hessian();
         let kind = match self.config.mode {
             NicholsMode::Index1 => crate::prfo::PrfoKind::Index1,
             NicholsMode::Minimize => crate::prfo::PrfoKind::Minimize,
@@ -790,6 +1038,16 @@ impl Index1Session {
             Some(self.masses.view()),
             self.trust,
             kind,
+            |values, modes| {
+                self.climbed.choose(
+                    &self.config,
+                    self.x.view(),
+                    self.gradient.view(),
+                    self.masses.view(),
+                    values,
+                    modes,
+                )
+            },
         )?;
         let max_step = dx.dot(&dx).sqrt();
         let hdx = self.hessian.dot(&dx);
@@ -797,32 +1055,32 @@ impl Index1Session {
         let predicted = quadratic / (1.0 + dx.dot(&dx));
         let energy_old = self.energy;
         let x_new = &self.x + &dx;
-        let (energy_new, g_new) = surface.eval(x_new.view())?;
+        let (energy_new, mut g_new) = surface.eval(x_new.view())?;
         if g_new.len() != self.x.len() {
             return Err(SaddleError::Shape("surface gradient length changed".into()));
         }
         if g_new.iter().any(|v| !v.is_finite()) || !energy_new.is_finite() {
             return Err(SaddleError::NonFinite("gradient"));
         }
+        self.hold(&mut g_new);
         self.adjust_trust(energy_new - energy_old, predicted, max_step);
         let dg = &g_new - &self.gradient;
         match self.config.update {
             HessianUpdate::Powell => powell_update(&mut self.hessian, dx.view(), dg.view())?,
             HessianUpdate::Bofill => bofill_update(&mut self.hessian, dx.view(), dg.view())?,
         }
-        self.x = x_new;
+        self.before = Some(Place {
+            energy: energy_old,
+            x: std::mem::replace(&mut self.x, x_new),
+            cell: None,
+            gradient: std::mem::replace(&mut self.gradient, g_new),
+        });
         self.energy = energy_new;
-        self.gradient = g_new;
         self.gradient_valid = true;
         self.iteration += 1;
         let max_force = self.gradient.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-        let status = if max_force <= self.config.force_tol {
-            Index1Status::Converged
-        } else {
-            Index1Status::Running
-        };
         Ok(Index1Report {
-            status,
+            status: self.status(surface, max_force, limit.saturating_sub(1))?,
             max_force,
             curvature,
             iteration: self.iteration,
@@ -830,16 +1088,21 @@ impl Index1Session {
         })
     }
 
-    /// Convenience loop over [`Index1Session::step`].
+    /// Convenience loop over [`Index1Session::step`] until the search has
+    /// ended or `max_steps` steps are taken in all.
+    ///
+    /// An evaluation of the check at the end counts as a step here. Where
+    /// they run out, the end is [`SearchEnd::Unfinished`].
     pub fn run<S: PointSurface>(
         &mut self,
         surface: &S,
         max_steps: usize,
     ) -> Result<Index1Report, SaddleError> {
-        let mut report = self.step(surface)?;
-        while report.status == Index1Status::Running && self.iteration < max_steps {
-            report = self.step(surface)?;
+        loop {
+            let report = self.advance(surface, max_steps.saturating_sub(self.iteration))?;
+            if self.end.has_ended() || self.iteration >= max_steps {
+                return Ok(report);
+            }
         }
-        Ok(report)
     }
 }

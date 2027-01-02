@@ -3,7 +3,14 @@
 //! Algebra splits the Hessian eigenbasis into the `order` uphill
 //! modes and the downhill complement, then runs
 //! [`rgmin::rfo_get_s`] in each block. The restricted companion is
-//! [`rgmin::prfo_restricted`]. Sella inherits the RFO alpha
+//! [`rgmin::prfo_restricted`].
+//!
+//! The complement goes to a minimum, so it takes the size of each of its
+//! curvatures. Sella keeps their signs. With a second negative curvature
+//! its step then follows that mode up to the trust radius, however small
+//! the gradient along it is.
+//!
+//! Sella inherits the RFO alpha
 //! contract: \(\alpha\in\[0,1\]\), slope \(+1\), `newton_safe` false.
 //! Distinct from [`crate::rfo::RationalFunctionOptimization`] (one
 //! Banerjee eigenproblem on the full space) and from
@@ -151,7 +158,7 @@ pub const SYNONYMS: &[&str] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct PartitionedRationalFunctionOptimization {
     /// Sella `order`: number of uphill modes (1 for a first-order saddle).
-    /// The default is 0, which minimizes every mode.
+    /// The default is 0, which minimizes along every mode.
     pub order: usize,
 }
 
@@ -188,7 +195,8 @@ impl PartitionedRationalFunctionOptimization {
     ///
     /// `evals` / `evecs` are the symmetric Hessian spectrum. The first
     /// `order` columns are the uphill block (Sella `Vmax`); the rest
-    /// are the downhill complement (`Vmin`). Each block is diagonal, so
+    /// are the downhill complement (`Vmin`), of which the step takes the
+    /// size of each curvature. Each block is diagonal, so
     /// the Banerjee augmented matrix is an arrowhead. A block wider
     /// than the Jacobi width limit asks faer for that one eigenpair.
     /// A narrower block keeps [`rgmin::rfo_get_s`].
@@ -226,7 +234,7 @@ impl PartitionedRationalFunctionOptimization {
             let mut gmin = Array1::zeros(nmin);
             let mut lam = Array1::zeros(nmin);
             for i in 0..nmin {
-                lam[i] = evals[order + i];
+                lam[i] = evals[order + i].abs();
                 gmin[i] = dot(evecs.column(order + i), g.view());
             }
             let smin = diagonal_rfo_step(&lam, &gmin, 0, alpha);
@@ -251,7 +259,14 @@ impl PartitionedRationalFunctionOptimization {
         if bad_spectral_inputs(evals, evecs, g, None) || !delta.is_finite() {
             return Array1::zeros(g.len());
         }
-        finite_displacement(prfo_restricted(evals, evecs, g, self.order, delta))
+        let sized = Array1::from_shape_fn(evals.len(), |i| {
+            if i < self.order {
+                evals[i]
+            } else {
+                evals[i].abs()
+            }
+        });
+        finite_displacement(prfo_restricted(&sized, evecs, g, self.order, delta))
     }
 
     /// Sella Optimizer `TrustRegion` + P-RFO (`rs=tr`).
@@ -464,6 +479,7 @@ pub(crate) fn prfo_step_and_derivative(
     }
     if order < n {
         let (gmin, lmin) = partition(evals, evecs, g, order, n - order);
+        let lmin = lmin.mapv(f64::abs);
         let (smin, dsmin) = extremal_diagonal_rfo(&lmin, &gmin, false, alpha);
         accumulate(evecs, order, &smin, &mut s);
         accumulate(evecs, order, &dsmin, &mut dsda);
@@ -975,7 +991,7 @@ mod tests {
         let mut gmin = Array1::zeros(nmin);
         let mut hmin = Array2::<f64>::zeros((nmin, nmin));
         for i in 0..nmin {
-            hmin[(i, i)] = evals[i + 1];
+            hmin[(i, i)] = evals[i + 1].abs();
             gmin[i] = dot(evecs.column(i + 1), g.view());
         }
         let smin = rfo_get_s(&hmin, &gmin, 0, alpha);

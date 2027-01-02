@@ -32,13 +32,14 @@ use crate::nichols::{
 use crate::prfo::{PrfoKind, restricted_prfo_displacement};
 use crate::projection::ProjectionKind;
 use crate::saddle_index::SaddleIndexCheck;
+use crate::search_end::{EndCheck, SearchEnd};
 use crate::spring::SpringKind;
 use crate::tangent::TangentKind;
 
 /// The RGSADDLE ABI MAJOR.
 pub const RGSADDLE_ABI_MAJOR: u32 = 2;
 /// The RGSADDLE ABI MINOR.
-pub const RGSADDLE_ABI_MINOR: u32 = 89;
+pub const RGSADDLE_ABI_MINOR: u32 = 90;
 
 /// A band, min-mode or OCI-NEB config of this minor or newer certifies
 /// the saddle index at convergence by default.
@@ -302,7 +303,9 @@ pub struct RgsaddleReport {
     pub version: RgsaddleVersion,
     /// Reserved for future report flags; currently zero.
     pub flags: u64,
-    /// `RGSADDLE_STATUS_RUNNING` (0) or `RGSADDLE_STATUS_CONVERGED` (1).
+    /// `RGSADDLE_STATUS_RUNNING` (0), `RGSADDLE_STATUS_CONVERGED` (1) or,
+    /// from an index-1 or a Sella saddle session that has ended at a minimum,
+    /// `RGSADDLE_STATUS_NO_SADDLE` (2).
     pub status: i32,
     /// Geometries the surface evaluated during the step (band image
     /// rows, or single points for the min-mode and index-1 sessions).
@@ -2535,12 +2538,11 @@ pub unsafe extern "C" fn rgsaddle_index1_step(
         Ok(report) => {
             let out = unsafe { &mut *out };
             stamp_report(out);
-            out.status = if report.status == Index1Status::Converged {
-                1
-            } else {
-                0
-            };
-            out.evaluations = 0;
+            out.status = saddle_status(
+                session.session.end(),
+                report.status == Index1Status::Converged,
+            );
+            out.evaluations = cs.evaluation_rows();
             out.max_force = report.max_force;
             out.ci_index = -1;
             out.iteration = report.iteration as i64;
@@ -2549,6 +2551,79 @@ pub unsafe extern "C" fn rgsaddle_index1_step(
             RGSADDLE_OK
         }
         Err(e) => status_of(&e),
+    }
+}
+
+/// The run status of a saddle search.
+fn saddle_status(end: SearchEnd, converged: bool) -> i32 {
+    match (end, converged) {
+        (SearchEnd::NoSaddle, _) => 2,
+        (_, true) => 1,
+        (_, false) => 0,
+    }
+}
+
+/// `rgsaddle_search_end_t` of `end`.
+fn end_code(end: SearchEnd) -> i32 {
+    match end {
+        SearchEnd::Searching => 0,
+        SearchEnd::Saddle => 1,
+        SearchEnd::NoSaddle => 2,
+        SearchEnd::Unsettled => 3,
+        SearchEnd::Unfinished => 4,
+        SearchEnd::Unchecked => 5,
+    }
+}
+
+/// The check of `max_calls` and `dr` as a host gives them: no calls turn it
+/// off, and `dr` at zero takes the default.
+fn end_check(max_calls: i64, dr: f64) -> Result<Option<EndCheck>, i32> {
+    let Ok(max_calls) = usize::try_from(max_calls) else {
+        return Err(RGSADDLE_INVALID_PARAMETER);
+    };
+    if max_calls == 0 {
+        return Ok(None);
+    }
+    let check = EndCheck::default().with_max_calls(max_calls);
+    Ok(Some(if dr == 0.0 { check } else { check.with_dr(dr) }))
+}
+
+/// What is known of the point where the session stands (ABI minor 90).
+///
+/// # Safety
+/// `session` is a live pointer or NULL. `out` holds one `int32_t` or is NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_index1_end(session: *const RgsaddleIndex1, out: *mut i32) -> i32 {
+    if session.is_null() {
+        return RGSADDLE_NULL_SESSION;
+    }
+    if out.is_null() {
+        return RGSADDLE_INVALID_PARAMETER;
+    }
+    unsafe { *out = end_code((*session).session.end()) };
+    RGSADDLE_OK
+}
+
+/// Change or turn off the check at the end of an index-1 search (ABI minor 90).
+///
+/// # Safety
+/// `session` is a live pointer or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgsaddle_index1_set_end_check(
+    session: *mut RgsaddleIndex1,
+    max_calls: i64,
+    dr: f64,
+) -> i32 {
+    if session.is_null() {
+        return RGSADDLE_NULL_SESSION;
+    }
+    let check = match end_check(max_calls, dr) {
+        Ok(check) => check,
+        Err(code) => return code,
+    };
+    match unsafe { (*session).session.set_end_check(check) } {
+        Ok(()) => RGSADDLE_OK,
+        Err(_) => RGSADDLE_INVALID_PARAMETER,
     }
 }
 

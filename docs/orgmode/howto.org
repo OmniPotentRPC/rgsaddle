@@ -102,10 +102,30 @@ A host that climbs with its own optimizer keeps one session for the whole search
 * Solution landscape
 =LandscapeSession= pushes a certified saddle along each unstable eigenvector and follows index-(k-1) minimum-mode dynamics down to minima. The result is a =PathwayMap=. See =howto/landscape=. From C, ABI minor 69, the names are =rgsaddle_landscape_*=. Python is =Landscape=.
 
-* Index-1 Newton
-=Index1Session= takes a restricted-step partitioned rational function optimization (RFO) step on a dense Hessian and updates it with Powell or Bofill. Pass an initial Hessian, or leave it empty and the first step builds one by central differences. =Index1Config= is non-exhaustive. =with_sparse_pattern= builds that seed from a distance-2 colouring instead. The flag stays off unless set. The trust radius is the Euclidean bound on the Cartesian step. See @@rst::doc:`the sparse Hessian how-to <howto/sparse-hessian>`@@.
+* Follow a reaction path from Python
+=howto/irc-python= is =rgsaddle.Irc=: both branches from a saddle to their minima on a Python surface, the path with its energies, and what happens when the surface fails. =howto/irc= is the session in Rust and C.
 
-From C, =rgsaddle_index1_create= / =rgsaddle_index1_step= follow the same loop. The vector length is =3 * n_atoms=; a bead polymer passes =n_atoms * n_beads=. A host that supplies the Hessian calls =rgsaddle_prfo_step=. =rgsaddle_nichols_step= is the i-PI shift on a spectrum (=nmode= may be smaller than =n= when external modes were dropped). =rgsaddle_hessian_bofill= or =rgsaddle_hessian_powell= updates the Hessian. The gradient on the wire is dE/dx.
+* Index-1 Newton
+=Index1Session= takes a restricted-step partitioned rational function optimization (RFO) step on a dense Hessian and updates it with Powell or Bofill. Pass an initial Hessian, or leave it empty and the first step builds one by central differences. =Index1Config= is non-exhaustive. =with_sparse_pattern= builds that seed from a distance-2 colouring instead. The flag stays off unless set. The trust radius is the Euclidean bound on the Cartesian step. =with_frozen= holds coordinates in place, one flag for each. The session finds from the forces whether the system can turn or shift at no cost and does not climb those motions. =with_rigid= names them when the forces are too noisy for that. =examples/cluster_saddle.rs= takes a free cluster to a saddle and another to a minimum. See @@rst::doc:`the sparse Hessian how-to <howto/sparse-hessian>`@@.
+
+Bound the number of steps, and stop on =end= and not on the status. At a minimum the status stays =Running=, because the search has not converged, but no further step moves the atoms.
+
+#+begin_src rust
+let mut steps = 0;
+while !session.end().has_ended() && steps < 300 {
+    session.step(&surface)?;
+    steps += 1;
+}
+match session.end() {
+    SearchEnd::Saddle => println!("a saddle after {steps} steps"),
+    SearchEnd::NoSaddle => println!("a minimum after {steps} steps"),
+    other => println!("{other:?} after {steps} steps"),
+}
+#+end_src
+
+=with_end_check= takes an =EndCheck= with the displacement =dr= and the most force calls =max_calls=, or =None= to stop at the force alone. =set_end_check= changes it on a live session. =SellaSaddleSession= has the same three.
+
+From C, =rgsaddle_index1_create= / =rgsaddle_index1_step= follow the same loop. The report's status is =RGSADDLE_STATUS_NO_SADDLE= at a minimum, so loop while it is =RGSADDLE_STATUS_RUNNING=. =rgsaddle_index1_end= writes the =rgsaddle_search_end_t=, and =rgsaddle_index1_set_end_check= sets the check, where 0 calls turn it off. The vector length is =3 * n_atoms=; a bead polymer passes =n_atoms * n_beads=. A host that supplies the Hessian calls =rgsaddle_prfo_step=. =rgsaddle_nichols_step= is the i-PI shift on a spectrum (=nmode= may be smaller than =n= when external modes were dropped). =rgsaddle_hessian_bofill= or =rgsaddle_hessian_powell= updates the Hessian. The gradient on the wire is dE/dx.
 
 * Find the eigenpairs in an interval with FEAST
 =feast_symmetric(a, b, interval)= returns the eigenpairs of =A x = lambda B x=

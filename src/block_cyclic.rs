@@ -2,9 +2,10 @@
 //!
 //! Diagonal blocks are the caller-supplied `n × n` matrices. Every neighbor
 //! coupling, including the corner that closes the ring, is `-spring` times
-//! the identity. The open chain is eliminated by block Thomas. The closing
-//! bead is the Schur complement of that chain, and inertia adds across the
-//! complements (Haynsworth).
+//! the identity. Two beads are each other's neighbor on both sides, so their
+//! coupling is `-2 spring`. The open chain is eliminated by block Thomas. The
+//! closing bead is the Schur complement of that chain, and inertia adds
+//! across the complements (Haynsworth).
 //!
 //! Each accepted complement is factored once. Pivot selection reads
 //! eigenvalues of the original blocks and does not form those eigenvalues
@@ -19,13 +20,18 @@
 //! residual used the original entries. A smaller skew is replaced by that
 //! symmetric part before the factor and the residual are formed.
 //!
-//! The best-conditioned block is eliminated first. A zero complement of
-//! that rotation, or a complement that overflows, does not end the search:
-//! later rotations are tried, then the assembled spectrum.
-//! [`SaddleError::Singular`] is returned only when an assembled eigenvalue
-//! lies inside the relative zero tolerance. The index is the caller bead of
-//! the complement that failed on the preferred rotation. If that rotation
-//! overflowed first, the index is the preferred bead.
+//! The best-conditioned block is eliminated first. That bead order is not
+//! used when it meets a zero complement or one that overflows, or when its
+//! factor does not solve the ring to the accuracy of the zero tolerance.
+//! The next order is tried then, and after the last one the dense matrix, up
+//! to [`DENSE_ROWS_MAX`] rows. A larger ring is [`SaddleError::Solver`].
+//!
+//! [`SaddleError::Singular`] means that the ring has an eigenvalue inside the
+//! relative zero tolerance of the whole ring. The solves of an order usually
+//! show it, before the dense matrix is formed. The index is the caller bead of
+//! the complement that failed on the preferred order, or that order's closing
+//! bead when no complement failed. If that order overflowed first, the index
+//! is the preferred bead.
 
 use ndarray::Array2;
 
@@ -34,6 +40,15 @@ use crate::error::SaddleError;
 
 /// One iterative correction is applied above this absolute residual scale.
 pub const SOLVE_REFINE_TOLERANCE: f64 = 1e-11;
+
+/// Largest ring, in rows, whose dense matrix is formed when no bead order has
+/// an accurate block factor.
+pub const DENSE_ROWS_MAX: usize = 8192;
+
+// A factor is used when its solve leaves at most this part of the right-hand
+// side, and at most this many zero tolerances of the ring times the solution.
+const SOLVED_RESIDUAL: f64 = 0.1;
+const SOLVED_BACKWARD_ERROR: f64 = 100.0;
 
 /// Log-absolute-determinant and negative inertia of one cyclic factorization.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,21 +88,31 @@ pub struct CyclicFactor {
 /// Log-absolute-determinant and inertia of one cyclic block-tridiagonal matrix.
 ///
 /// A pivot inside the relative zero tolerance ends that rotation. A non-finite
-/// complement ends it too; later rotations and the assembled spectrum are
-/// still tried. Substituting a finite value for that pivot would change every
-/// later Schur complement of the same rotation.
+/// complement or an inaccurate factor ends it too; later rotations and the
+/// assembled spectrum are still tried. Substituting a finite value for that
+/// pivot would change every later Schur complement of the same rotation.
+///
+/// ```
+/// use rgsaddle::SaddleError;
+/// use rgsaddle::block_cyclic::logdet_cyclic_blocks;
+///
+/// // A free ring: moving all beads together costs nothing.
+/// let free = vec![vec![2.0]; 5];
+/// let refused = logdet_cyclic_blocks(&free, 1, 1.0);
+/// assert!(matches!(refused, Err(SaddleError::Singular(_))));
+/// ```
 ///
 /// # Errors
 ///
-/// [`SaddleError::Invalid`] when there are fewer than three blocks, `n` is
+/// [`SaddleError::Invalid`] when there are fewer than two blocks, `n` is
 /// zero, or a block is asymmetric beyond the relative zero tolerance of its
 /// largest absolute entry, [`SaddleError::Shape`] when a block is not
 /// `n × n`, [`SaddleError::NonFinite`] when an entry or a pivot is
-/// non-finite, and [`SaddleError::Singular`] when the assembled matrix has
-/// an eigenvalue inside that tolerance. A zero or non-finite complement of
-/// one rotation is not final when another rotation, or the assembled
-/// spectrum, has full rank. The index is the caller bead of the preferred
-/// rotation's failed complement.
+/// non-finite, [`SaddleError::Singular`] when the ring has an eigenvalue
+/// inside the relative zero tolerance of the whole ring, and
+/// [`SaddleError::Solver`] when no rotation has an accurate factor and the
+/// ring has more than [`DENSE_ROWS_MAX`] rows. The index is the caller bead of
+/// the preferred rotation's failed complement, or its closing bead.
 pub fn logdet_cyclic_blocks(
     diag: &[Vec<f64>],
     n: usize,
@@ -108,7 +133,7 @@ pub fn logdet_cyclic_strict(
     n: usize,
     spring: f64,
 ) -> Result<BlockInertia, SaddleError> {
-    logdet_mode(diag, n, spring)
+    logdet_cyclic_blocks(diag, n, spring)
 }
 
 /// Factor `diag` after adding `tau` to every diagonal entry.
@@ -118,10 +143,10 @@ pub fn logdet_cyclic_strict(
 ///
 /// # Errors
 ///
-/// [`SaddleError::Invalid`] below three blocks, for `n == 0`, or for an
-/// asymmetric block, [`SaddleError::Singular`] when the assembled spectrum
-/// has an eigenvalue inside the relative zero tolerance, and the shape and
-/// finiteness errors of [`logdet_cyclic_blocks`].
+/// [`SaddleError::Invalid`] below two blocks, for `n == 0`, or for an
+/// asymmetric block, and the other errors of [`logdet_cyclic_blocks`] for the
+/// shifted ring. A shift that has to lift a zero eigenvalue must therefore be
+/// larger than the relative zero tolerance of the whole ring.
 pub fn factor_cyclic(
     diag: &[Vec<f64>],
     n: usize,
@@ -132,9 +157,9 @@ pub fn factor_cyclic(
         return Err(SaddleError::NonFinite("cyclic factor"));
     }
     let p = diag.len();
-    if p < 3 || n == 0 {
+    if p < 2 || n == 0 {
         return Err(SaddleError::Invalid(
-            "cyclic factor needs at least 3 beads and a positive block size".into(),
+            "cyclic factor needs at least 2 beads and a positive block size".into(),
         ));
     }
     let mut blocks = Vec::with_capacity(p);
@@ -161,6 +186,45 @@ pub fn factor_cyclic(
         blocks,
         dense_inv: eliminated.dense_inv,
     })
+}
+
+/// Product of the cyclic block-tridiagonal matrix with `vector`.
+///
+/// The blocks are used as given, so they need not be symmetric. A shift
+/// `tau` of [`factor_cyclic`] is not part of this matrix.
+///
+/// # Errors
+///
+/// [`SaddleError::Invalid`] below two blocks or for `n == 0`,
+/// [`SaddleError::Shape`] when a block is not `n × n` or `vector` does not
+/// have `beads * n` entries, and [`SaddleError::NonFinite`] when the product
+/// is non-finite.
+pub fn apply_cyclic(
+    diag: &[Vec<f64>],
+    n: usize,
+    spring: f64,
+    vector: &[f64],
+) -> Result<Vec<f64>, SaddleError> {
+    if diag.len() < 2 || n == 0 {
+        return Err(SaddleError::Invalid(
+            "cyclic product needs at least 2 beads and a positive block size".into(),
+        ));
+    }
+    for block in diag {
+        check_block_shape(block, n, "cyclic product")?;
+    }
+    if diag.len().checked_mul(n) != Some(vector.len()) {
+        return Err(SaddleError::Shape(format!(
+            "cyclic product expected {} blocks of {n} entries, got {}",
+            diag.len(),
+            vector.len()
+        )));
+    }
+    let product = cyclic_matvec(diag, n, spring, vector);
+    if product.iter().any(|v| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("cyclic product"));
+    }
+    Ok(product)
 }
 
 impl CyclicFactor {
@@ -224,37 +288,56 @@ impl CyclicFactor {
             }
             return Ok(matvec(inv, rhs, ntot));
         }
-        let mut rot_rhs = vec![0.0; ntot];
-        for k in 0..p {
-            let src = (self.start + k) % p;
-            for a in 0..n {
-                rot_rhs[k * n + a] = rhs[src * n + a];
-            }
-        }
-        let open_rhs = &rot_rhs[..(p - 1) * n];
-        let y_rhs = solve_open_rhs(&self.inv_f, n, self.spring, open_rhs);
-        let mut s_rhs = vec![0.0; n];
-        for a in 0..n {
-            s_rhs[a] = rot_rhs[(p - 1) * n + a]
-                + spring_times_sum(self.spring, y_rhs[a], y_rhs[(p - 2) * n + a]);
-        }
-        let x_last = matvec(&self.inv_s, &s_rhs, n);
-        let mut open_corrected = open_rhs.to_vec();
-        if self.spring != 0.0 {
-            for a in 0..n {
-                let coupled = self.spring * x_last[a];
-                open_corrected[a] += coupled;
-                open_corrected[(p - 2) * n + a] += coupled;
-            }
-        }
-        let x_open = solve_open_rhs(&self.inv_f, n, self.spring, &open_corrected);
-        let mut rot_x = vec![0.0; ntot];
-        rot_x[..(p - 1) * n].copy_from_slice(&x_open);
-        for a in 0..n {
-            rot_x[(p - 1) * n + a] = x_last[a];
-        }
-        Ok(unrotate(&rot_x, n, p, self.start))
+        Ok(solve_blocks(
+            &self.inv_f,
+            &self.inv_s,
+            self.start,
+            n,
+            self.spring,
+            rhs,
+        ))
     }
+}
+
+fn solve_blocks(
+    inv_f: &[Vec<f64>],
+    inv_s: &[f64],
+    start: usize,
+    n: usize,
+    spring: f64,
+    rhs: &[f64],
+) -> Vec<f64> {
+    let p = inv_f.len() + 1;
+    let mut rot_rhs = vec![0.0; p * n];
+    for k in 0..p {
+        let src = (start + k) % p;
+        for a in 0..n {
+            rot_rhs[k * n + a] = rhs[src * n + a];
+        }
+    }
+    let open_rhs = &rot_rhs[..(p - 1) * n];
+    let y_rhs = solve_open_rhs(inv_f, n, spring, open_rhs);
+    let mut s_rhs = vec![0.0; n];
+    for a in 0..n {
+        s_rhs[a] =
+            rot_rhs[(p - 1) * n + a] + spring_times_sum(spring, y_rhs[a], y_rhs[(p - 2) * n + a]);
+    }
+    let x_last = matvec(inv_s, &s_rhs, n);
+    let mut open_corrected = open_rhs.to_vec();
+    if spring != 0.0 {
+        for a in 0..n {
+            let coupled = spring * x_last[a];
+            open_corrected[a] += coupled;
+            open_corrected[(p - 2) * n + a] += coupled;
+        }
+    }
+    let x_open = solve_open_rhs(inv_f, n, spring, &open_corrected);
+    let mut rot_x = vec![0.0; p * n];
+    rot_x[..(p - 1) * n].copy_from_slice(&x_open);
+    for a in 0..n {
+        rot_x[(p - 1) * n + a] = x_last[a];
+    }
+    unrotate(&rot_x, n, p, start)
 }
 
 fn logdet_mode(diag: &[Vec<f64>], n: usize, spring: f64) -> Result<BlockInertia, SaddleError> {
@@ -262,9 +345,9 @@ fn logdet_mode(diag: &[Vec<f64>], n: usize, spring: f64) -> Result<BlockInertia,
         return Err(SaddleError::NonFinite("cyclic logdet spring"));
     }
     let p = diag.len();
-    if p < 3 || n == 0 {
+    if p < 2 || n == 0 {
         return Err(SaddleError::Invalid(
-            "cyclic block logdet needs at least 3 beads and a positive block size".into(),
+            "cyclic block logdet needs at least 2 beads and a positive block size".into(),
         ));
     }
     let mut blocks = Vec::with_capacity(p);
@@ -284,7 +367,7 @@ fn logdet_mode(diag: &[Vec<f64>], n: usize, spring: f64) -> Result<BlockInertia,
     })
 }
 
-fn check_block(block: &[f64], n: usize, what: &'static str) -> Result<(), SaddleError> {
+fn check_block_shape(block: &[f64], n: usize, what: &'static str) -> Result<(), SaddleError> {
     let Some(cells) = n.checked_mul(n) else {
         return Err(SaddleError::Shape(format!(
             "{what} dimension {n} overflows"
@@ -296,6 +379,11 @@ fn check_block(block: &[f64], n: usize, what: &'static str) -> Result<(), Saddle
             block.len()
         )));
     }
+    Ok(())
+}
+
+fn check_block(block: &[f64], n: usize, what: &'static str) -> Result<(), SaddleError> {
+    check_block_shape(block, n, what)?;
     if block.iter().any(|v| !v.is_finite()) {
         return Err(SaddleError::NonFinite(what));
     }
@@ -381,27 +469,47 @@ struct Eliminated {
     dense_inv: Option<Vec<f64>>,
 }
 
+enum Rotation {
+    Factor(Eliminated),
+    /// The factor does not solve the ring to the accuracy of its tolerance.
+    Inaccurate,
+    /// A vector shows an eigenvalue inside the tolerance of the ring.
+    SingularRing,
+}
+
 fn eliminate(diag: &[Vec<f64>], n: usize, spring: f64) -> Result<Eliminated, SaddleError> {
     let preferred = best_pivot_index(diag, n)?;
     let p = diag.len();
-    let mut preferred_singular: Option<SaddleError> = None;
+    let mut preferred_singular = None;
     for offset in 0..p {
         let start = (preferred + offset) % p;
         match factor_rotation(diag, n, spring, start) {
-            Ok(eliminated) => return Ok(eliminated),
+            Ok(Rotation::Factor(eliminated)) => return Ok(eliminated),
+            Ok(Rotation::SingularRing) => {
+                let closing = (start + p - 1) % p;
+                return Err(SaddleError::Singular(preferred_singular.unwrap_or(closing)));
+            }
             Err(SaddleError::Singular(index)) => {
                 if offset == 0 {
-                    preferred_singular = Some(SaddleError::Singular((start + index) % p));
+                    preferred_singular = Some((start + index) % p);
                 }
             }
-            // This rotation overflowed. Try the next start, then the spectrum.
-            Err(SaddleError::NonFinite(_)) => {}
+            // This rotation is not usable. Try the next start, then the spectrum.
+            Ok(Rotation::Inaccurate) | Err(SaddleError::NonFinite(_)) => {}
             Err(err) => return Err(err),
         }
     }
+    let rows = p * n;
+    if rows > DENSE_ROWS_MAX {
+        return Err(SaddleError::Solver(format!(
+            "no bead order of the ring has an accurate block factor, and {rows} rows are above the {DENSE_ROWS_MAX} of a dense matrix"
+        )));
+    }
     match assembled_factor(diag, n, spring, preferred)? {
         Some(eliminated) => Ok(eliminated),
-        None => Err(preferred_singular.unwrap_or(SaddleError::Singular(preferred))),
+        None => Err(SaddleError::Singular(
+            preferred_singular.unwrap_or(preferred),
+        )),
     }
 }
 
@@ -410,23 +518,126 @@ fn factor_rotation(
     n: usize,
     spring: f64,
     start: usize,
-) -> Result<Eliminated, SaddleError> {
+) -> Result<Rotation, SaddleError> {
     let rotated = rotate(diag, start);
     let p = rotated.len();
     let (inv_f, mut log_abs, mut n_neg) = factor_open_logged(&rotated[..p - 1], n, spring)?;
     let schur = closing_schur(&rotated, &inv_f, n, spring)?;
-    let (inv_s, log_s, neg_s) =
-        inverse_and_inertia(&schur, n).map_err(|err| renumber(err, p - 1))?;
+    let tolerance = ring_tolerance(diag, n, spring);
+    let closing = inverse_and_inertia(&schur, n).map_err(|err| renumber(err, p - 1));
+    let floored;
+    let inv_s = match &closing {
+        Ok((inv, _, _)) => inv,
+        Err(SaddleError::Singular(_)) => {
+            floored = floored_inverse(&schur, n, tolerance)?;
+            &floored
+        }
+        Err(err) => return Err(err.clone()),
+    };
+    let solve = |rhs: &[f64]| solve_blocks(&inv_f, inv_s, start, n, spring, rhs);
+    match check_factor(diag, n, spring, tolerance, solve) {
+        Checked::Accurate => {}
+        Checked::Inaccurate => return Ok(Rotation::Inaccurate),
+        Checked::SingularRing => return Ok(Rotation::SingularRing),
+    }
+    let (inv_s, log_s, neg_s) = closing?;
     log_abs += log_s;
     n_neg += neg_s;
-    Ok(Eliminated {
+    Ok(Rotation::Factor(Eliminated {
         start,
         inv_f,
         inv_s,
         log_abs,
         n_neg,
         dense_inv: None,
-    })
+    }))
+}
+
+// A row of a symmetric matrix is not longer than its largest `|λ|`.
+fn ring_tolerance(diag: &[Vec<f64>], n: usize, spring: f64) -> f64 {
+    let scale = diag
+        .iter()
+        .flat_map(|block| block.chunks_exact(n))
+        .fold(spring.abs(), |scale, row| scale.max(euclidean(row)));
+    relative_zero_tolerance(scale, diag.len() * n)
+}
+
+enum Checked {
+    Accurate,
+    Inaccurate,
+    SingularRing,
+}
+
+// Finds a singular ring, and an order whose factor is not accurate.
+//
+// For a symmetric `M`, the smallest `|λ|` is at most `‖Mx‖ / ‖x‖` for every
+// `x`. The solves only propose `x`, so an inexact factor cannot make a regular
+// ring look singular. Two steps of inverse iteration find `x` when the factor
+// is accurate. A nearly singular complement limits them to its own rounding,
+// and `x - solve(Mx)` then removes what is left, because `Mx` is small.
+// The complements alone do not decide this: their rounding grows with the
+// beads, their own zero tolerance does not.
+//
+// A nearly singular complement inside the chain can spoil the factor so far
+// that no step finds `x`. Two residuals show it. The backward error of a solve
+// stays near the tolerance for a good factor. The last `x` is close to the
+// null vector of a singular ring, and no factor solves the ring for it.
+fn check_factor(
+    diag: &[Vec<f64>],
+    n: usize,
+    spring: f64,
+    tolerance: f64,
+    solve: impl Fn(&[f64]) -> Vec<f64>,
+) -> Checked {
+    let rows = diag.len() * n;
+    let accurate = |solution: &[f64], rhs: &[f64]| {
+        let residual = euclidean(&cyclic_residual(diag, n, spring, solution, rhs));
+        residual <= SOLVED_RESIDUAL * euclidean(rhs)
+            && residual <= SOLVED_BACKWARD_ERROR * tolerance * euclidean(solution)
+    };
+    let mut x: Vec<f64> = (0..rows)
+        .map(|i| 1.0 + rgsafemath_core::sin_certified(i as f64))
+        .collect();
+    let first = solve(&x);
+    let good = accurate(&first, &x);
+    for step in 0..5 {
+        let mut next = match step {
+            0 => first.clone(),
+            1 => solve(&x),
+            _ => {
+                let change = solve(&cyclic_matvec(diag, n, spring, &x));
+                x.iter().zip(change).map(|(a, b)| a - b).collect()
+            }
+        };
+        let norm = euclidean(&next);
+        if !norm.is_finite() || norm == 0.0 {
+            break;
+        }
+        for value in &mut next {
+            *value /= norm;
+        }
+        x = next;
+        let eigenvalue = euclidean(&cyclic_matvec(diag, n, spring, &x)) / euclidean(&x);
+        if eigenvalue <= tolerance {
+            return Checked::SingularRing;
+        }
+    }
+    if good && accurate(&solve(&x), &x) {
+        Checked::Accurate
+    } else {
+        Checked::Inaccurate
+    }
+}
+
+fn floored_inverse(block: &[f64], n: usize, floor: f64) -> Result<Vec<f64>, SaddleError> {
+    let arr = Array2::from_shape_vec((n, n), block.to_vec())
+        .map_err(|_| SaddleError::Shape(format!("inertia block is not {n} by {n}")))?;
+    let (evals, vectors) = faer_eigh(&arr)?;
+    let inv_lam: Vec<f64> = evals
+        .iter()
+        .map(|lam| 1.0 / lam.abs().max(floor).copysign(*lam))
+        .collect();
+    gemm_symmetric_inverse(&vectors, &inv_lam)
 }
 
 fn assembled_factor(
@@ -489,30 +700,26 @@ fn assembled_factor(
     }))
 }
 
-fn rotate(diag: &[Vec<f64>], start: usize) -> Vec<Vec<f64>> {
+fn rotate(diag: &[Vec<f64>], start: usize) -> Vec<&[f64]> {
     let p = diag.len();
-    let mut out = Vec::with_capacity(p);
-    for k in 0..p {
-        out.push(diag[(start + k) % p].clone());
-    }
-    out
+    (0..p).map(|k| diag[(start + k) % p].as_slice()).collect()
 }
 
 fn factor_open_logged(
-    diag: &[Vec<f64>],
+    diag: &[&[f64]],
     n: usize,
     spring: f64,
 ) -> Result<(Vec<Vec<f64>>, f64, usize), SaddleError> {
     let mut inv_f = Vec::with_capacity(diag.len());
     let mut log_abs = 0.0;
     let mut n_neg = 0usize;
-    let (inv0, log0, neg0) = inverse_and_inertia(&diag[0], n).map_err(|err| renumber(err, 0))?;
+    let (inv0, log0, neg0) = inverse_and_inertia(diag[0], n).map_err(|err| renumber(err, 0))?;
     log_abs += log0;
     n_neg += neg0;
     inv_f.push(inv0);
     for index in 1..diag.len() {
         let coupled = scale_by_spring_square(&inv_f[index - 1], spring);
-        let fi = sub(&diag[index], &coupled);
+        let fi = sub(diag[index], &coupled);
         if fi.iter().any(|v| !v.is_finite()) {
             return Err(SaddleError::NonFinite("cyclic pivot"));
         }
@@ -526,7 +733,7 @@ fn factor_open_logged(
 }
 
 fn closing_schur(
-    diag: &[Vec<f64>],
+    diag: &[&[f64]],
     inv_f: &[Vec<f64>],
     n: usize,
     spring: f64,
@@ -538,7 +745,7 @@ fn closing_schur(
     add_block(&mut mix, &y0[p_open - 1]);
     add_block(&mut mix, &y_last[0]);
     add_block(&mut mix, &y_last[p_open - 1]);
-    let schur = sub(&diag[p_open], &scale_by_spring_square(&mix, spring));
+    let schur = sub(diag[p_open], &scale_by_spring_square(&mix, spring));
     if schur.iter().any(|v| !v.is_finite()) {
         return Err(SaddleError::NonFinite("cyclic Schur complement"));
     }
@@ -968,7 +1175,7 @@ mod tests {
         ));
         let err = factor_cyclic(&diag, 2, 0.2, f64::INFINITY).expect_err("infinite shift");
         assert!(matches!(err, SaddleError::NonFinite("cyclic factor")));
-        let err = factor_cyclic(&sample_blocks(2, 2).0, 2, 0.2, 0.0).expect_err("two beads");
+        let err = factor_cyclic(&sample_blocks(2, 1).0, 2, 0.2, 0.0).expect_err("one bead");
         assert!(matches!(err, SaddleError::Invalid(_)));
         let mut vectors = Array2::zeros((1, 1));
         vectors[(0, 0)] = f64::NAN;
@@ -1360,5 +1567,177 @@ mod tests {
         assert!(want.is_finite());
         assert_eq!(block[1], want);
         assert_eq!(block[2], want);
+    }
+
+    // The coordinate 0 of every bead is free, so moving it in all beads
+    // together costs nothing.
+    fn free_ring(n: usize, p: usize) -> (Vec<Vec<f64>>, f64) {
+        let (mut diag, spring) = sample_blocks(n, p);
+        for block in &mut diag {
+            for i in 1..n {
+                block[i] = 0.0;
+                block[i * n] = 0.0;
+            }
+            block[0] = 2.0 * spring;
+        }
+        (diag, spring)
+    }
+
+    #[test]
+    fn two_beads_add_both_couplings() {
+        for n in [1usize, 2, 3, 5] {
+            let (mut diag, spring) = sample_blocks(n, 2);
+            diag[1][0] = -1.5;
+            let dense = dense_cyclic(&diag, n, spring);
+            assert_eq!(dense[(0, n)], -2.0 * spring);
+            let (log_abs, n_neg) = dense_inertia(&dense);
+            let got = logdet_cyclic_blocks(&diag, n, spring).expect("logdet");
+            assert!((got.log_abs_det - log_abs).abs() < 1e-12, "n {n}");
+            assert_eq!(got.n_negative, n_neg, "n {n}");
+            let rhs: Vec<f64> = (0..2 * n).map(|i| (i as f64 * 0.7).cos()).collect();
+            let factor = factor_cyclic(&diag, n, spring, 0.0).expect("factor");
+            let x = factor.solve(&rhs).expect("solve");
+            let back = dense.dot(&ndarray::Array1::from(x));
+            for (got, want) in back.iter().zip(&rhs) {
+                assert!((got - want).abs() < 1e-12, "{got} vs {want}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_free_ring_is_singular_at_every_length() {
+        for (n, p) in [
+            (1, 2),
+            (1, 3),
+            (1, 64),
+            (2, 2),
+            (2, 16),
+            (2, 64),
+            (3, 5),
+            (5, 16),
+        ] {
+            let (diag, spring) = free_ring(n, p);
+            let logdet = logdet_cyclic_blocks(&diag, n, spring).expect_err("logdet");
+            let factor = factor_cyclic(&diag, n, spring, 0.0).expect_err("factor");
+            for err in [logdet, factor] {
+                assert!(
+                    matches!(err, SaddleError::Singular(b) if b < p),
+                    "n {n} p {p}: {err}"
+                );
+            }
+            factor_cyclic(&diag, n, spring, 1e-3).expect("shifted ring");
+        }
+        let all_free = vec![vec![2.0, 0.0, 0.0, 2.0]; 6];
+        let err = logdet_cyclic_blocks(&all_free, 2, 1.0).expect_err("two modes");
+        assert!(matches!(err, SaddleError::Singular(_)), "{err}");
+    }
+
+    // One flat direction turned out of the axes, beside bound directions that
+    // are soft on the scale of the spring. No complement gets small enough for
+    // its own tolerance.
+    fn soft_free_ring(n: usize, p: usize, soft: f64) -> (Vec<Vec<f64>>, f64) {
+        let spring = 1.3;
+        let mut flat: Vec<f64> = (0..n).map(|i| 1.0 + (1.7 * i as f64).sin()).collect();
+        let norm = euclidean(&flat);
+        flat.iter_mut().for_each(|value| *value /= norm);
+        let project = |i: usize, k: usize| f64::from(i == k) - flat[i] * flat[k];
+        let blocks = (0..p)
+            .map(|bead| {
+                let curvature = |k: usize| soft * (1.5 + ((bead * n + k) as f64).sin());
+                let mut block = vec![0.0; n * n];
+                for i in 0..n {
+                    for j in 0..n {
+                        block[i * n + j] = (0..n)
+                            .map(|k| project(i, k) * curvature(k) * project(k, j))
+                            .sum();
+                    }
+                    block[i * n + i] += 2.0 * spring;
+                }
+                block
+            })
+            .collect();
+        (blocks, spring)
+    }
+
+    #[test]
+    fn no_starting_bead_accepts_a_soft_free_ring() {
+        for (n, p) in [(2, 32), (12, 8), (12, 16), (30, 5)] {
+            for soft in [1e-4, 0.05, 1.0] {
+                let (diag, spring) = soft_free_ring(n, p, soft);
+                let err = logdet_cyclic_blocks(&diag, n, spring).expect_err("singular");
+                assert!(matches!(err, SaddleError::Singular(_)), "{n} {p}: {err}");
+                for start in 0..p {
+                    let one = factor_rotation(&diag, n, spring, start);
+                    assert!(
+                        !matches!(one, Ok(Rotation::Factor(_))),
+                        "n {n} p {p} soft {soft} start {start}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_nearly_zero_complement_does_not_cost_digits() {
+        // The first complement after bead 0 is about 1e-14. It passes its own
+        // tolerance, and that order keeps two digits of the logarithm.
+        let diag = vec![
+            vec![1.0 + 1e-14],
+            vec![1.0],
+            vec![1.0],
+            vec![1.5],
+            vec![0.7],
+        ];
+        let got = logdet_cyclic_blocks(&diag, 1, 1.0).expect("logdet");
+        assert!((got.log_abs_det - 1.05_f64.ln()).abs() < 1e-12, "{got:?}");
+        assert_eq!(got.n_negative, 1);
+        let rhs = [0.3, -0.7, 0.1, 0.9, -0.4];
+        let factor = factor_cyclic(&diag, 1, 1.0, 0.0).expect("factor");
+        let x = factor.solve(&rhs).expect("solve");
+        let back = dense_cyclic(&diag, 1, 1.0).dot(&ndarray::Array1::from(x));
+        for (got, want) in back.iter().zip(&rhs) {
+            assert!((got - want).abs() < 1e-13, "{got} vs {want}");
+        }
+    }
+
+    #[test]
+    fn a_large_ring_without_a_block_factor_is_refused_before_the_dense_matrix() {
+        // Every order meets a zero complement. The eigenvalues are
+        // `1 - 2 cos(2 pi k / beads)`, none of them zero for an odd ring.
+        let ring = |beads: usize| logdet_cyclic_blocks(&vec![vec![1.0]; beads], 1, 1.0);
+        let (log_abs, n_neg) = dense_inertia(&dense_cyclic(&vec![vec![1.0]; 99], 1, 1.0));
+        let got = ring(99).expect("the dense matrix answers");
+        assert!((got.log_abs_det - log_abs).abs() < 1e-12);
+        assert_eq!(got.n_negative, n_neg);
+        let err = ring(DENSE_ROWS_MAX + 1).expect_err("no dense matrix");
+        assert!(matches!(err, SaddleError::Solver(_)), "{err}");
+    }
+
+    #[test]
+    fn product_matches_the_dense_matrix() {
+        for p in [2usize, 3, 6] {
+            let (diag, spring) = sample_blocks(3, p);
+            let x: Vec<f64> = (0..3 * p).map(|i| (i as f64 * 1.3).sin()).collect();
+            let got = apply_cyclic(&diag, 3, spring, &x).expect("product");
+            let want = dense_cyclic(&diag, 3, spring).dot(&ndarray::Array1::from(x));
+            for (a, b) in got.iter().zip(&want) {
+                assert!((a - b).abs() < 1e-14, "{a} vs {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn product_errors_are_typed() {
+        let (diag, spring) = sample_blocks(2, 3);
+        let err = apply_cyclic(&diag[..1], 2, spring, &[1.0; 2]).expect_err("one bead");
+        assert!(matches!(err, SaddleError::Invalid(_)), "{err}");
+        let err = apply_cyclic(&diag, 0, spring, &[]).expect_err("empty block");
+        assert!(matches!(err, SaddleError::Invalid(_)), "{err}");
+        let err = apply_cyclic(&diag, 2, spring, &[1.0; 5]).expect_err("short vector");
+        assert!(matches!(err, SaddleError::Shape(_)), "{err}");
+        let err = apply_cyclic(&diag, 1, spring, &[1.0; 3]).expect_err("block size");
+        assert!(matches!(err, SaddleError::Shape(_)), "{err}");
+        let err = apply_cyclic(&diag, 2, spring, &[f64::NAN; 6]).expect_err("nan");
+        assert!(matches!(err, SaddleError::NonFinite(_)), "{err}");
     }
 }

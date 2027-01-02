@@ -5,12 +5,13 @@
 It is exported with the default =faer= feature.
 Full API documentation is on [[https://docs.rs/rgsaddle][docs.rs/rgsaddle]], under =rgsaddle::block_cyclic=.
 This page is the inventory of each public item.
-@@rst::doc:`Cyclic block factorization </explanation/cyclic-block>`@@ records the rotation fallback, the singular criterion, the symmetric part, and the residual norm.
+@@rst::doc:`Cyclic block factorization </explanation/cyclic-block>`@@ records the rotation fallback, the check against the whole ring, the dense matrix, the singular criterion, the symmetric part, and the residual norm.
 
 * Module
-The matrix is a ring of at least three beads.
+The matrix is a ring of at least two beads.
 Each diagonal block is an =n= by =n= matrix.
 Every neighbor coupling, including the corner that closes the ring, is =-spring= times the identity.
+Two beads are coupled on both sides, by =-2 spring=.
 The open chain is eliminated by block Thomas.
 The closing bead is the Schur complement of that chain.
 The log absolute determinant and the negative count add across those complements.
@@ -25,11 +26,15 @@ The log absolute determinant and the negative count add across those complements
 * Functions
 | Function | Role |
 |----------+------|
-| =logdet_cyclic_blocks= | =logdet_cyclic_blocks(diag, n, spring)= returns a =BlockInertia=. A pivot inside the relative zero tolerance, or a non-finite pivot, is an error. Substituting a finite value for that pivot would change every later Schur complement. =SaddleError::Invalid= when there are fewer than three blocks, =n= is zero, or a block is asymmetric beyond the tolerance of its largest absolute entry. =SaddleError::Shape= when a block is not =n= by =n=. =SaddleError::NonFinite= when an entry, the spring, or a pivot is non-finite. =SaddleError::Singular= only when the assembled matrix has an eigenvalue inside that tolerance. A zero complement of one rotation is not singular when another rotation, or the assembled spectrum, has full rank. The singular index is the preferred rotation's complement |
+| =logdet_cyclic_blocks= | =logdet_cyclic_blocks(diag, n, spring)= returns a =BlockInertia=. A pivot inside the relative zero tolerance, or a non-finite pivot, is an error. Substituting a finite value for that pivot would change every later Schur complement. =SaddleError::Invalid= when there are fewer than two blocks, =n= is zero, or a block is asymmetric beyond the tolerance of its largest absolute entry. =SaddleError::Shape= when a block is not =n= by =n=. =SaddleError::NonFinite= when an entry, the spring, or a pivot is non-finite. =SaddleError::Singular= when the ring has an eigenvalue inside the relative zero tolerance of the whole ring. A zero complement of one rotation is not singular when another rotation, or the assembled spectrum, has full rank. The singular index is the caller bead of the preferred rotation's failed complement, or a closing bead. =SaddleError::Solver= when no rotation has an accurate factor and the ring has more than =DENSE_ROWS_MAX= rows |
 | =logdet_cyclic_strict= | =logdet_cyclic_strict(diag, n, spring)= is the same computation as =logdet_cyclic_blocks=. It refuses a pivot inside the relative zero tolerance and does not substitute a finite value. The errors are the same |
-| =factor_cyclic= | =factor_cyclic(diag, n, spring, tau)= adds =tau= to every diagonal entry after the symmetric part is taken, then returns a =CyclicFactor=. =CyclicFactor::solve= refines one step at =SOLVE_REFINE_TOLERANCE=. =SaddleError::Invalid= below three blocks, for a zero block size, or for an asymmetric block. =SaddleError::Singular= when the assembled spectrum has an eigenvalue inside the relative zero tolerance. =SaddleError::NonFinite= when =spring= or =tau= is non-finite, and the shape and finiteness errors of =logdet_cyclic_blocks= |
+| =factor_cyclic= | =factor_cyclic(diag, n, spring, tau)= adds =tau= to every diagonal entry after the symmetric part is taken, then returns a =CyclicFactor=. =CyclicFactor::solve= refines one step at =SOLVE_REFINE_TOLERANCE=. =SaddleError::Invalid= below two blocks, for a zero block size, or for an asymmetric block. =SaddleError::NonFinite= when =spring= or =tau= is non-finite, and the other errors of =logdet_cyclic_blocks= for the shifted ring. A shift that has to lift a zero eigenvalue must be larger than the relative zero tolerance of the whole ring |
+| =apply_cyclic= | =apply_cyclic(diag, n, spring, vector)= returns the product of the ring with =vector=. The blocks are used as given and need not be symmetric. =SaddleError::Invalid= below two blocks or for a zero block size. =SaddleError::Shape= when a block is not =n= by =n= or =vector= does not have =beads * n= entries. =SaddleError::NonFinite= when the product is non-finite |
 
-* Constant
+* Constants
+=DENSE_ROWS_MAX= is 8192.
+It is the largest ring, in rows, whose dense matrix is formed when no rotation has an accurate factor.
+
 =SOLVE_REFINE_TOLERANCE= is =1e-11=.
 =CyclicFactor::solve_report= applies one correction when the residual exceeds this value times the Euclidean norm of the right-hand side.
 A zero right-hand side is corrected when the residual is positive.

@@ -91,7 +91,10 @@ fn locate_profile_dir(exe: &std::path::Path) -> std::path::PathBuf {
 ///
 /// `own_target` names a directory below the outer target directory for a
 /// library whose features differ from those of the test binary, so that it
-/// does not replace the library the other tests link against.
+/// does not replace the library the other tests link against. Its
+/// dependencies come from the outer build where Cargo gives every unit a
+/// directory of its own. Older Cargo names both libraries
+/// `deps/librgsaddle.so`, so there the build stays apart.
 fn build_fresh_cdylib(features: &[&str], own_target: Option<&str>) -> std::path::PathBuf {
     let exe = std::env::current_exe().expect("test executable");
     let profile_dir = locate_profile_dir(&exe);
@@ -117,6 +120,7 @@ fn build_fresh_cdylib(features: &[&str], own_target: Option<&str>) -> std::path:
     } else {
         (parent.to_path_buf(), None)
     };
+    let outer_target = target_dir.clone();
     if let Some(name) = own_target {
         target_dir.push(name);
     }
@@ -142,6 +146,10 @@ fn build_fresh_cdylib(features: &[&str], own_target: Option<&str>) -> std::path:
         .arg("--no-default-features")
         .arg("--target-dir")
         .arg(&target_dir);
+    let unit_has_own_dir = exe.parent().is_some_and(|dir| dir.ends_with("out"));
+    if own_target.is_some() && unit_has_own_dir {
+        cmd.env("CARGO_BUILD_BUILD_DIR", &outer_target);
+    }
     if !features.is_empty() {
         cmd.arg("--features").arg(features.join(","));
     }
@@ -157,7 +165,7 @@ fn build_fresh_cdylib(features: &[&str], own_target: Option<&str>) -> std::path:
             cmd.arg("--profile").arg(other);
         }
     }
-    cmd.arg("--").arg("--crate-type=cdylib");
+    cmd.arg("--crate-type").arg("cdylib");
     let output = cmd.output().expect("invoke cargo rustc --lib for cdylib");
     assert!(
         output.status.success(),

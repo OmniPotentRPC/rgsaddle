@@ -42,9 +42,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <map>
+#include <new>
 #include <optional>
 #include <string>
 #include <thread>
@@ -1247,6 +1249,223 @@ nb::ndarray<nb::numpy, double> copy_matrix(const std::vector<double> &values, st
   nb::capsule owner(raw, [](void *ptr) noexcept { delete[] static_cast<double *>(ptr); });
   const std::size_t shape[2] = {rows, cols};
   return nb::ndarray<nb::numpy, double>(raw, 2, shape, owner);
+}
+
+struct IrcReportPy {
+  double energy = 0.0;
+  double max_force = 0.0;
+  double arc = 0.0;
+  std::int64_t inner_steps = 0;
+  bool at_minimum = false;
+  int evaluations = 0;
+};
+
+struct IrcPathPy {
+  std::size_t dof = 0;
+  std::vector<double> positions;
+  std::vector<IrcReportPy> points;
+
+  nb::ndarray<nb::numpy, double> column(double IrcReportPy::*field) const {
+    std::vector<double> values;
+    values.reserve(points.size());
+    for (const IrcReportPy &point : points) {
+      values.push_back(point.*field);
+    }
+    return copy_vector(values);
+  }
+};
+
+struct IrcCallback {
+  const nb::callable *surface;
+  rgbind::CallContext *ctx;
+};
+
+extern "C" rgsaddle_status_t irc_python_surface(void *user, rgsaddle_surface_request_t *req) {
+  auto *state = static_cast<IrcCallback *>(user);
+  const std::size_t dof = static_cast<std::size_t>(req->n_atoms) * 3;
+  try {
+    nb::gil_scoped_acquire gil;
+    if (!gil.is_valid()) {
+      return RGSADDLE_SURFACE_FAILED;
+    }
+    try {
+      const nb::object result = (*state->surface)(copy_matrix({req->positions, req->positions + dof}, 1, dof));
+      if (!nb::isinstance<nb::tuple>(result) || nb::len(result) != 2) {
+        throw nb::type_error("the surface must return the tuple (energy, gradient)");
+      }
+      const auto energy = take_f64_1d(result[0], "energy", 1);
+      const auto gradient = take_f64_2d(result[1], "gradient", 1, dof);
+      req->energies[0] = energy(0);
+      std::memcpy(req->gradients, gradient.data(), dof * sizeof(double));
+      if (PyErr_CheckSignals() < 0) {
+        throw nb::python_error();
+      }
+      return RGSADDLE_OK;
+    } catch (nb::python_error &err) {
+      state->ctx->capture(err);
+    }
+  } catch (...) {
+    state->ctx->capture(std::current_exception());
+  }
+  return RGSADDLE_SURFACE_FAILED;
+}
+
+std::int32_t irc_direction_code(const std::string &direction) {
+  if (direction == "forward") {
+    return RGSADDLE_IRC_FORWARD;
+  }
+  if (direction == "reverse") {
+    return RGSADDLE_IRC_REVERSE;
+  }
+  throw nb::value_error("direction must be forward or reverse");
+}
+
+/**
+ * @brief Raise what stopped an IRC call, with the place on the path.
+ *
+ * An exception of the surface keeps its type and object. The place goes
+ * into a note, which Python has from 3.11.
+ */
+[[noreturn]] void irc_error(rgbind::CallContext &ctx, rgsaddle_status_t status, const std::string &where) {
+  const std::string reason = rgsaddle_last_error();
+  try {
+    ctx.rethrow_if_set();
+  } catch (nb::python_error &err) {
+    const nb::object value = nb::borrow(err.value());
+    if (nb::hasattr(value, "add_note")) {
+      value.attr("add_note")(where);
+    }
+    throw;
+  } catch (const nb::builtin_exception &err) {
+    throw nb::builtin_exception(err.type(), (where + ": " + err.what()).c_str());
+  }
+  rgbind::apply_status(rgbind::map_status(status, where + ": " + reason, "Irc"), nullptr);
+  throw std::runtime_error(where);
+}
+
+struct PyIrc {
+  RgsaddleIrc *handle = nullptr;
+  rgbind::Busy busy;
+  IrcPathPy path;
+  std::string direction;
+
+  PyIrc(const rgsaddle_irc_config_t &config, const std::string &launch, Vector saddle, Vector masses,
+        Vector vector, const char *vector_name, const nb::callable *surface)
+      : direction(launch) {
+    const std::size_t n_atoms = static_cast<std::size_t>(masses.shape(0));
+    path.dof = n_atoms * 3;
+    if (n_atoms == 0) {
+      shape_error("masses", "(N,) with N > 0", vec1(0));
+    }
+    if (static_cast<std::size_t>(saddle.shape(0)) != path.dof) {
+      shape_error("saddle", vec1(path.dof), vec1(static_cast<std::size_t>(saddle.shape(0))));
+    }
+    if (static_cast<std::size_t>(vector.shape(0)) != path.dof) {
+      shape_error(vector_name, vec1(path.dof), vec1(static_cast<std::size_t>(vector.shape(0))));
+    }
+    const auto atoms = static_cast<std::int64_t>(n_atoms);
+    rgbind::CallContext ctx;
+    if (surface == nullptr) {
+      handle = rgsaddle_irc_create(&config, atoms, saddle.data(), masses.data(), vector.data());
+    } else {
+      IrcCallback state{surface, &ctx};
+      nb::gil_scoped_release release;
+      handle = rgsaddle_irc_create_from_surface(&config, atoms, saddle.data(), masses.data(), vector.data(),
+                                                irc_python_surface, &state);
+    }
+    if (handle == nullptr) {
+      irc_error(ctx, RGSADDLE_INVALID_PARAMETER,
+                surface == nullptr ? "IRC session" : "IRC launch mode at the saddle");
+    }
+  }
+  PyIrc(const PyIrc &) = delete;
+  PyIrc &operator=(const PyIrc &) = delete;
+  ~PyIrc() { rgsaddle_irc_free(handle); }
+
+  rgbind::Claim claim() { return rgbind::Claim(busy.flag(), "Irc"); }
+
+  std::string where() const {
+    char arc[32];
+    std::snprintf(arc, sizeof arc, "%.6g", path.points.empty() ? 0.0 : path.points.back().arc);
+    return "IRC " + direction + " branch, step " + std::to_string(path.points.size() + 1) +
+           " from arc length " + arc;
+  }
+};
+
+// Each refused step halves the radius down to a floor, and at the floor the
+// session repeats the same trial. So many halvings reach it from any useful dx.
+constexpr std::size_t kIrcRefusedSteps = 20;
+
+struct IrcWalk {
+  IrcPathPy *path;
+  std::size_t refused = 0;
+};
+
+extern "C" rgsaddle_status_t irc_record(void *user, std::int64_t, const double *positions, double energy,
+                                        const rgsaddle_report_t *report) {
+  auto *walk = static_cast<IrcWalk *>(user);
+  IrcPathPy &path = *walk->path;
+  const bool converged = report->status == RGSADDLE_STATUS_CONVERGED;
+  const bool refused = !converged && !path.points.empty() &&
+                       std::equal(positions, positions + path.dof, path.positions.data() + path.positions.size() - path.dof);
+  walk->refused = refused ? walk->refused + 1 : 0;
+  try {
+    path.positions.insert(path.positions.end(), positions, positions + path.dof);
+    path.points.push_back(IrcReportPy{energy, report->max_force, report->curvature, report->iteration,
+                                      converged, report->evaluations});
+  } catch (const std::bad_alloc &) {
+    path.positions.resize(path.points.size() * path.dof);
+    return RGSADDLE_ALLOC;
+  }
+  return walk->refused < kIrcRefusedSteps ? RGSADDLE_OK : RGSADDLE_STALLED;
+}
+
+IrcReportPy irc_advance(PyIrc &self, const nb::callable &surface, std::int64_t max_steps) {
+  const auto claim = self.claim();
+  if (max_steps < 1) {
+    throw nb::value_error("max_steps must be at least 1");
+  }
+  rgbind::CallContext ctx;
+  IrcCallback state{&surface, &ctx};
+  IrcWalk walk{&self.path};
+  rgsaddle_status_t status = RGSADDLE_OK;
+  {
+    nb::gil_scoped_release release;
+    status = rgsaddle_irc_trace(self.handle, irc_python_surface, &state, max_steps, irc_record, &walk);
+  }
+  if (walk.refused == kIrcRefusedSteps) {
+    self.path.points.resize(self.path.points.size() - walk.refused);
+    self.path.positions.resize(self.path.points.size() * self.path.dof);
+    throw std::runtime_error(self.where() +
+                             ": no step down the gradient lowers the energy. The surface has to return the "
+                             "gradient, which is minus the force, and force_tol has to be above its noise");
+  }
+  if (status != RGSADDLE_OK) {
+    irc_error(ctx, status, self.where());
+  }
+  return self.path.points.back();
+}
+
+rgsaddle_irc_config_t irc_config(const std::string &direction, int kind, double dx, double force_tol,
+                                 int force_gate, std::int64_t max_inner, double kick, double max_step,
+                                 double min_step, bool adaptive) {
+  if (max_inner < 1) {
+    throw nb::value_error("max_inner must be at least 1");
+  }
+  rgsaddle_irc_config_t config{};
+  config.version.major = RGSADDLE_ABI_MAJOR;
+  config.version.minor = RGSADDLE_ABI_MINOR;
+  config.flags = adaptive ? RGSADDLE_IRC_ADAPTIVE : 0;
+  config.dx = dx;
+  config.force_tol = force_tol;
+  config.force_gate = static_cast<rgsaddle_force_gate_t>(force_gate);
+  config.max_inner = max_inner;
+  config.kind = kind;
+  config.direction = irc_direction_code(direction);
+  config.kick = kick;
+  config.max_step = max_step;
+  config.min_step = min_step;
+  return config;
 }
 
 std::int32_t reparam_code(const std::string &scheme) {
@@ -2512,6 +2731,13 @@ NB_MODULE(_core, m) {
   m.def("version", []() { return std::string(RGSADDLE_PY_VERSION); }, "Package version string.");
   m.attr("RGSADDLE_FORCE_L2") = static_cast<int>(RGSADDLE_FORCE_L2);
   m.attr("RGSADDLE_FORCE_LINF") = static_cast<int>(RGSADDLE_FORCE_LINF);
+  m.attr("RGSADDLE_STATUS_NO_SADDLE") = static_cast<int>(RGSADDLE_STATUS_NO_SADDLE);
+  m.attr("RGSADDLE_SEARCH_END_SEARCHING") = static_cast<int>(RGSADDLE_SEARCH_END_SEARCHING);
+  m.attr("RGSADDLE_SEARCH_END_SADDLE") = static_cast<int>(RGSADDLE_SEARCH_END_SADDLE);
+  m.attr("RGSADDLE_SEARCH_END_NO_SADDLE") = static_cast<int>(RGSADDLE_SEARCH_END_NO_SADDLE);
+  m.attr("RGSADDLE_SEARCH_END_UNSETTLED") = static_cast<int>(RGSADDLE_SEARCH_END_UNSETTLED);
+  m.attr("RGSADDLE_SEARCH_END_UNFINISHED") = static_cast<int>(RGSADDLE_SEARCH_END_UNFINISHED);
+  m.attr("RGSADDLE_SEARCH_END_UNCHECKED") = static_cast<int>(RGSADDLE_SEARCH_END_UNCHECKED);
   m.attr("RGSADDLE_FORCE_MAX_ATOM") = static_cast<int>(RGSADDLE_FORCE_MAX_ATOM);
   m.attr("RGSADDLE_FORCE_MW_L2") = static_cast<int>(RGSADDLE_FORCE_MW_L2);
   m.attr("RGSADDLE_MINMODE_DIMER") = static_cast<int>(RGSADDLE_MINMODE_DIMER);
@@ -2560,7 +2786,7 @@ NB_MODULE(_core, m) {
       "RGFLUX_LIBRARY names, and RuntimeError says why when none can be loaded.");
   nb::class_<rgsaddle::StencilReport>(m, "StencilReport")
       .def_prop_ro("status", [](const rgsaddle::StencilReport &report) { return report.status; },
-                   "0 while running, 1 when converged.")
+                   "0 while running, 1 when converged, 2 when a saddle search has ended at a minimum.")
       .def_prop_ro("max_force", [](const rgsaddle::StencilReport &report) { return report.max_force; },
                    "Maximum absolute force component at the step.")
       .def_prop_ro("curvature", [](const rgsaddle::StencilReport &report) { return report.curvature; },
@@ -3269,7 +3495,30 @@ NB_MODULE(_core, m) {
           nb::sig("def step(self, surface: collections.abc.Callable[..., "
                   "tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]]) "
                   "-> SessionReport"),
-          "One partitioned-RFO trust step. surface(x) is one image shaped (1, 3N).")
+          "One partitioned-RFO trust step. surface(x) is one image shaped (1, 3N). Once the force is "
+          "gone the step looks for a negative curvature, and later steps neither move nor call surface.")
+      .def(
+          "end",
+          [](const PySella &self) {
+            std::int32_t end = RGSADDLE_SEARCH_END_SEARCHING;
+            const auto status = rgsaddle_sella_saddle_end(self.handle, &end);
+            if (status != RGSADDLE_OK) {
+              status_error(status);
+            }
+            return static_cast<int>(end);
+          },
+          "What is known of the point where the search stands, as a rgsaddle.SearchEnd value.")
+      .def(
+          "set_end_check",
+          [](PySella &self, std::int64_t max_calls, double dr) {
+            const auto status = rgsaddle_sella_saddle_set_end_check(self.handle, max_calls, dr);
+            if (status != RGSADDLE_OK) {
+              status_error(status);
+            }
+          },
+          nb::arg("max_calls") = 100, nb::arg("dr") = 1e-3,
+          "Bound the surface calls of the check at the end, and set the displacement of its force "
+          "differences. max_calls=0 turns the check off.")
       .def(
           "position",
           [](const PySella &self) {
@@ -3281,6 +3530,170 @@ NB_MODULE(_core, m) {
             return copy_vector(out);
           },
           "Copy of the current Cartesian position.");
+
+  nb::class_<IrcReportPy>(m, "IrcReport")
+      .def_ro("energy", &IrcReportPy::energy, "Energy of the accepted point.")
+      .def_ro("max_force", &IrcReportPy::max_force, "Force norm of the session's force_gate there.")
+      .def_ro("arc", &IrcReportPy::arc, "Mass-weighted length of the branch from the saddle.")
+      .def_ro("inner_steps", &IrcReportPy::inner_steps, "Inner trials of the step.")
+      .def_ro("at_minimum", &IrcReportPy::at_minimum, "True when the branch has reached its minimum.")
+      .def_ro("evaluations", &IrcReportPy::evaluations, "Surface evaluations of the step.");
+
+  nb::class_<IrcPathPy>(m, "IrcPath")
+      .def("__len__", [](const IrcPathPy &path) { return path.points.size(); })
+      .def_prop_ro(
+          "positions",
+          [](const IrcPathPy &path) { return copy_matrix(path.positions, path.points.size(), path.dof); },
+          nb::rv_policy::move, "Accepted points in path order, shape (points, 3N). The saddle is not one.")
+      .def_prop_ro("energies", [](const IrcPathPy &path) { return path.column(&IrcReportPy::energy); },
+                   nb::rv_policy::move, "Energy of each point.")
+      .def_prop_ro("max_forces", [](const IrcPathPy &path) { return path.column(&IrcReportPy::max_force); },
+                   nb::rv_policy::move, "Force norm of each point.")
+      .def_prop_ro("arcs", [](const IrcPathPy &path) { return path.column(&IrcReportPy::arc); },
+                   nb::rv_policy::move, "Mass-weighted length of the branch from the saddle to each point.")
+      .def_prop_ro(
+          "at_minimum",
+          [](const IrcPathPy &path) { return !path.points.empty() && path.points.back().at_minimum; },
+          "True when the last point is the minimum, false when the steps ran out first.")
+      .def_prop_ro(
+          "evaluations",
+          [](const IrcPathPy &path) {
+            std::int64_t total = 0;
+            for (const IrcReportPy &point : path.points) {
+              total += point.evaluations;
+            }
+            return total;
+          },
+          "Surface evaluations of the accepted steps.");
+
+  nb::class_<PyIrc>(m, "Irc")
+      .def(
+          "__init__",
+          [](PyIrc *self, Vector saddle, Vector masses, Vector mode, const std::string &direction, int kind,
+             double dx, double force_tol, int force_gate, std::int64_t max_inner, double kick, double max_step,
+             double min_step, bool adaptive) {
+            new (self) PyIrc(irc_config(direction, kind, dx, force_tol, force_gate, max_inner, kick, max_step,
+                                        min_step, adaptive),
+                             direction, saddle, masses, mode, "mode", nullptr);
+          },
+          nb::arg("saddle").noconvert(), nb::arg("masses").noconvert(), nb::arg("mode").noconvert(),
+          nb::arg("direction") = "forward", nb::kw_only(), nb::arg("kind") = static_cast<int>(RGSADDLE_IRC_SELLA_SPHERE),
+          nb::arg("dx") = 0.1, nb::arg("force_tol") = 0.05,
+          nb::arg("force_gate") = static_cast<int>(RGSADDLE_FORCE_MAX_ATOM), nb::arg("max_inner") = 10,
+          nb::arg("kick") = 0.0, nb::arg("max_step") = 0.0, nb::arg("min_step") = 0.0,
+          nb::arg("adaptive") = false,
+          "Intrinsic reaction coordinate from a first-order saddle. saddle and mode have length 3N "
+          "and masses has one entry per atom. mode is the Cartesian direction of negative curvature. "
+          "Its sign is not used: forward is the direction whose first nonzero component is positive. "
+          "kind is an IrcKind and force_gate a ForceGate. dx is the mass-weighted step. kick is the "
+          "length of the first displacement, and max_step and min_step bound an adaptive Morokuma "
+          "step; each is dx when it is not positive.")
+      .def_static(
+          "from_surface",
+          [](const nb::callable &surface, Vector saddle, Vector masses, Vector seed, const std::string &direction,
+             int kind, double dx, double force_tol, int force_gate, std::int64_t max_inner, double kick,
+             double max_step, double min_step, bool adaptive, double dr, std::int64_t krylov_dim) {
+            if (!(dr > 0.0) || krylov_dim < 1) {
+              throw nb::value_error("dr and krylov_dim must be positive");
+            }
+            rgsaddle_irc_config_t config = irc_config(direction, kind, dx, force_tol, force_gate, max_inner, kick,
+                                                      max_step, min_step, adaptive);
+            config.dr = dr;
+            config.krylov_dim = krylov_dim;
+            return new PyIrc(config, direction, saddle, masses, seed, "seed", &surface);
+          },
+          nb::arg("surface"), nb::arg("saddle").noconvert(), nb::arg("masses").noconvert(),
+          nb::arg("seed").noconvert(), nb::arg("direction") = "forward", nb::kw_only(),
+          nb::arg("kind") = static_cast<int>(RGSADDLE_IRC_SELLA_SPHERE), nb::arg("dx") = 0.1,
+          nb::arg("force_tol") = 0.05, nb::arg("force_gate") = static_cast<int>(RGSADDLE_FORCE_MAX_ATOM),
+          nb::arg("max_inner") = 10, nb::arg("kick") = 0.0, nb::arg("max_step") = 0.0,
+          nb::arg("min_step") = 0.0, nb::arg("adaptive") = false, nb::arg("dr") = 1e-3,
+          nb::arg("krylov_dim") = 12, nb::rv_policy::take_ownership,
+          nb::sig("def from_surface(surface: collections.abc.Callable[[numpy.typing.NDArray[numpy.float64]], "
+              "tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]], "
+                  "saddle: numpy.typing.NDArray[numpy.float64], masses: numpy.typing.NDArray[numpy.float64], "
+                  "seed: numpy.typing.NDArray[numpy.float64], direction: str = 'forward', *, kind: int = 2, "
+                  "dx: float = 0.1, force_tol: float = 0.05, force_gate: int = 2, max_inner: int = 10, "
+                  "kick: float = 0.0, max_step: float = 0.0, min_step: float = 0.0, adaptive: bool = False, "
+                  "dr: float = 0.001, krylov_dim: int = 12) -> Irc"),
+          "Same session, launched along the lowest mode of the mass-weighted Hessian at saddle. "
+          "Lanczos finds it from seed with surface calls dr apart, at most krylov_dim directions.")
+      .def(
+          "step",
+          [](PyIrc &self, const nb::callable &surface) { return irc_advance(self, surface, 1); },
+          nb::arg("surface"),
+          nb::sig("def step(self, surface: collections.abc.Callable[[numpy.typing.NDArray[numpy.float64]], "
+              "tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]]) -> IrcReport"),
+          "Take one step. surface(x) gets one image shaped (1, 3N) and returns the energy, shape (1,), "
+          "and the gradient, which is minus the force, shape (1, 3N).")
+      .def(
+          "trace",
+          [](PyIrc &self, const nb::callable &surface, std::int64_t max_steps) {
+            irc_advance(self, surface, max_steps);
+            return self.path;
+          },
+          nb::arg("surface"), nb::arg("max_steps") = 500,
+          nb::sig("def trace(self, surface: collections.abc.Callable[[numpy.typing.NDArray[numpy.float64]], "
+              "tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]], max_steps: int = 500) -> IrcPath"),
+          "Step until the branch reaches its minimum or max_steps are spent, and return the branch. "
+          "A later step reuses the surface call of the one before it. When the surface fails, the "
+          "exception names the step, path() has the points before it, and a second call goes on from "
+          "the last of them.")
+      .def(
+          "path",
+          [](PyIrc &self) {
+            const auto claim = self.claim();
+            return self.path;
+          },
+          "Accepted points of the branch since the saddle.")
+      .def(
+          "position",
+          [](PyIrc &self) {
+            const auto claim = self.claim();
+            std::vector<double> out(self.path.dof);
+            const auto status = rgsaddle_irc_position(self.handle, out.data());
+            if (status != RGSADDLE_OK) {
+              status_error(status);
+            }
+            return copy_vector(out);
+          },
+          "Copy of the last accepted point, or of the saddle before the first step.")
+      .def(
+          "set_direction",
+          [](PyIrc &self, const std::string &direction) {
+            const auto claim = self.claim();
+            const auto status = rgsaddle_irc_set_direction(self.handle, irc_direction_code(direction));
+            if (status != RGSADDLE_OK) {
+              status_error(status);
+            }
+            self.direction = direction;
+            const std::size_t dof = self.path.dof;
+            self.path = IrcPathPy{};
+            self.path.dof = dof;
+          },
+          nb::arg("direction"), "Go back to the saddle, forget the branch, and leave it forward or reverse.")
+      .def(
+          "set_lengths",
+          [](PyIrc &self, double kick, double max_step, double min_step, bool adaptive) {
+            const auto claim = self.claim();
+            const auto status = rgsaddle_irc_set_lengths(self.handle, kick, max_step, min_step, adaptive ? 1 : 0);
+            if (status != RGSADDLE_OK) {
+              status_error(status);
+            }
+          },
+          nb::kw_only(), nb::arg("kick") = 0.0, nb::arg("max_step") = 0.0, nb::arg("min_step") = 0.0,
+          nb::arg("adaptive") = false,
+          "Replace the kick and the Morokuma bounds of the constructor. The geometry stays.")
+      .def(
+          "reset",
+          [](PyIrc &self) {
+            const auto claim = self.claim();
+            const auto status = rgsaddle_irc_reset(self.handle);
+            if (status != RGSADDLE_OK) {
+              status_error(status);
+            }
+          },
+          "Forget the curvature model, as after a change of the surface. The point and the branch stay.");
 
   nb::class_<PyCriticalPoint>(m, "CriticalPoint")
       .def_prop_ro("position", [](const PyCriticalPoint &node) { return copy_vector(node.position); },

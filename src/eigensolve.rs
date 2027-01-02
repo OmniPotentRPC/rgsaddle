@@ -24,6 +24,7 @@ use crate::linalg::{modified_gram_schmidt, symmetrize_vt_av};
 
 mod contour_band;
 mod inertia;
+mod tridiagonal;
 pub use inertia::{Inertia, pencil_inertia, pencil_inertia_gap, pencil_window_limit};
 
 /// Where the dense eigen runs. dlpk CUDA is the only device waist.
@@ -34,8 +35,7 @@ pub use inertia::{Inertia, pencil_inertia, pencil_inertia_gap, pencil_window_lim
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EigenDevice {
     #[default]
-    /// Dense solver on the host (Jacobi, or faer above 128 dimensions). This is the
-    /// default and ordinal 0.
+    /// Dense solver on the host ([`exact_eigh`]). This is the default and ordinal 0.
     Host,
     /// rgmin `lowest_mode` (vecops / dlpk). Not a second GPU stack. Ordinal 1.
     Dlpk,
@@ -125,20 +125,22 @@ impl ApplyHessian for DenseApply<'_> {
     }
 }
 
-/// Cyclic Jacobi stays the dense solver through this dimension.
+/// Through this dimension [`exact_eigh`] has the same digits on every
+/// processor.
 ///
-/// The LJ38 free block is 108, so that search keeps the Jacobi
-/// spectrum. A larger block, including a Pt island free block of 525,
+/// The LJ38 free block is 108, so that search takes the same steps
+/// everywhere. A larger block, including a Pt island free block of 525,
 /// uses [`faer_eigh`] when the `faer` feature is on.
-pub(crate) const DENSE_JACOBI_LIMIT: usize = 128;
+pub(crate) const SAME_DIGITS_LIMIT: usize = 128;
 
 /// Sella `exact`: dense symmetric eigen of `a`.
 ///
-/// Eigenvalues come back in nondecreasing order. Dimension
-/// `DENSE_JACOBI_LIMIT` (128) and below uses cyclic Jacobi. A larger
-/// matrix uses faer's self-adjoint eigensolver. A build without the
-/// `faer` feature, such as the Kani build, runs cyclic Jacobi at every
-/// dimension.
+/// Eigenvalues come back in nondecreasing order. Dimension 128 and below
+/// uses a Householder reduction and an implicit QL iteration, which return
+/// the same digits on every processor. A larger matrix uses faer's
+/// self-adjoint eigensolver, whose last digits depend on the processor. A
+/// build without the `faer` feature, such as the Kani build, runs the first
+/// method at every dimension.
 ///
 /// `a` is a square matrix; it is symmetrised as `(a + a^T) / 2` first. Returns the
 /// eigenvalues (length `n`) and the orthonormal eigenvectors as the columns of an
@@ -177,10 +179,10 @@ pub fn exact_eigh(a: ArrayView2<f64>) -> Result<(Array1<f64>, Array2<f64>), Sadd
             work[(j, i)] = s;
         }
     }
-    if n > DENSE_JACOBI_LIMIT {
+    if n > SAME_DIGITS_LIMIT {
         faer_eigh(&work)
     } else {
-        jacobi_eigh(&mut work)
+        tridiagonal::tridiagonal_eigh(work.view())
     }
 }
 
@@ -217,13 +219,13 @@ pub fn relative_zero_tolerance(scale: f64, n: usize) -> f64 {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "faer"))]
 std::thread_local! {
     static TEST_JACOBI_SWEEP_BUDGET: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "faer"))]
 fn with_jacobi_sweep_budget<T>(budget: usize, f: impl FnOnce() -> T) -> T {
     struct Reset(Option<usize>);
     impl Drop for Reset {
@@ -402,7 +404,8 @@ fn max_eigenpair_residual(
 /// Eigenvalues are nondecreasing. Columns are the eigenvectors.
 ///
 /// The `faer` feature is on by default. A build without it still
-/// compiles, and this function falls back to cyclic Jacobi.
+/// compiles, and this function then solves as [`exact_eigh`] does for a small
+/// matrix.
 ///
 /// # Errors
 ///
@@ -430,7 +433,7 @@ pub fn faer_eigh(a: &Array2<f64>) -> Result<(Array1<f64>, Array2<f64>), SaddleEr
                 work[(j, i)] = s;
             }
         }
-        jacobi_eigh(&mut work)
+        tridiagonal::tridiagonal_eigh(work.view())
     }
     #[cfg(feature = "faer")]
     {
@@ -619,7 +622,7 @@ pub fn exact_eigvalsh(a: ArrayView2<f64>) -> Result<Array1<f64>, SaddleError> {
                 work[(j, i)] = s;
             }
         }
-        Ok(jacobi_eigh(&mut work)?.0)
+        Ok(tridiagonal::tridiagonal_eigh(work.view())?.0)
     }
 }
 
@@ -1404,7 +1407,33 @@ pub fn solve_dense_matrix(
     Ok(out)
 }
 
+/// Sign and log-modulus of a determinant, from [`dense_signed_logdet`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct SignedLogDet {
+    /// Sign of the determinant, `-1` or `1`.
+    pub sign: i8,
+    /// Natural logarithm `ln|det(A)|` of its modulus.
+    pub log_abs: f64,
+}
+
 /// Log-absolute-determinant `ln|det(A)|` of a dense square matrix via partial-pivoting LU.
+///
+/// This is [`SignedLogDet::log_abs`] of [`dense_signed_logdet`], which also has the sign.
+///
+/// # Errors
+///
+/// The errors of [`dense_signed_logdet`].
+pub fn dense_logabsdet(a: ArrayView2<f64>) -> Result<f64, SaddleError> {
+    dense_signed_logdet(a).map(|det| det.log_abs)
+}
+
+/// Sign and logarithm `ln|det(A)|` of the determinant of a dense square matrix
+/// via partial-pivoting LU.
+///
+/// The determinant is `sign * exp(log_abs)`. The sign is that of the row
+/// permutation times those of the pivots, so it holds where `exp(log_abs)`
+/// overflows or underflows. An empty matrix has determinant 1.
 ///
 /// # Errors
 ///
@@ -1412,17 +1441,29 @@ pub fn solve_dense_matrix(
 /// when any entry or the resulting log-determinant is non-finite;
 /// [`SaddleError::Singular`] when a pivot magnitude is at or below
 /// [`relative_zero_tolerance`].
-pub fn dense_logabsdet(a: ArrayView2<f64>) -> Result<f64, SaddleError> {
+///
+/// # Examples
+///
+/// ```
+/// use ndarray::array;
+/// use rgsaddle::dense_signed_logdet;
+///
+/// let det = dense_signed_logdet(array![[1.0, 2.0], [3.0, 4.0]].view())?;
+/// assert_eq!(det.sign, -1);
+/// assert!((det.log_abs - 2.0_f64.ln()).abs() < 1e-14);
+/// # Ok::<(), rgsaddle::SaddleError>(())
+/// ```
+pub fn dense_signed_logdet(a: ArrayView2<f64>) -> Result<SignedLogDet, SaddleError> {
     let n = a.nrows();
     if a.ncols() != n {
         return Err(SaddleError::Shape(
-            "dense_logabsdet needs a square matrix".into(),
+            "a determinant needs a square matrix".into(),
         ));
     }
     let mut max_abs = 0.0_f64;
     for &v in a.iter() {
         if !v.is_finite() {
-            return Err(SaddleError::NonFinite("dense_logabsdet"));
+            return Err(SaddleError::NonFinite("determinant matrix"));
         }
         let av = v.abs();
         if av > max_abs {
@@ -1430,7 +1471,10 @@ pub fn dense_logabsdet(a: ArrayView2<f64>) -> Result<f64, SaddleError> {
         }
     }
     if n == 0 {
-        return Ok(0.0);
+        return Ok(SignedLogDet {
+            sign: 1,
+            log_abs: 0.0,
+        });
     }
     if max_abs == 0.0 {
         return Err(SaddleError::Singular(0));
@@ -1451,10 +1495,16 @@ pub fn dense_logabsdet(a: ArrayView2<f64>) -> Result<f64, SaddleError> {
         }
         let log_abs = log_abs.value();
         if !log_abs.is_finite() {
-            return Err(SaddleError::NonFinite("dense_logabsdet result"));
+            return Err(SaddleError::NonFinite("log-determinant"));
         }
-        return Ok(log_abs);
+        let negative_pivots = (0..n).filter(|&k| u[(k, k)] < 0.0).count();
+        let odd = is_odd_permutation(lu.P().arrays().0) ^ (negative_pivots % 2 == 1);
+        return Ok(SignedLogDet {
+            sign: if odd { -1 } else { 1 },
+            log_abs,
+        });
     }
+    let mut odd = false;
     let mut m = a.to_owned();
     let mut log_abs = rgsafemath_core::Sum2::new();
     for col in 0..n {
@@ -1471,12 +1521,14 @@ pub fn dense_logabsdet(a: ArrayView2<f64>) -> Result<f64, SaddleError> {
             return Err(SaddleError::Singular(col));
         }
         if piv != col {
+            odd = !odd;
             for j in 0..n {
                 let tmp = m[(col, j)];
                 m[(col, j)] = m[(piv, j)];
                 m[(piv, j)] = tmp;
             }
         }
+        odd ^= m[(col, col)] < 0.0;
         let diag = m[(col, col)];
         log_abs.add(rgsafemath_core::ln_certified(diag.abs()));
         for r in (col + 1)..n {
@@ -1488,9 +1540,28 @@ pub fn dense_logabsdet(a: ArrayView2<f64>) -> Result<f64, SaddleError> {
     }
     let log_abs = log_abs.value();
     if !log_abs.is_finite() {
-        return Err(SaddleError::NonFinite("dense_logabsdet result"));
+        return Err(SaddleError::NonFinite("log-determinant"));
     }
-    Ok(log_abs)
+    Ok(SignedLogDet {
+        sign: if odd { -1 } else { 1 },
+        log_abs,
+    })
+}
+
+/// A permutation of `n` rows with `c` cycles is a product of `n - c` swaps.
+#[cfg(feature = "faer")]
+fn is_odd_permutation(image: &[usize]) -> bool {
+    let mut seen = vec![false; image.len()];
+    let mut odd = false;
+    for start in 0..image.len() {
+        let mut row = start;
+        while !seen[row] {
+            seen[row] = true;
+            row = image[row];
+            odd ^= row != start;
+        }
+    }
+    odd
 }
 
 /// Log-determinant `ln det(A)` of a symmetric positive-definite matrix via Cholesky (`LL^T`).
@@ -2193,145 +2264,6 @@ fn matmul(a: ArrayView2<f64>, b: ArrayView2<f64>) -> Array2<f64> {
     c
 }
 
-/// Classical Jacobi eigensolver for a small dense symmetric `n x n` matrix.
-///
-/// # Derivation of tolerance and rotation budget
-///
-/// - **Stopping tolerance `tol = relative_zero_tolerance(scale, n) = scale * n * f64::EPSILON`**:
-///   when `max_{i < j} |a_{ij}| <= tol`, Gershgorin's circle theorem bounds the
-///   off-diagonal eigenvalue perturbation by `(n - 1) * tol < scale * n^2 * f64::EPSILON`
-///   and the quadratic Rayleigh-Ritz shift `sum_{j != i} |a_{ij}|^2 / |lambda_i - lambda_j|`
-///   is below binary64 roundoff.
-/// - **Rotation budget `16 + 8 * n * n`**: each iteration selects the largest
-///   off-diagonal pivot `|a_{pq}| = max_{i < j} |a_{ij}|` among the
-///   `N = n * (n - 1) / 2 < n^2 / 2` upper-triangular pairs, so
-///   `|a_{pq}|^2 >= off(A)^2 / N` and `off(A_{k+1})^2 = (1 - 1/N) off(A_k)^2 <= exp(-1/N) off(A_k)^2`
-///   (Jacobi 1846; Golub & Van Loan, *Matrix Computations*, 4th ed., Sec. 8.5.2).
-///   Even under the worst-case linear contraction rate `exp(-1 / (2N))`, `12` sweeps
-///   (`12 * N < 6 * n^2` rotations) contract `off(A)` by `exp(-6) approx 2.48e-3`,
-///   entering Wilkinson's quadratic-convergence basin (`off(A) / scale < 1/4`,
-///   Henrici 1958; Wilkinson 1962), from which at most `4` quadratic sweeps
-///   (`4 * N < 2 * n^2` rotations) reach binary64 precision `2^-52 approx exp(-36.04)`.
-///   Summing `12 + 4 = 16` sweeps of `< n^2 / 2` pairs gives `8 * n^2` rotations,
-///   plus `16` rotations for small `n in {2, 3}`.
-fn jacobi_eigh(a: &mut Array2<f64>) -> Result<(Array1<f64>, Array2<f64>), SaddleError> {
-    let n = a.nrows();
-    if a.ncols() != n {
-        return Err(SaddleError::Shape(
-            "jacobi_eigh needs a square matrix".into(),
-        ));
-    }
-    let max_sweeps = 16 + 8 * n * n;
-    #[cfg(test)]
-    let max_sweeps = TEST_JACOBI_SWEEP_BUDGET.with(|cell| cell.get().unwrap_or(max_sweeps));
-    let mut scale = 0.0_f64;
-    for &x in a.iter() {
-        if !x.is_finite() {
-            return Err(SaddleError::NonFinite("jacobi_eigh"));
-        }
-        let ax = x.abs();
-        if ax > scale {
-            scale = ax;
-        }
-    }
-    if n == 0 {
-        return Ok((Array1::zeros(0), Array2::zeros((0, 0))));
-    }
-    let mut v = Array2::<f64>::zeros((n, n));
-    for i in 0..n {
-        v[(i, i)] = 1.0;
-    }
-    if n == 1 {
-        let mut evals = Array1::zeros(1);
-        evals[0] = a[(0, 0)];
-        return Ok((evals, v));
-    }
-    let tol = relative_zero_tolerance(scale, n);
-    let mut converged = scale == 0.0;
-    for _ in 0..max_sweeps {
-        let mut p = 0;
-        let mut q = 1;
-        let mut max = 0.0;
-        for i in 0..n {
-            for j in (i + 1)..n {
-                let mag = a[(i, j)].abs();
-                if mag > max {
-                    max = mag;
-                    p = i;
-                    q = j;
-                }
-            }
-        }
-        if max <= tol {
-            converged = true;
-            break;
-        }
-        let app = a[(p, p)];
-        let aqq = a[(q, q)];
-        let apq = a[(p, q)];
-        let tau = (aqq - app) / (2.0 * apq);
-        let t = if tau >= 0.0 {
-            1.0 / (tau + (1.0 + tau * tau).sqrt())
-        } else {
-            -1.0 / (-tau + (1.0 + tau * tau).sqrt())
-        };
-        let c = 1.0 / (1.0 + t * t).sqrt();
-        let s = t * c;
-        for k in 0..n {
-            if k != p && k != q {
-                let aik = a[(k.min(p), k.max(p))];
-                let aiq = a[(k.min(q), k.max(q))];
-                let npk = c * aik - s * aiq;
-                let nqk = s * aik + c * aiq;
-                a[(k.min(p), k.max(p))] = npk;
-                a[(k.max(p), k.min(p))] = npk;
-                a[(k.min(q), k.max(q))] = nqk;
-                a[(k.max(q), k.min(q))] = nqk;
-            }
-            let vip = v[(k, p)];
-            let viq = v[(k, q)];
-            v[(k, p)] = c * vip - s * viq;
-            v[(k, q)] = s * vip + c * viq;
-        }
-        a[(p, p)] = c * c * app - 2.0 * s * c * apq + s * s * aqq;
-        a[(q, q)] = s * s * app + 2.0 * s * c * apq + c * c * aqq;
-        a[(p, q)] = 0.0;
-        a[(q, p)] = 0.0;
-    }
-    if !converged {
-        return Err(SaddleError::Solver(
-            "Jacobi eigensolver did not converge within sweep budget".into(),
-        ));
-    }
-    let mut evals = Array1::zeros(n);
-    for i in 0..n {
-        if !a[(i, i)].is_finite() {
-            return Err(SaddleError::NonFinite("jacobi_eigh diagonal"));
-        }
-        evals[i] = a[(i, i)];
-    }
-    // Sort ascending.
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&i, &j| evals[i].total_cmp(&evals[j]));
-    let mut ev_sorted = Array1::zeros(n);
-    let mut vecs = Array2::zeros((n, n));
-    for (dst, &src) in order.iter().enumerate() {
-        ev_sorted[dst] = evals[src];
-        for r in 0..n {
-            vecs[(r, dst)] = v[(r, src)];
-        }
-    }
-    for j in 0..n {
-        let col = vecs.column(j).to_owned();
-        if nrm2(col.view()) <= f64::EPSILON {
-            return Err(SaddleError::Solver(
-                "Jacobi produced a zero eigenvector".into(),
-            ));
-        }
-    }
-    Ok((ev_sorted, vecs))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2340,31 +2272,24 @@ mod tests {
     use rgmin::ManifoldKind;
 
     #[test]
-    fn small_exact_eigh_matches_jacobi_and_faer() {
+    fn small_exact_eigh_matches_faer() {
         let n = 40;
-        let mut original = Array2::<f64>::zeros((n, n));
+        let mut a = Array2::<f64>::zeros((n, n));
         for i in 0..n {
-            original[(i, i)] = 0.1 + 0.5 * i as f64;
+            a[(i, i)] = 0.1 + 0.5 * i as f64;
             if i + 1 < n {
-                original[(i, i + 1)] = 0.25;
-                original[(i + 1, i)] = 0.25;
+                a[(i, i + 1)] = 0.25;
+                a[(i + 1, i)] = 0.25;
             }
         }
-        let (lams, _) = exact_eigh(original.view()).unwrap();
-        let (wide, _) = faer_eigh(&original).unwrap();
-        let (jacobi, _) = jacobi_eigh(&mut original).unwrap();
+        let (small, _) = exact_eigh(a.view()).unwrap();
+        let (wide, _) = faer_eigh(&a).unwrap();
         for j in 0..n {
             assert!(
-                (lams[j] - jacobi[j]).abs() < 1e-10,
-                "jacobi {j} {} vs {}",
-                lams[j],
-                jacobi[j]
-            );
-            assert!(
-                (wide[j] - jacobi[j]).abs() < 1e-8,
-                "faer {j} {} vs {}",
+                (wide[j] - small[j]).abs() < 1e-10,
+                "{j}: {} vs {}",
                 wide[j],
-                jacobi[j]
+                small[j]
             );
         }
     }
@@ -2372,7 +2297,7 @@ mod tests {
     #[test]
     fn large_exact_eigh_matches_the_laplacian_spectrum() {
         let n = 160;
-        assert!(n > DENSE_JACOBI_LIMIT);
+        assert!(n > SAME_DIGITS_LIMIT);
         let mut a = Array2::<f64>::zeros((n, n));
         for i in 0..n {
             a[(i, i)] = 2.0;
@@ -2684,6 +2609,64 @@ mod tests {
         assert!((nrm2(y.view()) - 1.0).abs() < 1e-12);
         let w = man.transport(&v, &y, &s);
         assert!(dot(y.view(), w.view()).abs() < 1e-12);
+    }
+
+    /// `I - 2 v v^T / v^T v` has determinant -1, and a cyclic shift of the
+    /// rows multiplies a determinant by `(-1)^(n - 1)`. Order 31 uses the host
+    /// elimination and orders from 32 the one of faer.
+    #[test]
+    fn signed_logdet_has_the_sign_of_reflections_and_row_shifts() {
+        for n in [1usize, 2, 3, 7, 31, 32, 33, 40] {
+            let v = Array1::from_iter((0..n).map(|i| 1.0 + (i as f64 * 0.7).sin()));
+            let scale = 2.0 / v.dot(&v);
+            let reflection =
+                Array2::from_shape_fn((n, n), |(i, j)| f64::from(i == j) - scale * v[i] * v[j]);
+            let stretch = |i: usize| 0.5 + i as f64;
+            let log_abs = (0..n).map(|i| stretch(i).ln()).sum::<f64>();
+            for shift in 0..n {
+                let a = Array2::from_shape_fn((n, n), |(i, j)| {
+                    let row = (i + shift) % n;
+                    stretch(row) * reflection[(row, j)]
+                });
+                let swaps = shift * (n - 1);
+                let expected = if swaps % 2 == 0 { -1 } else { 1 };
+                let det = dense_signed_logdet(a.view()).unwrap();
+                assert_eq!(det.sign, expected, "n={n} shift={shift}");
+                assert!(
+                    (det.log_abs - log_abs).abs() <= 1e-12 * (1.0 + log_abs.abs()),
+                    "n={n} shift={shift} {} for {log_abs}",
+                    det.log_abs
+                );
+                let modulus = dense_logabsdet(a.view()).unwrap();
+                assert_eq!(modulus.to_bits(), det.log_abs.to_bits());
+                assert_eq!(dense_signed_logdet(a.t()).unwrap().sign, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn signed_logdet_counts_negative_pivots_past_the_range_of_the_determinant() {
+        for n in [2usize, 5, 40] {
+            for scale in [1e-300, 1.0, 1e300] {
+                for negative in 0..=n {
+                    let a = Array2::from_diag(&Array1::from_iter(
+                        (0..n).map(|i| if i < negative { -scale } else { scale }),
+                    ));
+                    let det = dense_signed_logdet(a.view()).unwrap();
+                    assert_eq!(det.sign, if negative % 2 == 0 { 1 } else { -1 });
+                }
+            }
+        }
+        let empty = dense_signed_logdet(Array2::<f64>::zeros((0, 0)).view()).unwrap();
+        assert_eq!((empty.sign, empty.log_abs), (1, 0.0));
+        assert!(matches!(
+            dense_signed_logdet(Array2::<f64>::zeros((2, 3)).view()),
+            Err(SaddleError::Shape(_))
+        ));
+        assert!(matches!(
+            dense_signed_logdet(Array2::<f64>::zeros((3, 3)).view()),
+            Err(SaddleError::Singular(0))
+        ));
     }
 
     #[test]
@@ -3049,24 +3032,17 @@ mod tests {
     }
 
     #[test]
-    fn jacobi_eigh_refuses_to_return_ok_when_sweep_budget_is_exhausted() {
-        let a_small = array![[4.0, 1.0, 0.5], [1.0, 2.0, -0.7], [0.5, -0.7, 3.0]];
+    #[cfg(feature = "faer")]
+    fn faer_eigh_refuses_to_return_ok_when_sweep_budget_is_exhausted() {
+        let (coupled, _) = coupled_stiff_rings_192();
         assert!(matches!(
-            with_jacobi_sweep_budget(1, || exact_eigh(a_small.view())),
+            with_jacobi_sweep_budget(1, || faer_eigh(&coupled)),
             Err(SaddleError::Solver(_))
         ));
-        #[cfg(feature = "faer")]
-        {
-            let (coupled, _) = coupled_stiff_rings_192();
-            assert!(matches!(
-                with_jacobi_sweep_budget(1, || faer_eigh(&coupled)),
-                Err(SaddleError::Solver(_))
-            ));
-            assert!(matches!(
-                with_jacobi_sweep_budget(1, || exact_eigh(coupled.view())),
-                Err(SaddleError::Solver(_))
-            ));
-        }
+        assert!(matches!(
+            with_jacobi_sweep_budget(1, || exact_eigh(coupled.view())),
+            Err(SaddleError::Solver(_))
+        ));
     }
 
     #[test]
@@ -3157,7 +3133,7 @@ mod tests {
     }
 
     #[test]
-    fn jacobi_eigh_diagonalizes_sub_1e14_off_diagonals_down_to_relative_tolerance() {
+    fn exact_eigh_diagonalizes_sub_1e14_off_diagonals_down_to_relative_tolerance() {
         let s = 1.0e-20_f64;
         let a_scaled = array![[2.0 * s, s], [s, 2.0 * s]];
         let (evals_s, evecs_s) = exact_eigh(a_scaled.view()).unwrap();

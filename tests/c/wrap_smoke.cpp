@@ -212,6 +212,14 @@ int main() {
         return 1;
     }
     auto gpos = gstr.positions();
+    rgsaddle_report_t ended{};
+    ended.status = RGSADDLE_STATUS_NO_SADDLE;
+    if (rgsaddle::Report::from_c(ended).converged() || !rgsaddle::Report::from_c(ended).no_saddle() ||
+        grep.no_saddle()) {
+        std::fprintf(stderr, "C++ report confuses a minimum with a saddle\n");
+        return 1;
+    }
+
     auto gids = gstr.ids();
     if (!grep.converged() || !gstr.joined() || gstr.n_images() != 7 ||
         gids.size() != 7 || gids[0] != 0 || gids[6] != 1 || grep.ci_index < 1 ||

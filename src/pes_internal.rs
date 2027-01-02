@@ -743,6 +743,11 @@ impl CellCartesianPes {
         &self.hess
     }
 
+    /// The cell in its chart.
+    pub(crate) fn cell_state(&self) -> &CellState {
+        &self.state
+    }
+
     /// N cell dof.
     pub fn n_cell_dof(&self) -> usize {
         self.state.n_cell_dof()
@@ -785,12 +790,7 @@ impl CellCartesianPes {
         surface: &S,
         g_cart: ArrayView1<f64>,
     ) -> Result<Array1<f64>, SaddleError> {
-        let c9 = self.cell9();
-        let gcell = match surface.cell_grad(self.cart.position(), &c9)? {
-            Some(g) => g,
-            None => fd_cell_grad(surface, self.cart.position(), &c9, &self.state.mask(), 1e-5)?,
-        };
-        let g_chart = self.state.chart_grad(gcell)?;
+        let g_chart = chart_cell_grad(surface, self.cart.position(), &self.state)?;
         let n = self.cart.position().len();
         let mut out = Array1::zeros(n + g_chart.len());
         for i in 0..n {
@@ -1010,6 +1010,11 @@ impl CellInternalPes {
         &self.hess
     }
 
+    /// The cell in its chart.
+    pub(crate) fn cell_state(&self) -> &CellState {
+        &self.state
+    }
+
     /// N cell dof.
     pub fn n_cell_dof(&self) -> usize {
         self.state.n_cell_dof()
@@ -1053,18 +1058,7 @@ impl CellInternalPes {
         g_cart: ArrayView1<f64>,
     ) -> Result<Array1<f64>, SaddleError> {
         let g_int = self.inner.internals_grad(g_cart)?;
-        let c9 = self.cell9();
-        let gcell = match surface.cell_grad(self.inner.position(), &c9)? {
-            Some(g) => g,
-            None => fd_cell_grad(
-                surface,
-                self.inner.position(),
-                &c9,
-                &self.state.mask(),
-                1e-5,
-            )?,
-        };
-        let g_chart = self.state.chart_grad(gcell)?;
+        let g_chart = chart_cell_grad(surface, self.inner.position(), &self.state)?;
         let n = g_int.len();
         let mut out = Array1::zeros(n + g_chart.len());
         for i in 0..n {
@@ -1182,6 +1176,24 @@ impl CellInternalPes {
     ) -> Result<(f64, Array1<f64>), SaddleError> {
         self.inner.kick(surface, dq)
     }
+}
+
+/// Step of the cell entries behind a cell gradient that the surface does not
+/// give.
+pub(crate) const CELL_STEP: f64 = 1e-5;
+
+/// Gradient of the free cell parameters at `x`, in the chart of `state`.
+pub(crate) fn chart_cell_grad<S: PointSurface>(
+    surface: &S,
+    x: ArrayView1<f64>,
+    state: &CellState,
+) -> Result<Array1<f64>, SaddleError> {
+    let c9 = state.cell9();
+    let gcell = match surface.cell_grad(x, &c9)? {
+        Some(g) => g,
+        None => fd_cell_grad(surface, x, &c9, &state.mask(), CELL_STEP)?,
+    };
+    state.chart_grad(gcell)
 }
 
 fn fd_cell_grad<S: PointSurface>(

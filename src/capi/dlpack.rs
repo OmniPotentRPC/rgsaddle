@@ -436,7 +436,7 @@ pub unsafe extern "C" fn rgsaddle_sella_saddle_step_dlpack(
         Ok(report) => {
             let out = unsafe { &mut *out };
             stamp_report(out);
-            out.status = if report.at_saddle { 1 } else { 0 };
+            out.status = super::saddle_status(session.session.end(), report.at_saddle);
             out.evaluations = i32::try_from(evals).unwrap_or(i32::MAX);
             out.max_force = report.max_force;
             out.ci_index = -1;
