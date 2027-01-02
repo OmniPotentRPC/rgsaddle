@@ -1,25 +1,23 @@
 //! Paired A/B SOTA benchmark for `rgsaddle` backed by `rgweave`.
 //!
-//! Benchmark 1 (Adaptive Band Hessian Projection):
+//! Benchmark 1 (Adaptive Band Hessian Projection, alternating paired A/B):
 //!   64-image NEB/Sella projected Hessian `U_b^T H_b U_b` (`36 x 36` Hessian onto
 //!   `36 x 8` internal subspace; 60 smooth pathway images + 4 stiff cancelling
 //!   transition-state images). Compares always-`OzakiII` vs `WeaveBandBatcher`.
 //!
-//! Benchmark 2 (Multi-Pathway Heavy-Tail Band Packing & 4-Rank LPT):
+//! Benchmark 2 (Multi-Pathway Heavy-Tail Band Packing & 4-Worker LPT):
 //!   256 heterogeneous saddle-search images (12..384 atoms) comparing uniform dense
-//!   padding / round-robin sharding vs `rgweave` 2D BFD + LPT load balancing.
+//!   padding / round-robin sharding vs `rgweave` `balance` + `pack` (`quantize`).
 
 use std::hint::black_box;
 use std::time::Instant;
 
 use ndarray::{Array2, ArrayView2};
 use rgsaddle::{
-    WeaveBandBatcher, default_projection_budget, extract_lpt_bins, pack_band_images,
-    schedule_band_images_lpt,
+    WeaveBandBatcher, default_projection_budget, quantized_band_rows, schedule_band_images,
 };
-use rgsafemath_core::{ErrorBudget, FLAG_ALLOW_EMULATION, PrecisionTier};
-use rgweave_ir::{ClusterTopology, DeviceTarget, DlDevice, RankTopo};
-use rgweave_plan::{BucketQuantizer, RaggedPackLimits, TopologyProbe};
+use rgweave_ir::{ErrorBudget, PrecisionTier};
+use rgweave_plan::Caps;
 
 fn median_ms(mut samples: Vec<f64>) -> f64 {
     samples.sort_by(f64::total_cmp);
@@ -29,7 +27,6 @@ fn median_ms(mut samples: Vec<f64>) -> f64 {
 fn main() {
     println!("=== rgsaddle + rgweave Paired A/B Benchmark ===");
 
-    // ---- Benchmark 1: 64-image NEB/Sella Hessian projection (36x36 onto 36x8) ----
     let n_images = 64usize;
     let n = 36usize;
     let k = 8usize;
@@ -78,74 +75,79 @@ fn main() {
     let h_views: Vec<ArrayView2<'_, f64>> = hs.iter().map(|h| h.view()).collect();
     let u_views: Vec<ArrayView2<'_, f64>> = us.iter().map(|u| u.view()).collect();
 
-    let batcher = WeaveBandBatcher::default();
+    let batcher = WeaveBandBatcher::try_default().expect("rgweave band batcher");
     let budget_always_ozaki = ErrorBudget {
-        max_rel_err: 1e-12,
-        max_abs_err: f64::NAN,
-        max_ulp: f64::NAN,
         min_tier: PrecisionTier::OzakiII,
         max_tier: PrecisionTier::OzakiII,
-        max_rungs: 1,
-        flags: FLAG_ALLOW_EMULATION,
+        max_rungs: 0,
+        ..ErrorBudget::relative(1e-12)
     };
     let budget_adaptive = default_projection_budget();
 
-    let mut ozaki_times = Vec::new();
-    let mut oracle_proj = Vec::new();
-    for iter in 0..7 {
-        let t0 = Instant::now();
-        let (proj, _receipt) = batcher
-            .batched_project_adaptive(&h_views, &u_views, &budget_always_ozaki)
-            .expect("oracle projection");
-        let ms = t0.elapsed().as_secs_f64() * 1e3;
-        black_box(&proj);
-        if iter >= 2 {
-            ozaki_times.push(ms);
-        }
-        if iter == 0 {
-            oracle_proj = proj;
-        }
-    }
-    let ozaki_ms = median_ms(ozaki_times);
+    // Warmup both sides once.
+    let (oracle_proj, _) = batcher
+        .batched_project_adaptive(&h_views, &u_views, &budget_always_ozaki)
+        .expect("oracle warmup");
+    let (warm, _) = batcher
+        .batched_project_adaptive(&h_views, &u_views, &budget_adaptive)
+        .expect("adaptive warmup");
+    black_box(&warm);
 
-    let mut weave_times = Vec::new();
+    // 9 alternating paired A/B trials.
+    let pairs = 9usize;
+    let mut ozaki_times = Vec::with_capacity(pairs);
+    let mut weave_times = Vec::with_capacity(pairs);
     let mut escalated = 0usize;
     let mut max_rel_err = 0.0_f64;
-    for iter in 0..9 {
-        let t0 = Instant::now();
-        let (proj, receipt) = batcher
-            .batched_project_adaptive(&h_views, &u_views, &budget_adaptive)
-            .expect("adaptive projection");
-        let ms = t0.elapsed().as_secs_f64() * 1e3;
-        black_box(&proj);
-        if iter >= 2 {
-            weave_times.push(ms);
-        }
-        if iter == 8 {
-            escalated = receipt.escalated_image_count();
-            for (got_mat, ref_mat) in proj.iter().zip(&oracle_proj) {
-                for r in 0..k {
-                    for c in 0..k {
-                        let got = got_mat[(r, c)];
-                        let ref_v = ref_mat[(r, c)];
-                        let rel = (got - ref_v).abs() / ref_v.abs().max(1.0);
-                        if rel > max_rel_err {
-                            max_rel_err = rel;
+
+    for p in 0..pairs {
+        for slot in 0..2 {
+            let run_weave = (p + slot) % 2 == 1;
+            if run_weave {
+                let t0 = Instant::now();
+                let (proj, receipt) = batcher
+                    .batched_project_adaptive(&h_views, &u_views, &budget_adaptive)
+                    .expect("adaptive projection");
+                let ms = t0.elapsed().as_secs_f64() * 1e3;
+                black_box(&proj);
+                weave_times.push(ms);
+                if p == pairs - 1 {
+                    escalated = receipt.escalated_image_count();
+                    for (got_mat, ref_mat) in proj.iter().zip(&oracle_proj) {
+                        for r in 0..k {
+                            for c in 0..k {
+                                let got = got_mat[(r, c)];
+                                let ref_v = ref_mat[(r, c)];
+                                let rel = (got - ref_v).abs() / ref_v.abs().max(1.0);
+                                if rel > max_rel_err {
+                                    max_rel_err = rel;
+                                }
+                            }
                         }
                     }
                 }
+            } else {
+                let t0 = Instant::now();
+                let (proj, _receipt) = batcher
+                    .batched_project_adaptive(&h_views, &u_views, &budget_always_ozaki)
+                    .expect("oracle projection");
+                let ms = t0.elapsed().as_secs_f64() * 1e3;
+                black_box(&proj);
+                ozaki_times.push(ms);
             }
         }
     }
+
+    let ozaki_ms = median_ms(ozaki_times);
     let weave_ms = median_ms(weave_times);
 
     println!(
-        "[Bench 1: NEB/Sella Hessian Projection (B={n_images}, {n}x{n}->{k}x{k}, stiff={})] always-Ozaki={ozaki_ms:.3} ms | rgweave={weave_ms:.3} ms | speedup={:.2}x | escalated={escalated}/{n_images} | max_rel_err={max_rel_err:.2e}",
+        "[Bench 1: NEB/Sella Hessian Projection (B={n_images}, {n}x{n}->{k}x{k}, stiff={}, pairs={pairs})] always-Ozaki={ozaki_ms:.3} ms | rgweave={weave_ms:.3} ms | speedup={:.2}x | escalated={escalated}/{n_images} | max_rel_err={max_rel_err:.2e}",
         bad.len(),
         ozaki_ms / weave_ms.max(1e-9),
     );
 
-    // ---- Benchmark 2: 256 heavy-tail saddle images packing & 4-rank LPT ----
+    // ---- Benchmark 2: 256 heavy-tail saddle images packing & 4-worker LPT ----
     let n_sys = 256usize;
     let mut atom_counts = Vec::with_capacity(n_sys);
     for i in 0..n_sys {
@@ -163,44 +165,28 @@ fn main() {
     let uniform_waste_pct =
         100.0 * ((uniform_padded - total_atoms) as f64) / (uniform_padded as f64);
 
-    let limits = RaggedPackLimits {
-        max_atoms: 512,
-        max_edges: 8192,
-        max_scratch_bytes: 16 * 1024 * 1024,
+    let caps = Caps {
+        items: u64::MAX,
+        rows: 512,
+        edges: 8192,
+        bytes: 16 * 1024 * 1024,
     };
-    let quant = BucketQuantizer::default();
-    let bins =
-        pack_band_images(&atom_counts, None, 1024, limits, Some(&quant)).expect("band packing");
-    let bucket_atoms: usize = bins.iter().map(|b| b.bucket_atoms).sum();
-    let weave_waste_pct =
-        100.0 * ((bucket_atoms.saturating_sub(total_atoms)) as f64) / (bucket_atoms.max(1) as f64);
+    let schedule =
+        schedule_band_images(&atom_counts, None, 1024, caps, true, &[1.0, 1.0, 1.0, 1.0])
+            .expect("LPT band scheduling");
 
-    let local = TopologyProbe::detect();
-    let base_rank = local.ranks[0].clone();
-    let ranks: Vec<RankTopo> = (0..4u32)
-        .map(|r| {
-            let mut rank = base_rank.clone();
-            rank.rank_id = r;
-            rank
-        })
-        .collect();
-    let topo = ClusterTopology { ranks };
-    let targets: Vec<DeviceTarget> = (0..4u32)
-        .map(|rank_id| DeviceTarget {
-            rank_id,
-            device: DlDevice::CPU,
-        })
-        .collect();
-    let plan = schedule_band_images_lpt(bins, &targets, &topo, PrecisionTier::F64)
-        .expect("LPT band scheduling");
-    let scheduled = extract_lpt_bins(&plan);
+    let total_bins: usize = schedule.iter().map(|w| w.bins.len()).sum();
+    let bucket_atoms: u64 = schedule
+        .iter()
+        .flat_map(|w| &w.bins)
+        .map(quantized_band_rows)
+        .sum();
+    let weave_waste_pct = 100.0 * ((bucket_atoms.saturating_sub(total_atoms as u64)) as f64)
+        / (bucket_atoms.max(1) as f64);
 
-    let mut lpt_loads = [0.0_f64; 4];
-    for bin in scheduled {
-        lpt_loads[bin.target.rank_id as usize] += bin.predicted_cost_ns;
-    }
+    let lpt_loads: Vec<f64> = schedule.iter().map(|w| w.total_cost).collect();
     let lpt_max = lpt_loads.iter().copied().fold(0.0_f64, f64::max);
-    let lpt_mean = lpt_loads.iter().sum::<f64>() / 4.0;
+    let lpt_mean = lpt_loads.iter().sum::<f64>() / (lpt_loads.len() as f64);
 
     let mut rr_loads = [0.0_f64; 4];
     for (i, &atoms) in atom_counts.iter().enumerate() {
@@ -210,8 +196,7 @@ fn main() {
     let rr_mean = rr_loads.iter().sum::<f64>() / 4.0;
 
     println!(
-        "[Bench 2: Multi-Pathway Band Packing (B={n_sys}, atoms={total_atoms})] uniform_pad_waste={uniform_waste_pct:.1}% vs rgweave_bfd_waste={weave_waste_pct:.1}% | bins={} | 4-worker imbalance: round_robin={:.3}x vs rgweave_LPT={:.3}x",
-        scheduled.len(),
+        "[Bench 2: Multi-Pathway Band Packing (B={n_sys}, atoms={total_atoms})] uniform_pad_waste={uniform_waste_pct:.1}% vs rgweave_bfd_waste={weave_waste_pct:.1}% | bins={total_bins} | 4-worker imbalance: round_robin={:.3}x vs rgweave_LPT={:.3}x",
         rr_max / rr_mean.max(1e-9),
         lpt_max / lpt_mean.max(1e-9),
     );

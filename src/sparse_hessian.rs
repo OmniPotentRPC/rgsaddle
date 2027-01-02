@@ -747,6 +747,16 @@ impl SparseHessianOpts {
     pub fn search_skin(self) -> f64 {
         (2.0 * self.step).max(self.skin)
     }
+
+    /// Size `memory_budget` from live host memory and cgroup limits via
+    /// `rgweave_plan::probe::host` and `rgweave_plan::pack::hard_cap`.
+    #[must_use]
+    pub fn with_host_memory_budget(mut self) -> Self {
+        let host = rgweave_plan::probe::host();
+        let cap = rgweave_plan::pack::hard_cap(&host, None);
+        self.memory_budget = usize::try_from(cap).unwrap_or(usize::MAX).max(1);
+        self
+    }
 }
 
 impl Default for SparseHessianOpts {
@@ -1596,13 +1606,28 @@ fn symmetrise(
 /// Thread-invariant inner product.
 ///
 /// Below [`DOT_SERIAL_BELOW`] the sum is one serial pass. At that length
-/// and above, each [`DOT_CHUNK`] partial is computed on its own and the
-/// partials are added in chunk index order. The bits match at one thread
-/// and at many.
+/// and above, contiguous vectors use `rgweave_rt::reduce_dot` with
+/// [`rgweave_ir::Reduction::Exact`] (bit-exact across thread counts), while
+/// strided views fall back to index-ordered [`DOT_CHUNK`] partials.
 fn fixed_dot(x: ArrayView1<f64>, y: ArrayView1<f64>) -> f64 {
     let n = x.len();
     if n < DOT_SERIAL_BELOW {
         return serial_dot(x, y);
+    }
+    if let (Some(xs), Some(ys)) = (x.as_slice(), y.as_slice()) {
+        #[cfg(feature = "par")]
+        let threads = rayon::current_num_threads().max(1);
+        #[cfg(not(feature = "par"))]
+        let threads = 1usize;
+        if let Ok(val) = rgweave_rt::reduce_dot(
+            &rgweave_rt::Local,
+            xs,
+            ys,
+            rgweave_ir::Reduction::Exact,
+            threads,
+        ) {
+            return val;
+        }
     }
     let mut sum = 0.0;
     for partial in chunk_partials(x, y) {

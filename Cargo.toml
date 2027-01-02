@@ -65,9 +65,9 @@ rgmin = "2.3.4"
 eindir-core = "0.8.1"
 ndarray = "0.17"
 rgsafemath-core = { version = "0.29.0", features = ["ndarray"] }
-rgweave-ir = { path = "../rgweave/crates/rgweave-ir" }
-rgweave-plan = { path = "../rgweave/crates/rgweave-plan" }
-rgweave-rt = { path = "../rgweave/crates/rgweave-rt" }
+rgweave-ir = { git = "https://github.com/OmniPotentRPC/rgweave.git", branch = "feat/initial" }
+rgweave-plan = { git = "https://github.com/OmniPotentRPC/rgweave.git", branch = "feat/initial" }
+rgweave-rt = { git = "https://github.com/OmniPotentRPC/rgweave.git", branch = "feat/initial" }
 faer = { version = "0.24.4", optional = true, default-features = false, features = ["std", "linalg"] }
 rayon = "1.12"
 thiserror = "2"

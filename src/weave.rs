@@ -1,51 +1,62 @@
-//! Hardware-aware adaptive precision batching and ragged LPT scheduling for
-//! NEB bands, Sella Hessian projections, and multi-pathway saddle searches
-//! backed by `rgweave` (`rgweave-ir`, `rgweave-plan`, `rgweave-rt`).
-//!
-//! Replaces uniform-precision loops and static image chunking with:
-//! - Stage A contextual-bandit precision lowering paired with Stage B sparse
-//!   per-image escalation (`F64 -> EftSum2Dot2 -> OzakiII / Binary128`) so
-//!   smooth elastic-band images run at peak throughput while stiff cancelling
-//!   saddle images automatically escalate to certified accuracy;
-//! - 2D Best-Fit Decreasing (BFD) ragged packing and Longest-Processing-Time
-//!   (LPT) worker scheduling across variable-atom-count transition-state bands.
+//! Hardware-aware adaptive precision batching, memory-bounded colour-block tiling,
+//! and ragged load-balanced scheduling for NEB bands, Sella Hessian projections,
+//! and multi-pathway saddle searches backed by `rgweave`.
 
 use std::sync::OnceLock;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
-use rgsafemath_core::{ErrorBudget, FLAG_ALLOW_EMULATION, PrecisionTier};
-use rgweave_ir::{
-    ClusterTopology, DeviceTarget, Placement, RaggedShardBin, ReductionContract, ShardPlan,
-};
+use rgweave_ir::{Batch, ErrorBudget, Op, PrecisionTier, View};
 use rgweave_plan::{
-    BucketQuantizer, PrecisionReceipt, RaggedPackItem, RaggedPackLimits, assign_ragged_bins_lpt,
-    pack_ragged_2d_bfd,
+    Bin, Caps, Footprint, Load, Outcome, Receipt, Tiles, balance, pack, plan_tiles, probe, quantize,
 };
-use rgweave_rt::{BatchExecutionOutput, Executor, ExecutorConfig};
+use rgweave_rt::{Config, Executor};
 
 use crate::error::SaddleError;
 
-static SHARED_EXECUTOR: OnceLock<Executor> = OnceLock::new();
+static SHARED_EXECUTOR: OnceLock<Result<Executor, String>> = OnceLock::new();
 
 /// Process-wide shared `rgweave` executor initialized once from live topology probing.
-#[must_use]
-pub fn shared_executor() -> &'static Executor {
-    SHARED_EXECUTOR.get_or_init(Executor::default)
+///
+/// # Errors
+///
+/// [`SaddleError::Solver`] if the underlying `rgweave` runtime fails to initialize.
+pub fn shared_executor() -> Result<&'static Executor, SaddleError> {
+    SHARED_EXECUTOR
+        .get_or_init(|| Executor::new(Config::default()).map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(|e| SaddleError::Solver(format!("failed to initialize rgweave executor: {e}")))
 }
 
 /// Default adaptive precision contract for batched subspace Hessian projections
-/// (`U_b^T H_b U_b`): fast `F64` Stage A pass with sparse Stage B escalation up to
-/// `OzakiII` when cancellation breaches `1e-12` relative error.
+/// (`U_b^T H_b U_b`): fast `F64` initial pass with sparse per-image escalation when
+/// cancellation breaches `1e-12` relative error.
 #[must_use]
-pub const fn default_projection_budget() -> ErrorBudget {
+pub fn default_projection_budget() -> ErrorBudget {
     ErrorBudget {
-        max_rel_err: 1e-12,
-        max_abs_err: f64::NAN,
-        max_ulp: f64::NAN,
         min_tier: PrecisionTier::F64,
-        max_tier: PrecisionTier::OzakiII,
-        max_rungs: 4,
-        flags: FLAG_ALLOW_EMULATION,
+        ..ErrorBudget::relative(1e-12)
+    }
+}
+
+/// Output of an adaptive batch evaluation alongside its `rgweave` [`Receipt`].
+#[derive(Clone, Debug)]
+pub struct AdaptiveSaddleBatch<T> {
+    /// Computed batch outputs in caller order.
+    pub values: T,
+    /// Per-item precision tiers, escalation counts, and error radii.
+    pub receipt: Receipt,
+}
+
+impl<T> AdaptiveSaddleBatch<T> {
+    /// Whether every item satisfied the [`ErrorBudget`] without failing.
+    #[must_use]
+    pub fn all_certified(&self) -> bool {
+        self.receipt.failed().is_empty()
+            && self
+                .receipt
+                .items
+                .iter()
+                .all(|i| i.outcome != Outcome::Pending && i.outcome != Outcome::Failed)
     }
 }
 
@@ -54,48 +65,65 @@ pub const fn default_projection_budget() -> ErrorBudget {
 #[derive(Clone, Debug)]
 pub struct ProjectBatchReceipt {
     /// Receipt for the first matrix product `W_b = H_b U_b` (`n x k`).
-    pub hu_receipt: PrecisionReceipt,
+    pub hu_receipt: Receipt,
     /// Receipt for the second matrix product `P_b = U_b^T W_b` (`k x k`).
-    pub uthu_receipt: PrecisionReceipt,
+    pub uthu_receipt: Receipt,
 }
 
 impl ProjectBatchReceipt {
     /// Whether both GEMM passes satisfied their [`ErrorBudget`] for every image.
     #[must_use]
     pub fn all_certified(&self) -> bool {
-        self.hu_receipt.all_certified() && self.uthu_receipt.all_certified()
+        self.hu_receipt.failed().is_empty() && self.uthu_receipt.failed().is_empty()
     }
 
-    /// Number of distinct images that triggered Stage B precision escalation in either pass.
+    /// Number of distinct images that triggered precision escalation in either pass.
     #[must_use]
     pub fn escalated_image_count(&self) -> usize {
         self.hu_receipt
             .items
             .iter()
             .zip(&self.uthu_receipt.items)
-            .filter(|(a, b)| a.escalation_passes > 0 || b.escalation_passes > 0)
+            .filter(|(a, b)| a.passes > 0 || b.passes > 0)
             .count()
     }
 }
 
-/// Stateful `rgweave` band/saddle batcher retaining bandit timing posteriors across steps.
+/// Packed ragged band-image bins assigned to one worker by [`schedule_band_images`].
+#[derive(Clone, Debug)]
+pub struct WorkerBandBins {
+    /// Target worker index.
+    pub worker: usize,
+    /// Packed bins executing on `worker`.
+    pub bins: Vec<Bin>,
+    /// Total estimated cost across all bins on `worker`.
+    pub total_cost: f64,
+}
+
+/// Stateful `rgweave` band/saddle batcher retaining precision-selection posteriors across steps.
 pub struct WeaveBandBatcher {
     executor: Executor,
 }
 
-impl Default for WeaveBandBatcher {
-    fn default() -> Self {
-        Self::new(ExecutorConfig::default())
-    }
-}
-
 impl WeaveBandBatcher {
-    /// Construct a band batcher with explicit [`ExecutorConfig`].
-    #[must_use]
-    pub fn new(config: ExecutorConfig) -> Self {
-        Self {
-            executor: Executor::new(config),
-        }
+    /// Construct a band batcher with explicit `rgweave` [`Config`].
+    ///
+    /// # Errors
+    ///
+    /// [`SaddleError::Solver`] if the `rgweave` executor cannot be initialized.
+    pub fn new(config: Config) -> Result<Self, SaddleError> {
+        let executor = Executor::new(config)
+            .map_err(|e| SaddleError::Solver(format!("rgweave executor init failed: {e}")))?;
+        Ok(Self { executor })
+    }
+
+    /// Construct a band batcher with default live topology probing.
+    ///
+    /// # Errors
+    ///
+    /// [`SaddleError::Solver`] if the `rgweave` executor cannot be initialized.
+    pub fn try_default() -> Result<Self, SaddleError> {
+        Self::new(Config::default())
     }
 
     /// Borrow the underlying [`Executor`].
@@ -126,20 +154,13 @@ impl WeaveBandBatcher {
                 bases.len()
             )));
         }
-        if hessians.is_empty() {
-            let empty_hu = self
-                .executor
-                .execute_batched_gemm(&[], &[], 0, 0, 0, budget)
-                .map_err(|e| SaddleError::Solver(format!("rgweave gemm failed: {e}")))?;
-            let empty_uthu = self
-                .executor
-                .execute_batched_gemm(&[], &[], 0, 0, 0, budget)
-                .map_err(|e| SaddleError::Solver(format!("rgweave gemm failed: {e}")))?;
+        let n_batch = hessians.len();
+        if n_batch == 0 {
             return Ok((
                 Vec::new(),
                 ProjectBatchReceipt {
-                    hu_receipt: empty_hu.receipt,
-                    uthu_receipt: empty_uthu.receipt,
+                    hu_receipt: Receipt::default(),
+                    uthu_receipt: Receipt::default(),
                 },
             ));
         }
@@ -152,9 +173,9 @@ impl WeaveBandBatcher {
             ));
         }
 
-        let mut h_storage: Vec<Vec<f64>> = Vec::with_capacity(hessians.len());
-        let mut u_storage: Vec<Vec<f64>> = Vec::with_capacity(bases.len());
-        let mut ut_storage: Vec<Vec<f64>> = Vec::with_capacity(bases.len());
+        let mut h_flat = Vec::with_capacity(n_batch * n * n);
+        let mut u_flat = Vec::with_capacity(n_batch * n * k);
+        let mut ut_flat = Vec::with_capacity(n_batch * k * n);
 
         for (idx, (h, u)) in hessians.iter().zip(bases).enumerate() {
             if h.nrows() != n || h.ncols() != n || u.nrows() != n || u.ncols() != k {
@@ -170,34 +191,47 @@ impl WeaveBandBatcher {
             if u.iter().any(|v| !v.is_finite()) {
                 return Err(SaddleError::NonFinite("batched projection basis"));
             }
-            h_storage.push(h.iter().copied().collect());
-            u_storage.push(u.iter().copied().collect());
-            let mut ut = vec![0.0_f64; k * n];
-            for r in 0..n {
-                for c in 0..k {
-                    ut[c * n + r] = u[(r, c)];
+            h_flat.extend(h.iter().copied());
+            u_flat.extend(u.iter().copied());
+            for c in 0..k {
+                for r in 0..n {
+                    ut_flat.push(u[(r, c)]);
                 }
             }
-            ut_storage.push(ut);
         }
 
-        let h_slices: Vec<&[f64]> = h_storage.iter().map(Vec::as_slice).collect();
-        let u_slices: Vec<&[f64]> = u_storage.iter().map(Vec::as_slice).collect();
-        let ut_slices: Vec<&[f64]> = ut_storage.iter().map(Vec::as_slice).collect();
+        let h_view = View::new(&h_flat, &[n_batch, n, n])
+            .map_err(|e| SaddleError::Solver(format!("rgweave H view failed: {e}")))?;
+        let u_view = View::new(&u_flat, &[n_batch, n, k])
+            .map_err(|e| SaddleError::Solver(format!("rgweave U view failed: {e}")))?;
+        let ut_view = View::new(&ut_flat, &[n_batch, k, n])
+            .map_err(|e| SaddleError::Solver(format!("rgweave U^T view failed: {e}")))?;
+
+        let h_batch = Batch::dense(h_view)
+            .map_err(|e| SaddleError::Solver(format!("rgweave H batch failed: {e}")))?;
+        let u_batch = Batch::dense(u_view)
+            .map_err(|e| SaddleError::Solver(format!("rgweave U batch failed: {e}")))?;
+        let ut_batch = Batch::dense(ut_view)
+            .map_err(|e| SaddleError::Solver(format!("rgweave U^T batch failed: {e}")))?;
 
         let hu_out = self
             .executor
-            .execute_batched_gemm(&h_slices, &u_slices, n, n, k, budget)
+            .run(Op::Gemm, &[&h_batch, &u_batch], budget)
             .map_err(|e| SaddleError::Solver(format!("rgweave H*U gemm failed: {e}")))?;
 
-        let hu_slices: Vec<&[f64]> = hu_out.values.iter().map(Vec::as_slice).collect();
+        let hu_view = View::new(&hu_out.values, &[n_batch, n, k])
+            .map_err(|e| SaddleError::Solver(format!("rgweave H*U view failed: {e}")))?;
+        let hu_batch = Batch::dense(hu_view)
+            .map_err(|e| SaddleError::Solver(format!("rgweave H*U batch failed: {e}")))?;
+
         let uthu_out = self
             .executor
-            .execute_batched_gemm(&ut_slices, &hu_slices, k, n, k, budget)
+            .run(Op::Gemm, &[&ut_batch, &hu_batch], budget)
             .map_err(|e| SaddleError::Solver(format!("rgweave U^T*(H*U) gemm failed: {e}")))?;
 
-        let mut projected = Vec::with_capacity(uthu_out.values.len());
-        for mut flat in uthu_out.values {
+        let mut projected = Vec::with_capacity(n_batch);
+        for b in 0..n_batch {
+            let mut flat = uthu_out.item(b).to_vec();
             for r in 0..k {
                 for c in (r + 1)..k {
                     let sym = 0.5 * (flat[r * k + c] + flat[c * k + r]);
@@ -231,7 +265,7 @@ impl WeaveBandBatcher {
         rhs: &[ArrayView1<'_, f64>],
         shift: f64,
         budget: &ErrorBudget,
-    ) -> Result<BatchExecutionOutput<Vec<Array1<f64>>>, SaddleError> {
+    ) -> Result<AdaptiveSaddleBatch<Vec<Array1<f64>>>, SaddleError> {
         if !shift.is_finite() {
             return Err(SaddleError::NonFinite("Hessian shift"));
         }
@@ -242,19 +276,22 @@ impl WeaveBandBatcher {
                 rhs.len()
             )));
         }
-        if hessians.is_empty() {
-            let empty = self
-                .executor
-                .execute_batched_cholesky(&[], &[], 0, budget)
-                .map_err(|e| SaddleError::Solver(format!("rgweave cholesky failed: {e}")))?;
-            return Ok(BatchExecutionOutput {
+        let n_batch = hessians.len();
+        if n_batch == 0 {
+            return Ok(AdaptiveSaddleBatch {
                 values: Vec::new(),
-                receipt: empty.receipt,
+                receipt: Receipt::default(),
             });
         }
         let n = hessians[0].nrows();
-        let mut a_storage: Vec<Vec<f64>> = Vec::with_capacity(hessians.len());
-        let mut b_storage: Vec<Vec<f64>> = Vec::with_capacity(rhs.len());
+        if n == 0 {
+            return Err(SaddleError::Shape(
+                "batched_hessian_solve_adaptive requires positive dimension".into(),
+            ));
+        }
+
+        let mut a_flat = Vec::with_capacity(n_batch * n * n);
+        let mut b_flat = Vec::with_capacity(n_batch * n);
         for (idx, (h, b)) in hessians.iter().zip(rhs).enumerate() {
             if h.nrows() != n || h.ncols() != n || b.len() != n {
                 return Err(SaddleError::Shape(format!(
@@ -264,41 +301,44 @@ impl WeaveBandBatcher {
             if h.iter().any(|v| !v.is_finite()) || b.iter().any(|v| !v.is_finite()) {
                 return Err(SaddleError::NonFinite("batched Hessian solve input"));
             }
-            let mut flat: Vec<f64> = h.iter().copied().collect();
-            for i in 0..n {
-                flat[i * n + i] += shift;
+            for r in 0..n {
+                for c in 0..n {
+                    a_flat.push(h[(r, c)] + if r == c { shift } else { 0.0 });
+                }
             }
-            a_storage.push(flat);
-            b_storage.push(b.iter().copied().collect());
+            b_flat.extend(b.iter().copied());
         }
-        let a_slices: Vec<&[f64]> = a_storage.iter().map(Vec::as_slice).collect();
-        let b_slices: Vec<&[f64]> = b_storage.iter().map(Vec::as_slice).collect();
+
+        let a_view = View::new(&a_flat, &[n_batch, n, n])
+            .map_err(|e| SaddleError::Solver(format!("rgweave A view failed: {e}")))?;
+        let b_view = View::new(&b_flat, &[n_batch, n])
+            .map_err(|e| SaddleError::Solver(format!("rgweave b view failed: {e}")))?;
+        let a_batch = Batch::dense(a_view)
+            .map_err(|e| SaddleError::Solver(format!("rgweave A batch failed: {e}")))?;
+        let b_batch = Batch::dense(b_view)
+            .map_err(|e| SaddleError::Solver(format!("rgweave b batch failed: {e}")))?;
+
         let solved = self
             .executor
-            .execute_batched_cholesky(&a_slices, &b_slices, n, budget)
-            .map_err(|e| SaddleError::Solver(format!("rgweave cholesky failed: {e}")))?;
-        let steps = solved.values.into_iter().map(Array1::from_vec).collect();
-        Ok(BatchExecutionOutput {
+            .run(Op::Solve, &[&a_batch, &b_batch], budget)
+            .map_err(|e| SaddleError::Solver(format!("rgweave solve failed: {e}")))?;
+
+        let steps = (0..n_batch)
+            .map(|i| Array1::from_vec(solved.item(i).to_vec()))
+            .collect();
+
+        Ok(AdaptiveSaddleBatch {
             values: steps,
             receipt: solved.receipt,
         })
     }
 }
 
-/// Pack heterogeneous variable-atom-count band/pathway images into 2D Best-Fit
-/// Decreasing micro-batch bins obeying `(max_atoms, max_edges, max_scratch_bytes)`.
-///
-/// # Errors
-///
-/// [`SaddleError::Shape`] when `edge_counts` length disagrees with `atom_counts`,
-/// or [`SaddleError::Invalid`] when `rgweave` rejects the packing constraints.
-pub fn pack_band_images(
+fn band_image_loads(
     atom_counts: &[usize],
     edge_counts: Option<&[usize]>,
     bytes_per_atom: u64,
-    limits: RaggedPackLimits,
-    quantizer: Option<&BucketQuantizer>,
-) -> Result<Vec<RaggedShardBin>, SaddleError> {
+) -> Result<Vec<Load>, SaddleError> {
     if let Some(edges) = edge_counts
         && edges.len() != atom_counts.len()
     {
@@ -308,66 +348,121 @@ pub fn pack_band_images(
             atom_counts.len()
         )));
     }
-    let items: Vec<RaggedPackItem> = atom_counts
+    Ok(atom_counts
         .iter()
         .enumerate()
         .map(|(idx, &atoms)| {
             let edges = edge_counts.map_or(atoms.saturating_mul(12), |e| e[idx]);
-            let scratch_bytes = (atoms as u64)
+            let bytes = (atoms as u64)
                 .saturating_mul(bytes_per_atom.max(8))
                 .saturating_add((edges as u64).saturating_mul(24));
-            let predicted_cost_ns = ((atoms as f64) * 120.0 + (edges as f64) * 20.0).max(1.0);
-            RaggedPackItem {
-                item_index: idx,
-                item_id: idx as u64,
-                atoms,
-                edges,
-                scratch_bytes,
-                predicted_cost_ns,
+            let cost = ((atoms as f64) * 120.0 + (edges as f64) * 20.0).max(1.0);
+            Load {
+                rows: atoms as u64,
+                edges: edges as u64,
+                bytes,
+                cost,
             }
         })
-        .collect();
-
-    pack_ragged_2d_bfd(&items, limits, quantizer)
-        .map_err(|e| SaddleError::Invalid(format!("rgweave ragged packing failed: {e}")))
+        .collect())
 }
 
-/// Assign packed band image bins across compute targets via LPT (`RaggedBalanced`).
+/// Pack heterogeneous variable-atom-count band/pathway images into 2D Best-Fit
+/// Decreasing micro-batch bins obeying `caps` (`items`, `rows`, `edges`, `bytes`).
 ///
 /// # Errors
 ///
-/// [`SaddleError::Invalid`] when `rgweave` rejects the targets or cluster topology.
-pub fn schedule_band_images_lpt(
-    bins: Vec<RaggedShardBin>,
-    targets: &[DeviceTarget],
-    topology: &ClusterTopology,
-    tier: PrecisionTier,
-) -> Result<ShardPlan, SaddleError> {
-    assign_ragged_bins_lpt(
-        bins,
-        targets,
-        topology,
-        tier,
-        ReductionContract::BitExactRankInvariant,
-    )
-    .map_err(|e| SaddleError::Invalid(format!("rgweave LPT scheduling failed: {e}")))
+/// [`SaddleError::Shape`] when `edge_counts` length disagrees with `atom_counts`,
+/// or [`SaddleError::Invalid`] when `rgweave` rejects the packing constraints.
+pub fn pack_band_images(
+    atom_counts: &[usize],
+    edge_counts: Option<&[usize]>,
+    bytes_per_atom: u64,
+    caps: Caps,
+    padded: bool,
+) -> Result<Vec<Bin>, SaddleError> {
+    let loads = band_image_loads(atom_counts, edge_counts, bytes_per_atom)?;
+    let which: Vec<usize> = (0..loads.len()).collect();
+    pack(&loads, &which, caps, padded)
+        .map_err(|e| SaddleError::Invalid(format!("rgweave ragged packing failed: {e}")))
 }
 
-/// Extract LPT-scheduled ragged bins from a [`ShardPlan`].
-#[must_use]
-pub fn extract_lpt_bins(plan: &ShardPlan) -> &[RaggedShardBin] {
-    match &plan.placement {
-        Placement::RaggedBalanced { bins } => bins.as_slice(),
-        _ => &[],
+/// Balance heterogeneous band images across workers by predicted cost (`balance`)
+/// and pack each worker's assigned images into bins under `caps` (`pack`).
+///
+/// # Errors
+///
+/// [`SaddleError::Shape`] or [`SaddleError::Invalid`] when inputs or capacities are invalid.
+pub fn schedule_band_images(
+    atom_counts: &[usize],
+    edge_counts: Option<&[usize]>,
+    bytes_per_atom: u64,
+    caps: Caps,
+    padded: bool,
+    worker_speeds: &[f64],
+) -> Result<Vec<WorkerBandBins>, SaddleError> {
+    let loads = band_image_loads(atom_counts, edge_counts, bytes_per_atom)?;
+    let costs: Vec<f64> = loads.iter().map(|l| l.cost).collect();
+    let owners = balance(&costs, worker_speeds)
+        .map_err(|e| SaddleError::Invalid(format!("rgweave LPT balancing failed: {e}")))?;
+
+    let mut per_worker: Vec<Vec<usize>> = vec![Vec::new(); worker_speeds.len()];
+    for (idx, &worker) in owners.iter().enumerate() {
+        per_worker[worker].push(idx);
     }
+
+    let mut schedule = Vec::with_capacity(worker_speeds.len());
+    for (worker, which) in per_worker.into_iter().enumerate() {
+        let bins = pack(&loads, &which, caps, padded)
+            .map_err(|e| SaddleError::Invalid(format!("rgweave worker packing failed: {e}")))?;
+        let total_cost = bins.iter().map(|b| b.cost).sum();
+        schedule.push(WorkerBandBins {
+            worker,
+            bins,
+            total_cost,
+        });
+    }
+    Ok(schedule)
+}
+
+/// Plan memory-bounded colour-block tiles for sparse finite-difference Hessian recovery
+/// using live host memory probing (`probe::host`) and `rgweave_plan::plan_tiles`.
+///
+/// # Errors
+///
+/// [`SaddleError::Invalid`] when even a single colour exceeds the memory cap.
+pub fn plan_colour_block_tiles(
+    n_colours: usize,
+    n_dof: usize,
+    probes_per_colour: usize,
+    memory_budget: Option<u64>,
+) -> Result<Tiles, SaddleError> {
+    let host = probe::host();
+    let per_colour_bytes = (probes_per_colour as u64)
+        .saturating_mul(n_dof as u64)
+        .saturating_mul(16);
+    plan_tiles(
+        n_colours,
+        Footprint {
+            fixed: 0,
+            per_item: per_colour_bytes.max(16),
+        },
+        &host,
+        memory_budget,
+    )
+    .map_err(|e| SaddleError::Invalid(format!("colour-block tile plan failed: {e}")))
+}
+
+/// Quantized row bucket size for a packed band [`Bin`].
+#[must_use]
+pub fn quantized_band_rows(bin: &Bin) -> u64 {
+    quantize(bin.rows)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rgsafemath_core::repro_dot;
-    use rgweave_ir::{DlDevice, RankTopo};
-    use rgweave_plan::TopologyProbe;
 
     fn exact_project(h: ArrayView2<'_, f64>, u: ArrayView2<'_, f64>) -> Array2<f64> {
         let n = h.nrows();
@@ -400,7 +495,7 @@ mod tests {
 
     #[test]
     fn batched_project_escalates_only_cancelling_saddle_images() {
-        let batcher = WeaveBandBatcher::default();
+        let batcher = WeaveBandBatcher::try_default().expect("batcher init");
         let n = 16usize;
         let k = 4usize;
         let bad = [4usize, 17, 39, 55];
@@ -412,8 +507,6 @@ mod tests {
             let mut h = Array2::<f64>::zeros((n, n));
             let mut u = Array2::<f64>::zeros((n, k));
             if bad.contains(&b) {
-                // Stiff +/-1e8 normal-mode pairs on rows 0..n-2 cancel identically in U^T (H U),
-                // leaving the O(1) soft reaction-coordinate modes on rows n-2..n (cond ~ 1e8).
                 for r in 0..(n - 2) {
                     h[(r, r)] = if r % 2 == 0 { 1.0e8 } else { -1.0e8 };
                 }
@@ -475,43 +568,33 @@ mod tests {
         for i in 0..64usize {
             counts.push(if i % 16 == 0 { 320 } else { 12 + (i % 6) * 10 });
         }
-        let limits = RaggedPackLimits {
-            max_atoms: 512,
-            max_edges: 8192,
-            max_scratch_bytes: 16 * 1024 * 1024,
+        let caps = Caps {
+            items: u64::MAX,
+            rows: 512,
+            edges: 8192,
+            bytes: 16 * 1024 * 1024,
         };
-        let quant = BucketQuantizer::default();
-        let bins = pack_band_images(&counts, None, 1024, limits, Some(&quant))
-            .expect("band image packing should succeed");
-
-        let local = TopologyProbe::detect();
-        let base_rank = local.ranks[0].clone();
-        let ranks: Vec<RankTopo> = (0..4u32)
-            .map(|r| {
-                let mut rank = base_rank.clone();
-                rank.rank_id = r;
-                rank
-            })
-            .collect();
-        let topo = ClusterTopology { ranks };
-        let targets: Vec<DeviceTarget> = (0..4u32)
-            .map(|rank_id| DeviceTarget {
-                rank_id,
-                device: DlDevice::CPU,
-            })
-            .collect();
-        let plan = schedule_band_images_lpt(bins, &targets, &topo, PrecisionTier::F64)
+        let schedule = schedule_band_images(&counts, None, 1024, caps, true, &[1.0, 1.0, 1.0, 1.0])
             .expect("LPT band scheduling should succeed");
-        let scheduled = extract_lpt_bins(&plan);
 
         let mut seen = vec![false; counts.len()];
-        for bin in scheduled {
-            assert!(bin.total_atoms <= limits.max_atoms);
-            for &idx in &bin.item_indices {
-                assert!(!seen[idx]);
-                seen[idx] = true;
+        for w in &schedule {
+            for bin in &w.bins {
+                assert!(quantized_band_rows(bin) <= caps.rows);
+                for &idx in &bin.items {
+                    assert!(!seen[idx]);
+                    seen[idx] = true;
+                }
             }
         }
         assert!(seen.into_iter().all(|s| s));
+    }
+
+    #[test]
+    fn colour_block_tile_plan_bounds_bytes() {
+        let tiles = plan_colour_block_tiles(48, 3000, 6, Some(4 * 1024 * 1024))
+            .expect("tile plan should fit");
+        assert!(tiles.size >= 1);
+        assert!(tiles.bytes <= 4 * 1024 * 1024);
     }
 }

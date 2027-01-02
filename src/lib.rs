@@ -419,8 +419,9 @@ pub use gpu::{
 pub mod trust;
 pub mod weave;
 pub use weave::{
-    ProjectBatchReceipt, WeaveBandBatcher, default_projection_budget, extract_lpt_bins,
-    pack_band_images, schedule_band_images_lpt, shared_executor,
+    AdaptiveSaddleBatch, ProjectBatchReceipt, WeaveBandBatcher, WorkerBandBins,
+    default_projection_budget, pack_band_images, plan_colour_block_tiles, quantized_band_rows,
+    schedule_band_images, shared_executor,
 };
 
 /// Erased objective callback for [`solver_step_dyn`] and [`solver_run_dyn`].
